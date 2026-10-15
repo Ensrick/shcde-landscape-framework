@@ -164,3 +164,10 @@ starter conversion contains 1,653 resources and a 7-tool/1,336-crop GUI pack.
 Full-library decoding, packaged GUI interaction, native Steam checks and game
 behavior need verification before release. Routine checks do not install or
 launch the game.
+
+Packaging regression: the first frozen conversion failed because archspec's CPU
+JSON tables were absent from the bundle. Texture decoding requires those tables;
+importing Python modules alone did not detect the omission. Packaging now includes
+archspec data explicitly. Preserve the failed package/log and rerun the same real
+starter conversion with the rebuilt executable before accepting an installer
+build. Source-environment tests alone do not cover this failure.

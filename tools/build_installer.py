@@ -74,6 +74,7 @@ def build(package, output):
         subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--windowed",
             "--name", "LandscapeFrameworkInstaller", "--distpath", str(output), "--workpath", str(work / "work"),
             "--specpath", str(work), "--paths", str(repo / "tools"), "--collect-all", "UnityPy",
+            "--collect-data", "archspec",
             "--exclude-module", "fmod_toolkit", "--exclude-module", "pyfmodex",
             "--runtime-hook", str(repo / "tools/installer_runtime_hook.py"),
             "--add-data", str(package) + ";framework", "--add-data", str(notices) + ";ThirdPartyNotices",
