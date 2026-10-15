@@ -5,6 +5,9 @@ import os
 import queue
 import sys
 import threading
+import contextlib
+import tempfile
+import traceback
 import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
 
@@ -133,5 +136,20 @@ def main():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--cli"]:
         sys.argv.pop(1)
-        raise SystemExit(installer.main())
+        # Windowed executables have no stdout/stderr. Always retain diagnostics
+        # for CLI automation rather than turning failures into silent exit codes.
+        log_path = Path(tempfile.gettempdir()) / "LandscapeFrameworkInstaller-cli.log"
+        if sys.argv[1:2] == ["--log-file"]:
+            if len(sys.argv) < 3:
+                raise SystemExit(2)
+            log_path = Path(sys.argv[2])
+            del sys.argv[1:3]
+        with log_path.open("a", encoding="utf-8", buffering=1) as log:
+            with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+                try:
+                    result = installer.main()
+                except Exception:
+                    traceback.print_exc()
+                    result = 1
+        raise SystemExit(result)
     main()

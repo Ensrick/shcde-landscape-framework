@@ -121,6 +121,9 @@ requires unchanged recorded files and no extras; otherwise it refuses deletion
 so user changes can be reviewed. Only exact recorded files and this directory
 are removed; libraries/other mods remain. Linked target paths and running games
 are rejected. Remove the recorded build before installing a different build.
+The windowed executable writes CLI diagnostics to
+`%TEMP%/LandscapeFrameworkInstaller-cli.log`; place `--log-file PATH` immediately
+after `--cli` to choose a separate append-only log for a verification run.
 
 ## Developer build and validation
 
