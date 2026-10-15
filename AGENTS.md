@@ -3,8 +3,10 @@
 Read README.md, CONTRIBUTING.md and docs/ARCHITECTURE.md first. This is a standalone
 repository; neighboring projects are references, not implicit sources to import.
 
-- Current scope is repository setup. Runtime implementation waits for the owner's
-  next feature requirements. Never report planned behavior as implemented.
+- Scope confirmed 2026-10-15: a general landscape framework, with an SH1:DE local
+  graphics importer as the reference pack. Lord Smokelot's work is a separate
+  consumer plugin/pack. This is the owner's framework, not Smokelot's project.
+  Never report planned behavior as implemented.
 - Build the eventual runtime as a BepInEx plugin on SHCDE Script Extender. Use
   Serp's APIShared where applicable, through supported consumer APIs.
 - Follow the Expansion-style template dropdown for future painting and placement.
@@ -18,5 +20,8 @@ repository; neighboring projects are references, not implicit sources to import.
   states accurately. Complete the applicable checks from CONTRIBUTING.md.
 - No routine game installation, visible game launch or desktop control. Do not
   change shared dependencies as a side effect of code or repository checks.
-- Finished releases go to Steam Workshop and Nexus Mods under Lord Smokelot's
-  accounts. No credentials, listing IDs or publishing authorization are present.
+- Framework releases belong to this project; each pack has its own author and
+  distribution. No framework publishing accounts or listing IDs are configured.
+- Import SH1:DE graphics from the player's own installed copy. Keep catalogs,
+  generated packs, game graphics and game binaries in ignored local storage.
+  The code license does not license game or third-party artwork.

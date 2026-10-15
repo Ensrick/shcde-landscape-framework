@@ -1,7 +1,8 @@
 # Landscape Framework
 
-A reusable landscape painting framework for **Stronghold Crusader: Definitive
-Edition**, built as a **BepInEx plugin on the SHCDE Script Extender**.
+A general framework for adding landscapes and graphical resources to
+**Stronghold Crusader: Definitive Edition**. The planned game adapter is a
+**BepInEx plugin on SHCDE Script Extender**, using applicable APIShared services.
 
 The intended editor workflow follows the Expansion mod: choose a landscape
 template from a dropdown, then paint with that template. The selection applies
@@ -9,22 +10,31 @@ to subsequent painting and placement. Existing painted areas and objects retain
 their identities, allowing multiple landscapes on one map. This is a core design
 requirement; a map-wide terrain reskin does not satisfy it.
 
-**Status:** repository foundation. No runtime plugin, editor integration or
-installable release exists yet. Implementation begins with the owner's next
-object and painting requirements. Builds and automated checks will be reported
-separately from in-game acceptance.
+**This is the owner's independent framework project.** Lord Smokelot's custom
+landscape will be a separate pack/plugin consuming it. His project does not own
+the framework or determine its publication accounts.
 
-**European Landscape**, with artwork and artistic direction by **Lord Smokelot**,
-is the first planned consumer. The framework supplies the necessary code and
-object behavior. His downloaded textures remain local and are excluded from both
-repositories and their history.
+The first reference integration is **SH1:DE European**: players and modders who
+own Stronghold: Definitive Edition generate a local graphics pack from their
+installation. Other mods can reference the imported graphics through stable
+logical asset IDs. Framework downloads contain code and metadata; game graphics
+are imported locally. Custom landscape packs use the same registration model.
+
+**Implemented:** a local Unity graphics catalog/import CLI and a game-independent
+C# template registry, per-cell painting identity, undo/redo and versioned
+persistence. The inspected SH1:DE installation contains 83,202 sprites and 112
+textures; a 1,648-sprite terrain pack has been imported locally.
+
+**Not implemented:** the BepInEx adapter, actual editor dropdown, per-cell game
+rendering, native save integration or object lifecycle adapters. There is no
+installable mod yet. Offline test results do not establish in-game behavior.
 
 ## Repositories and distribution
 
 - [GitHub](https://github.com/Ensrick/shcde-landscape-framework): primary development and review.
 - [GitLab](https://gitlab.com/ensrick7/shcde-landscape-framework): matching source mirror and CI.
-- Steam Workshop and Nexus Mods: finished mod releases under **Lord Smokelot's
-  accounts**. Listing URLs and IDs will be recorded when supplied.
+- Framework release ownership belongs to this project. Release destinations and
+  listing accounts are not configured. Each pack author manages their own pack.
 
 Both repositories start private. Source code and project documentation use the
 [MIT license](LICENSE). Artwork retains its creator's separate rights; see
@@ -32,7 +42,7 @@ Both repositories start private. Source code and project documentation use the
 
 ## Development
 
-Git and Python 3.11 or newer are sufficient for the foundation checks. On Windows:
+Git, Python 3.11+ and .NET SDK 9.0.311 are used for development checks. On Windows:
 
 ```powershell
 git clone https://github.com/Ensrick/shcde-landscape-framework.git
@@ -40,6 +50,7 @@ cd shcde-landscape-framework
 git remote add gitlab https://gitlab.com/ensrick7/shcde-landscape-framework.git
 git config core.hooksPath .githooks
 py -3 -m unittest discover -s tests -v
+dotnet run --project tests/Core.Tests/Core.Tests.csproj --configuration Release
 py -3 tools/check_repository.py --history
 ```
 
@@ -61,6 +72,8 @@ implementation. See [dependency policy](docs/DEPENDENCIES.md).
 
 - [Contributing](CONTRIBUTING.md): engineering, review, verification and completion standards.
 - [Architecture](docs/ARCHITECTURE.md): painting contract and ownership boundaries.
+- [SH1:DE importer](docs/SH1DE_IMPORT.md): local catalog, graphics recipes and pack checks.
+- [Initial implementation](docs/IMPLEMENTATION_2026-10-15.md): verification and open runtime gates.
 - [Dependencies](docs/DEPENDENCIES.md): Script Extender and APIShared integration.
 - [Release process](docs/RELEASING.md): source synchronization, packaging and account ownership.
 - [Backlog](docs/BACKLOG.md): planned work and explicit acceptance gates.

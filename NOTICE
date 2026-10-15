@@ -2,21 +2,29 @@ Landscape Framework
 
 Original framework code and project documentation are licensed under LICENSE.
 
-European Landscape is the first planned landscape pack. Lord Smokelot supplies
-its artwork and artistic direction. His textures, sprites, previews, source art
-and derived artwork are not included in this repository or covered by its MIT
-license. Keep those materials outside the checkout or in ignored local storage.
+Landscape Framework is an independent framework project maintained by its owner.
+Lord Smokelot's custom resources are a separate consumer pack/plugin. He retains
+his artwork and artistic direction; his project does not own the framework.
+His textures, sprites, previews, source art and derived artwork are not included
+in this repository or covered by its MIT license. Keep those materials outside
+the checkout or in ignored local storage.
 Do not embed artwork in source, Git LFS, issues, merge requests, CI artifacts,
 repository releases or map archives uploaded to GitHub or GitLab.
 
-Finished art-bearing mod releases are intended for Steam Workshop and Nexus Mods
-under Lord Smokelot's accounts, with his approval of their contents and credits.
-No publishing credentials, account identifiers or listing URLs have been provided.
+Framework and pack releases have separate ownership and distribution. No framework
+publishing credentials, account identifiers or listing URLs have been configured.
+Each pack's author controls their own artwork, credits and publication.
 
 Serpens66's APIShared is an external MIT-licensed dependency. This repository
 does not contain its implementation or binaries. Preserve upstream notices if
 any permitted upstream code is incorporated in a future reviewed change.
 
-Stronghold Crusader: Definitive Edition and its assets belong to their respective
-rights holders. Game assemblies, game assets and other external dependencies are
-not part of this repository's license and must not be committed here.
+Stronghold: Definitive Edition, Stronghold Crusader: Definitive Edition and their
+assets belong to their respective rights holders. The SH1:DE importer reads the
+player's installed copy and generates local packs. No game graphics are included
+in framework downloads. Game assemblies, game assets and other external
+dependencies are not part of this repository's license and must not be committed.
+
+The importer consumes UnityPy (MIT) and its separately licensed dependencies.
+No dependency source or binaries are vendored. See tools/import-requirements.txt
+and https://github.com/K0lb3/UnityPy for the pinned tool and upstream notices.

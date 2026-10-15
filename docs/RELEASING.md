@@ -1,7 +1,9 @@
 # Release process
 
 There is no installable release yet. Do not create a version tag or publish an
-empty package for the repository foundation.
+empty or nonfunctional runtime package. The offline tools/core are not an
+installable game mod. Framework ownership belongs to this project; Lord
+Smokelot's resource pack is an independently published consumer.
 
 ## Source and review
 
@@ -54,32 +56,35 @@ whole checkout or a live game installation.
 
 Source repositories and their CI artifacts must remain code-only. Code-only
 binary release assets may be added later through a reviewed packaging workflow;
-they must exclude Lord Smokelot's textures, source art and derived visual assets,
-as well as the game's and external dependencies' binaries. The repository guard
+they must exclude game graphics (including locally imported SH1:DE graphics),
+custom pack artwork, source art and derived visual assets, as well as the game's
+and external dependencies' binaries. The repository guard
 checks Git objects, not future external release uploads: packaging requires its
 own file-manifest gate before such uploads are enabled.
 
-Assemble any complete mod containing his artwork in an ignored local staging
-directory. Preserve the original artwork and include MIT notices for the code,
-separate artwork credits and applicable dependency notices. Texture packaging
-and artistic approval belong to Lord Smokelot; do not attach an art-bearing
-archive to GitHub/GitLab releases, issues, merge requests or CI jobs.
+SH1:DE pack generation runs locally against the player's installed copy; publish
+the importer and reviewed metadata rather than the generated graphics. Do not
+treat local import as a grant to redistribute the game's assets.
+
+Custom packs have their own publication process and artwork permissions. In
+Smokelot's case, preserve his source artwork, credits and artistic approval and
+assemble any art-bearing mod in ignored local staging. His release accounts and
+content approval apply to his pack, not the framework.
 
 ## Acceptance and publication
 
 1. Pass core regressions, the committed-source runtime build and package checks.
 2. Complete the editor/painting, mixed-template, object, persistence and
    compatibility acceptance matrix in CONTRIBUTING.md. Record exact tested versions.
-3. Obtain the owner's in-game verdict and Lord Smokelot's final content/credit
-   approval. Keep failed and unverified scenarios visible.
+3. Obtain the framework owner's in-game verdict. Consumer artwork approval belongs
+   to the relevant pack author. Keep failed and unverified scenarios visible.
 4. Tag the accepted source consistently on GitHub and GitLab and verify tag IDs.
-5. Publish the finished mod on **Steam Workshop and Nexus Mods under Lord
-   Smokelot's accounts**, using the validated candidate contents. Record any
-   platform container differences and hashes. No listing IDs or account access
-   have been supplied; publishing integration is pending that information.
+5. Publish the framework to the destinations/accounts selected by its owner, using
+   validated code-only contents. Pack authors publish their own packs separately.
+   No framework listing IDs or publishing accounts have been configured.
 6. Record release URLs, IDs, source commit, manifests and test results in the
    release record. Check downloads and give installation/rollback instructions.
 
 Keep credentials and personal account details out of source and logs. Future
-publishing automation must be deliberately configured for his accounts; setup
-does not imply permission to publish a release before it is accepted.
+publishing automation must be deliberately configured for the correct project's
+accounts; development does not authorize publishing an unaccepted release.

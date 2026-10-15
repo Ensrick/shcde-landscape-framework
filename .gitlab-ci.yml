@@ -17,3 +17,10 @@ repository-checks:
     - python -m unittest discover -s tests -v
     - python tools/check_repository.py --history
     - git show --format= --check HEAD
+
+core-contracts:
+  stage: verify
+  image: mcr.microsoft.com/dotnet/sdk:9.0.311
+  timeout: 10m
+  script:
+    - dotnet run --project tests/Core.Tests/Core.Tests.csproj --configuration Release

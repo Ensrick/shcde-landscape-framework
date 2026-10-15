@@ -18,6 +18,7 @@ MAX_BYTES = 1024 * 1024
 ROOT_FILES = frozenset({
     "README.md", "LICENSE", "NOTICE", "CONTRIBUTING.md", "AGENTS.md",
     ".gitignore", ".gitattributes", ".editorconfig", ".gitlab-ci.yml",
+    "global.json",
 })
 SOURCE_ROOTS = frozenset({"src", "config", "tools", "tests"})
 SOURCE_SUFFIXES = frozenset({

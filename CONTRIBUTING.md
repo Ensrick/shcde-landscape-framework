@@ -11,7 +11,9 @@ are made under [MIT](LICENSE); preserve authorship and external notices.
 Use an issue with a concrete user scenario, expected behavior, affected versions,
 reproduction steps where applicable, and observable acceptance criteria. Link the
 issue from the change. Record unknowns explicitly. Separate confirmed requirements
-from proposals; the owner supplies the next object-specific requirements.
+from proposals. Confirmed scope includes new landscape packs and local access to
+SH1:DE graphics for owners. Smokelot's custom-resource plugin is a consumer of
+this independent framework; it does not own the framework or its release process.
 
 The template dropdown changes subsequent painting or placement, and multiple
 landscapes must coexist on one map. A global replacement of terrain or already
@@ -64,6 +66,7 @@ Before review, stage intended changes and run:
 ```powershell
 git diff --check
 py -3 -m unittest discover -s tests -v
+dotnet run --project tests/Core.Tests/Core.Tests.csproj --configuration Release
 py -3 tools/check_repository.py --history
 ```
 

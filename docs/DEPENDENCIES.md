@@ -43,6 +43,18 @@ the first runtime release.
 
 ## Build and upgrade contract
 
+The implemented pure core targets .NET Standard 2.1 with C# 10, built using
+.NET SDK 9.0.311 pinned by `global.json`. The executable contract harness targets
+.NET 9 and uses no test packages. No game/runtime dependency has been selected or
+validated by this core build. GitHub and GitLab CI are configured to run it;
+remote execution of this change has not been observed.
+
+The optional offline graphics importer uses UnityPy 1.25.4 in an isolated local
+Python environment. Its resolved dependencies are pinned in
+`tools/import-requirements.txt`. Unit tests do not require UnityPy or game files.
+The recorded local import used Python 3.13; other supported Python environments
+still need importer validation. This does not install shared game dependencies.
+
 Pin compiler/SDK, target framework, language version, package versions and the
 tested game/BepInEx/SE/APIShared matrix when runtime code is introduced. Resolve
 game and dependency references from explicit local properties, with copy-local
