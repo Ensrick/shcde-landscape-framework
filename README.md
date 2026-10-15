@@ -37,6 +37,13 @@ native save integration or object lifecycle adapters. European tools remain
 disabled in the GUI prototype while those adapters are pending. Offline tests
 and a successful build do not establish in-game behavior or a finished mod.
 
+**Local installer prototype:** validates both Windows Steam installations and
+generates a shared local library. Mods ship resource requirements and use a
+Steam-gated runtime lookup API; framework packages contain no SH1:DE graphics.
+Fresh installation/removal is receipt-based, and additional requirements retain
+earlier resource IDs. Publisher permission for cross-game reuse remains
+unverified. See [player-side installation](docs/LOCAL_INSTALLER.md).
+
 ## Repositories and distribution
 
 - [GitHub](https://github.com/Ensrick/shcde-landscape-framework): primary development and review.
@@ -81,6 +88,7 @@ implementation. See [dependency policy](docs/DEPENDENCIES.md).
 - [Contributing](CONTRIBUTING.md): engineering, review, verification and completion standards.
 - [Architecture](docs/ARCHITECTURE.md): painting contract and ownership boundaries.
 - [SH1:DE importer](docs/SH1DE_IMPORT.md): local catalog, graphics recipes and pack checks.
+- [Local installer](docs/LOCAL_INSTALLER.md): player workflow, shared resource IDs and ownership checks.
 - [Initial implementation](docs/IMPLEMENTATION_2026-10-15.md): verification and open runtime gates.
 - [Editor prototype](docs/EDITOR_PROTOTYPE.md): GUI contract, runtime build and pending placement integration.
 - [Dependencies](docs/DEPENDENCIES.md): Script Extender and APIShared integration.

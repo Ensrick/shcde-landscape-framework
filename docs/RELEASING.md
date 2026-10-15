@@ -1,8 +1,9 @@
 # Release process
 
 There is no installable release yet. Do not create a version tag or publish an
-empty or nonfunctional runtime package. The offline tools/core are not an
-installable game mod. Framework ownership belongs to this project; Lord
+empty or nonfunctional runtime package. Local installer builds now package the
+code and importer as a prototype; imported gameplay remains incomplete. They
+are not published releases. Framework ownership belongs to this project; Lord
 Smokelot's resource pack is an independently published consumer.
 
 ## Source and review

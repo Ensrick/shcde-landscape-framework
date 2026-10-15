@@ -17,8 +17,9 @@ public sealed class EditorPack
 {
     public EditorPaletteDefinition Palette { get; }
     public IReadOnlyDictionary<string, GuiCrop> Crops { get; }
-    internal EditorPack(EditorPaletteDefinition palette, Dictionary<string, GuiCrop> crops)
-    { Palette = palette; Crops = new ReadOnlyDictionary<string, GuiCrop>(crops); }
+    public bool RequiresSh1De { get; }
+    internal EditorPack(EditorPaletteDefinition palette, Dictionary<string, GuiCrop> crops, bool requiresSh1De)
+    { Palette = palette; Crops = new ReadOnlyDictionary<string, GuiCrop>(crops); RequiresSh1De = requiresSh1De; }
 }
 
 public sealed class GuiCrop
@@ -101,7 +102,8 @@ public static class PackReader
             objects.Add(new EditorObjectDefinition(Text(entry, "id"), Text(entry, "native_element"),
                 Text(entry, "native_command"), Text(entry, "label"), keys));
         }
-        return new EditorPack(new EditorPaletteDefinition(Text(definition, "id"), Text(definition, "label"), objects), crops);
+        bool requiresSh1De = manifest.RootElement.TryGetProperty("source_game", out var sourceGame) && sourceGame.GetString() == "sh1de";
+        return new EditorPack(new EditorPaletteDefinition(Text(definition, "id"), Text(definition, "label"), objects), crops, requiresSh1De);
     }
 
     private static Dictionary<string, GuiCrop> ReadCrops(IEnumerable<string> dictionaries,

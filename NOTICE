@@ -28,3 +28,9 @@ dependencies are not part of this repository's license and must not be committed
 The importer consumes UnityPy (MIT) and its separately licensed dependencies.
 No dependency source or binaries are vendored. See tools/import-requirements.txt
 and https://github.com/K0lb3/UnityPy for the pinned tool and upstream notices.
+
+Standalone installer builds also package the Python runtime, Tcl/Tk and pinned
+importer dependencies with their separate notices. PyInstaller is a build tool
+licensed under GPL with its bootloader exception; see its bundled license.
+These dependencies' licences do not grant rights to game artwork. The installer
+does not establish Firefly permission for cross-game asset reuse.

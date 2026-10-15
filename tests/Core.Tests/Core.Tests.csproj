@@ -10,5 +10,6 @@
     <ProjectReference Include="../../src/LandscapeFramework.Core/LandscapeFramework.Core.csproj" />
     <Compile Include="../../src/LandscapeFramework.Game/PackReader.cs" Link="PackReader.cs" />
     <Compile Include="../../src/LandscapeFramework.Game/EditorXaml.cs" Link="EditorXaml.cs" />
+    <Compile Include="../../src/LandscapeFramework.Game/ContentLibrary.cs" Link="ContentLibrary.cs" />
   </ItemGroup>
 </Project>

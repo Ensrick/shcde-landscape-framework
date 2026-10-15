@@ -1,0 +1,121 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+using LandscapeFramework.Core;
+
+namespace LandscapeFramework.Game;
+
+/// <summary>A verified local resource. Load it once on the consumer's loading path.
+/// XAML is data, never automatically executed. Sprite pivots use source normalized coordinates.</summary>
+public sealed class ImportedResource
+{
+    public string Id { get; }
+    public string FilePath { get; }
+    public string Sha256 { get; }
+    public string SourceType { get; }
+    public string SourceName { get; }
+    public int Width { get; }
+    public int Height { get; }
+    public float PivotX { get; }
+    public float PivotY { get; }
+    public float PixelsPerUnit { get; }
+    internal string RelativePath { get; }
+    internal ImportedResource(JsonElement row, string root)
+    {
+        Id = Identity.Check(Text(row, "id")); RelativePath = Text(row, "path"); FilePath = PackReader.Inside(root, RelativePath);
+        Sha256 = Text(row, "sha256"); SourceType = Text(row, "source_type"); SourceName = Text(row, "source_name");
+        if (Sha256.Length != 64 || System.Linq.Enumerable.Any(Sha256, c => !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')))
+            throw new FormatException("Invalid local resource hash.");
+        string extension = Path.GetExtension(FilePath);
+        if (!((SourceType == "Sprite" || SourceType == "Texture2D") && extension == ".png") &&
+            !(SourceType == "MonoBehaviour" && extension == ".xaml" && Text(row, "format") == "noesis-xaml"))
+            throw new FormatException("Unsupported local graphics format.");
+        if (row.TryGetProperty("image_size", out var size))
+        { Width = size[0].GetInt32(); Height = size[1].GetInt32(); if (Width <= 0 || Height <= 0) throw new FormatException("Invalid resource dimensions."); }
+        if (row.TryGetProperty("pivot", out var pivot)) { PivotX = pivot[0].GetSingle(); PivotY = pivot[1].GetSingle(); }
+        if (row.TryGetProperty("pixels_per_unit", out var scale)) PixelsPerUnit = scale.GetSingle();
+    }
+    internal static string Text(JsonElement row, string key) => row.GetProperty(key).GetString() ?? throw new FormatException("Missing " + key);
+}
+
+// Pure file/entitlement boundary, linked into offline tests with an injected guard.
+internal sealed class ContentLibrary
+{
+    private readonly Func<string?> accessDenied;
+    private readonly Dictionary<string, ImportedResource> assets = new(StringComparer.Ordinal);
+    private string libraryRoot = "";
+    private string packRelative = "";
+    internal string? EditorPackDirectory { get; private set; }
+    internal int Count => assets.Count;
+    internal ContentLibrary(Func<string?> accessDenied) { this.accessDenied = accessDenied; }
+    private void CheckAccess()
+    { string? reason = accessDenied(); if (reason != null) throw new InvalidOperationException(reason); }
+    private static JsonDocument Read(string path)
+    {
+        if (new FileInfo(path).Length > 256L * 1024 * 1024) throw new FormatException("Local library metadata exceeds 256 MiB.");
+        return JsonDocument.Parse(File.ReadAllText(path), new JsonDocumentOptions { MaxDepth = 32 });
+    }
+    internal void Open(string pointerPath)
+    {
+        CheckAccess();
+        using var pointer = Read(pointerPath);
+        var config = pointer.RootElement;
+        if (config.GetProperty("schema").GetInt32() != 1) throw new FormatException("Unsupported content pointer.");
+        string root;
+        string expectedManifestHash;
+        if (config.TryGetProperty("library_store", out var storeValue))
+        {
+            string store = storeValue.GetString() ?? throw new FormatException("Missing library store.");
+            if (!Path.IsPathRooted(store)) throw new FormatException("Local library store must be absolute.");
+            using var selection = Read(PackReader.Inside(store, ImportedResource.Text(config, "selection")));
+            if (selection.RootElement.GetProperty("schema").GetInt32() != 1) throw new FormatException("Unsupported local library selection.");
+            root = PackReader.Inside(store, ImportedResource.Text(selection.RootElement, "library"));
+            expectedManifestHash = ImportedResource.Text(selection.RootElement, "manifest_sha256");
+        }
+        else
+        {
+            root = ImportedResource.Text(config, "library_root");
+            expectedManifestHash = ImportedResource.Text(config, "library_manifest_sha256");
+        }
+        if (!Path.IsPathRooted(root)) throw new FormatException("Local library root must be absolute.");
+        string manifestPath = PackReader.Inside(root, "library.json");
+        if (PackReader.Hash(manifestPath) != expectedManifestHash) throw new FormatException("Local library manifest changed; rerun the installer.");
+        using var library = Read(manifestPath);
+        var definition = library.RootElement;
+        if (definition.GetProperty("schema").GetInt32() != 1 || ImportedResource.Text(definition, "provider") != "sh1de:graphics-v1" || ImportedResource.Text(definition, "source_game") != "sh1de")
+            throw new FormatException("Unsupported local content provider.");
+        string relativePack = ImportedResource.Text(definition, "pack");
+        string packRoot = PackReader.Inside(root, relativePack);
+        string packPath = PackReader.Inside(packRoot, "pack.json");
+        if (PackReader.Hash(packPath) != ImportedResource.Text(definition, "pack_manifest_sha256")) throw new FormatException("Local resource manifest changed.");
+        using var pack = Read(packPath);
+        var metadata = pack.RootElement;
+        if (metadata.GetProperty("schema").GetInt32() != 1 || ImportedResource.Text(metadata, "pack_id") != "sh1de:graphics-v1" ||
+            ImportedResource.Text(metadata, "source_game") != "sh1de" || ImportedResource.Text(metadata, "source_fingerprint") != ImportedResource.Text(definition, "source_fingerprint"))
+            throw new FormatException("Local resource source mismatch.");
+        var selected = new Dictionary<string, ImportedResource>(StringComparer.Ordinal);
+        foreach (var row in metadata.GetProperty("assets").EnumerateArray())
+        {
+            var resource = new ImportedResource(row, packRoot);
+            if (selected.ContainsKey(resource.Id)) throw new FormatException("Duplicate local resource ID.");
+            selected.Add(resource.Id, resource);
+        }
+        if (selected.Count == 0) throw new FormatException("Empty local library.");
+        string editor = PackReader.Inside(root, ImportedResource.Text(definition, "editor_pack"));
+        // Publish only after every record is validated; a failed open changes no state.
+        assets.Clear(); foreach (var pair in selected) assets.Add(pair.Key, pair.Value);
+        libraryRoot = root; packRelative = relativePack;
+        EditorPackDirectory = editor;
+    }
+    internal ImportedResource Resolve(string id)
+    {
+        CheckAccess();
+        Identity.Check(id);
+        if (!assets.TryGetValue(id, out var asset)) throw new InvalidOperationException("Resource is not installed. Run the installer with this mod's requirements: " + id);
+        // Check again on every load, including paths altered since metadata was read.
+        PackReader.Inside(libraryRoot, packRelative + "/" + asset.RelativePath);
+        if (PackReader.Hash(asset.FilePath) != asset.Sha256) throw new FormatException("Local resource changed: " + id);
+        return asset;
+    }
+}

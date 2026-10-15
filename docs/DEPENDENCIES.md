@@ -64,6 +64,13 @@ core project reference is this project's own assembly. `tools/build_editor.ps1`
 records the source commit and hashes of the actual referenced dependencies.
 This is a successful consumer build, not an in-game-tested compatibility matrix.
 
+The local content API also references the game's installed Steamworks.NET
+assembly with copy-local disabled. It uses SHC's initialized client for both
+subscription/installation checks, never a standalone Steam login or app-ID
+override. Native runtime verification remains open. Windows installer packaging
+uses Python 3.13.5 and PyInstaller 6.22.3 with the resolved build environment in
+`tools/installer-requirements.txt`; importer requirements remain separate.
+
 Pin compiler/SDK, target framework, language version, package versions and the
 tested game/BepInEx/SE/APIShared matrix when runtime code is introduced. Resolve
 game and dependency references from explicit local properties, with copy-local

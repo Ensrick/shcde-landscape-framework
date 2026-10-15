@@ -1,0 +1,45 @@
+using System;
+using System.IO;
+using System.Threading;
+using Steamworks;
+
+namespace LandscapeFramework.Game;
+
+internal static class SteamContentAccess
+{
+    internal static string? Denial()
+    {
+        try
+        {
+            // Use SHC's already initialized client. Never initialize Steam, set an
+            // app ID or touch SteamManager.Initialized (its getter creates a GameObject).
+            if (SteamUtils.GetAppID().m_AppId != 3024040) return "Start SHC:DE through Steam to access the SH1:DE library.";
+            foreach (uint id in new uint[] { 2140020, 3024040 })
+            {
+                var app = new AppId_t(id);
+                if (!SteamApps.BIsSubscribedApp(app)) return "The active Steam account needs licences for both SH1:DE and SHC:DE.";
+                if (!SteamApps.BIsAppInstalled(app)) return "Keep both SH1:DE and SHC:DE installed to use imported resources.";
+            }
+            return null;
+        }
+        catch (Exception) { return "Steam ownership checks are unavailable. Start both licensed games through Steam, then restart SHC:DE."; }
+    }
+}
+
+internal sealed class LocalContentService
+{
+    private readonly int unityThread = Thread.CurrentThread.ManagedThreadId;
+    private readonly string pointer;
+    private readonly ContentLibrary library = new(SteamContentAccess.Denial);
+    private bool opened;
+    internal LocalContentService(string directory) { pointer = Path.Combine(directory, "content-library.json"); }
+    private void Open()
+    {
+        if (Thread.CurrentThread.ManagedThreadId != unityThread) throw new InvalidOperationException("Resolve local assets on the Unity loading thread.");
+        if (opened) return;
+        if (!File.Exists(pointer)) throw new InvalidOperationException("No SH1:DE library is connected. Run Landscape Framework Installer.");
+        library.Open(pointer); opened = true;
+    }
+    internal string EditorPackDirectory { get { Open(); return library.EditorPackDirectory!; } }
+    internal ImportedResource Resolve(string id) { Open(); return library.Resolve(id); }
+}

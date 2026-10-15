@@ -108,6 +108,11 @@ internal sealed class EditorUi : INoesisElementBindingAware
         var palette = session.SelectedPalette;
         if (palette == null) { status.Text = "Native editor tools"; return; }
         var pack = packs[palette.Id];
+        if (pack.RequiresSh1De)
+        {
+            string? reason = SteamContentAccess.Denial();
+            if (reason != null) throw new InvalidOperationException(reason);
+        }
         foreach (string container in new[] { "BuildMenuGrid", "MEMenuGrid" })
         {
             var panel = GameXAMLManagerAPI.Instance.FindGlobalElement(container);

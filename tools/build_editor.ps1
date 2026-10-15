@@ -24,6 +24,7 @@ try {
         (Join-Path $taskGameRoot 'BepInEx/plugins/000shcdese/SHCDESE.dll'),
         (Join-Path $taskApiRoot 'APIShared.dll'),
         (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Managed/Assembly-CSharp.dll'),
+        (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Managed/com.rlabrecque.steamworks.net.dll'),
         (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Managed/Noesis.NoesisGUI.dll'),
         (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Managed/UnityEngine.CoreModule.dll'),
         (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Managed/UnityEngine.ImageConversionModule.dll'),

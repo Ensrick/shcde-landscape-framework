@@ -69,10 +69,18 @@ static class Program
         Check(!map.Redo(), "new paint invalidates redo");
         Console.WriteLine($"Core contracts passed: {count} assertions.");
         EditorChecks.Run();
+        ContentChecks.Run();
         if (args.Length == 2)
         {
             var pack = LandscapeFramework.Game.PackReader.Read(args[0], LandscapeFramework.Game.PackReader.Hash(args[1]));
             Console.WriteLine($"Installed-data editor pack validated: {pack.Palette.Objects.Count} tools, {pack.Crops.Count} GUI crops.");
+        }
+        else if (args.Length == 3 && args[0] == "--library")
+        {
+            var library = new LandscapeFramework.Game.ContentLibrary(() => null);
+            library.Open(args[1]);
+            var resource = library.Resolve(args[2]);
+            Console.WriteLine($"Installed-data shared library validated: {library.Count} resources; {resource.Id}, {resource.Width}x{resource.Height}.");
         }
         return 0;
     }

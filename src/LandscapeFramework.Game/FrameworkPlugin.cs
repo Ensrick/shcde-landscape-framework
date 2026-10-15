@@ -17,10 +17,12 @@ public sealed class FrameworkPlugin : BaseUnityPlugin
     // SHCDE can destroy the entry component during startup. Runtime state and
     // callback owners therefore remain rooted independently for the process.
     private static EditorRuntime? runtime;
+    internal static LocalContentService? Content { get; private set; }
     internal static EditorRuntime? Runtime => runtime;
     private void Awake()
     {
         if (runtime != null) return;
+        Content ??= new LocalContentService(Path.GetDirectoryName(Info.Location)!);
         if (!Config.Bind("Prototype", "EnableEditorPresentation", false,
             "Enable the experimental editor dropdown and imported GUI. Placement adapters are still pending; imported palette tools remain disabled.").Value)
         { Logger.LogInfo("Landscape Framework editor prototype is disabled. No UI or placement hooks registered."); return; }
@@ -44,6 +46,7 @@ internal sealed class EditorRuntime
     private readonly ModApiClient api;
     private bool failedPatch;
     private bool registered;
+    private bool sharedPackAttempted;
     private long latestSession;
     private long nextNotification;
     private long latestAppliedNotification;
@@ -90,7 +93,16 @@ internal sealed class EditorRuntime
     private void Patch(string path, ref string text)
     {
         if (failedPatch || !path.Replace('\\', '/').EndsWith("/HUD_Main.xaml", StringComparison.OrdinalIgnoreCase)) return;
-        try { text = EditorXaml.Inject(text); }
+        try
+        {
+            if (!sharedPackAttempted)
+            {
+                sharedPackAttempted = true;
+                try { ui.Add(PackReader.Read(FrameworkPlugin.Content!.EditorPackDirectory, PackReader.Hash(typeof(EngineInterface).Assembly.Location))); }
+                catch (Exception error) { log.LogWarning("Shared European editor pack unavailable: " + error.Message); }
+            }
+            text = EditorXaml.Inject(text);
+        }
         catch (Exception error) { failedPatch = true; log.LogError("Landscape editor anchor failed: " + error.Message); }
     }
     private void OnMission(MissionLifecycleNotification notification)
@@ -119,6 +131,20 @@ internal sealed class EditorRuntime
 /// </summary>
 public static class LandscapeFrameworkApi
 {
+    /// <summary>Unity loading thread only. No exceptions escape; missing resources
+    /// and unavailable Steam licences return a diagnostic. Hashes are checked per
+    /// call; retain loaded resources instead of calling this from a render loop.</summary>
+    public static bool TryResolveSh1DeAsset(string ownerGuid, string assetId, out ImportedResource? resource, out string reason)
+    {
+        resource = null; reason = "";
+        if (string.IsNullOrWhiteSpace(ownerGuid)) { reason = "An owning plugin GUID is required."; return false; }
+        try
+        {
+            var content = FrameworkPlugin.Content ?? throw new InvalidOperationException("Landscape Framework has not initialized.");
+            resource = content.Resolve(assetId); return true;
+        }
+        catch (Exception error) { reason = error.Message; return false; }
+    }
     public static string SelectedLandscape => FrameworkPlugin.Runtime?.SelectedId ?? Core.Identity.NativeLandscape;
     public static bool TryRegisterEditorPack(string ownerGuid, string packDirectory, out string reason)
     {
