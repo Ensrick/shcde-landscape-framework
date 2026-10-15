@@ -26,6 +26,24 @@ mirror push explicitly and retry the missing push; never imply an atomic push
 across providers. Configure branch protection and required checks where the
 account plan supports them. Templates and CI alone do not enforce review policy.
 
+### Current host controls (2026-10-15)
+
+Both repositories are private. GitLab protects `main`, disallows force pushes,
+limits pushes/merges to maintainers, and requires successful pipelines and resolved
+review discussions for merges. Maintainers can still push accepted mirror commits
+directly; the mirror is not an independent review gate.
+
+GitHub CI runs on Windows and Linux, but this account's current plan rejected
+private-repository branch protection with HTTP 403: GitHub Pro or public visibility
+is required. Required reviews/checks and force-push prevention are therefore not
+enforced by GitHub. Follow the contribution policy and local pre-push checks;
+enable server protection if plan or visibility changes. Hook setup is per clone.
+
+The initial source commit `0164a0e100a81a6939e6f9205231afe6f92122c1`
+passed [GitHub CI](https://github.com/Ensrick/shcde-landscape-framework/actions/runs/38784572913)
+on both platforms and [GitLab CI](https://gitlab.com/ensrick7/shcde-landscape-framework/-/pipelines/2952282261).
+This evidence verifies repository checks, not an unimplemented runtime plugin.
+
 ## Build and package
 
 For a release candidate, build from a clean reviewed commit with pinned tools and
