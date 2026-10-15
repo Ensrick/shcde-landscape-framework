@@ -14,6 +14,8 @@ from pathlib import Path, PurePosixPath
 import re
 import sys
 import tempfile
+import struct
+import xml.etree.ElementTree as ET
 
 UNITYPY_VERSION = "1.25.4"
 DATA_DIRS = {
@@ -117,6 +119,39 @@ def source_key(container, serialized_file, path_id):
     return hashlib.sha256(locator.encode("utf-8")).hexdigest()
 
 
+def decode_noesis(raw, expected_name):
+    """Read the audited little-endian Unity MonoBehaviour string layout.
+
+    Read exact counted fields, rather than searching arbitrary bytes for XML.
+    Unknown layouts are rejected. Returned XAML is data for local review/import;
+    importing it does not install or execute a game screen.
+    """
+    cursor = 28  # GameObject PPtr, enabled/padding, script PPtr (Unity 64-bit IDs).
+    def string_field():
+        nonlocal cursor
+        require(cursor + 4 <= len(raw), "Truncated Noesis field length")
+        length = struct.unpack_from("<I", raw, cursor)[0]
+        cursor += 4
+        require(length <= 8 * 1024 * 1024 and cursor + length <= len(raw), "Invalid Noesis string length")
+        value = raw[cursor:cursor + length].decode("utf-8")
+        cursor = (cursor + length + 3) & ~3
+        return value
+    require(string_field() == expected_name, "Unknown MonoBehaviour layout")
+    source_uri = string_field()
+    relative_path(source_uri)
+    require(source_uri.startswith(("Assets/", "Packages/")) and source_uri.endswith(".xaml"),
+            "MonoBehaviour is not a Noesis XAML resource")
+    text = string_field()
+    require("<!DOCTYPE" not in text.upper() and "<!ENTITY" not in text.upper(), "XML entities are not supported")
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as error:
+        raise ValueError("Invalid Noesis XML") from error
+    require(root.tag.startswith("{http://schemas.microsoft.com/winfx/2006/xaml/presentation}"),
+            "Unknown Noesis presentation namespace")
+    return source_uri, text, root
+
+
 def scan(game_root, game, output):
     require(not output.exists(), "Catalog already exists; choose a new output")
     root = data_root(game_root, game)
@@ -148,6 +183,13 @@ def scan(game_root, game, output):
                        "container": relative, "serialized_file": serialized,
                        "path_id": str(obj.path_id), "type": obj.type.name, "name": name,
                        "exporter": EXPORTERS.get(obj.type.name)}
+                if obj.type.name == "MonoBehaviour" and not name_error:
+                    try:
+                        uri, _, xml = decode_noesis(obj.get_raw_data(), name)
+                        row.update({"exporter": "noesis-xaml", "source_uri": uri,
+                                    "xaml_root": xml.tag.rsplit("}", 1)[-1]})
+                    except (ValueError, UnicodeError, struct.error):
+                        pass  # Other MonoBehaviours are cataloged, never exported as GUI.
                 if name_error:
                     row["name_error"] = name_error
                 objects.append(row)
@@ -232,7 +274,8 @@ def validate_recipe(catalog, recipe):
         ids.add(logical)
         require(entry["source_key"] in lookup, f"Missing source: {entry['source_key']}")
         source = lookup[entry["source_key"]]
-        require(source["type"] in EXPORTERS, f"No graphics exporter for {source['type']}")
+        require(source.get("exporter") in {"sprite", "texture", "noesis-xaml"},
+                f"No graphics exporter for {source['type']}")
         selected.append((logical, source))
     return selected
 
@@ -249,6 +292,13 @@ def verify_source(root, catalog):
 
 
 def export_object(obj, target):
+    if obj.type.name == "MonoBehaviour":
+        uri, text, root = decode_noesis(obj.get_raw_data(), obj.peek_name() or "")
+        target.write_text(text, encoding="utf-8", newline="\n")
+        xkey = "{http://schemas.microsoft.com/winfx/2006/xaml}Key"
+        return {"format": "noesis-xaml", "source_uri": uri,
+                "xaml_root": root.tag.rsplit("}", 1)[-1],
+                "resource_keys": [element.attrib[xkey] for element in root if xkey in element.attrib]}
     data = obj.parse_as_object()
     image = data.image
     metadata = {"image_size": list(image.size)}
@@ -290,7 +340,8 @@ def import_pack(game_root, catalog, recipe, output):
                 obj = objects.get((source["serialized_file"], source["path_id"]))
                 require(obj is not None and obj.type.name == source["type"]
                         and (obj.peek_name() or "") == source["name"], f"Source object mismatch: {logical}")
-                filename = "graphics/" + hashlib.sha256(logical.encode()).hexdigest() + ".png"
+                is_xaml = source.get("exporter") == "noesis-xaml"
+                filename = ("gui/" if is_xaml else "graphics/") + hashlib.sha256(logical.encode()).hexdigest() + (".xaml" if is_xaml else ".png")
                 target = staging / filename
                 target.parent.mkdir(exist_ok=True)
                 # Multiple aliases may intentionally reference the same object.
@@ -341,6 +392,7 @@ def main(argv=None):
         sub.add_argument("--prefix")
         if command == "recipe":
             sub.add_argument("--graphics", action="store_true", help="Select all supported graphical types")
+            sub.add_argument("--ui", action="store_true", help="Select audited Noesis XAML objects")
             sub.add_argument("--qualified-ids", action="store_true", help="Use build-specific locator IDs for ambiguous source names")
             sub.add_argument("--pack-id", required=True)
             sub.add_argument("--out", type=Path, required=True)
@@ -369,8 +421,9 @@ def main(argv=None):
                     require(args.limit >= 0, "Limit must be non-negative")
                     result = {"matched": len(rows), "objects": rows[:args.limit]}
                 else:
-                    if args.graphics:
-                        rows = [row for row in rows if row["type"] in EXPORTERS]
+                    if args.graphics or args.ui:
+                        rows = [row for row in rows if (args.graphics and row["type"] in EXPORTERS)
+                                or (args.ui and row.get("exporter") == "noesis-xaml")]
                     result = make_recipe(catalog, args.pack_id, rows, args.qualified_ids)
                     write_json(args.out, result)
                     result = {"pack_id": args.pack_id, "assets": len(rows)}

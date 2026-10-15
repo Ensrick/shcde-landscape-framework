@@ -21,6 +21,13 @@ selection must not recolor or replace existing terrain or objects. Different
 landscape templates must coexist on one map. Returning to the native template
 must retain normal native painting behavior.
 
+The 2026-10-15 editor requirement also changes GUI icons, rollover text and
+placement previews to match the selected landscape. GUI selection is session
+state, independent of saved terrain/object identity. Changing selection must
+not queue world refreshes. Resource names and native UI bindings are validated;
+switching back restores native values and bindings. SH1:DE GUI assets are imported
+locally where needed, rather than replacing Crusader's global GUI atlas.
+
 The exact Expansion reference version and dropdown/painting entry points have
 not yet been audited. Its mechanism must be traced and tested before adopting
 an integration. Offline selection and painting identities are implemented;
@@ -42,9 +49,10 @@ that this specific workflow works.
 
 `src/LandscapeFramework.Core` implements the pure registry and terrain identity
 contracts. `tools/sh1de_bridge.py` implements catalog and graphics import tooling.
-Game and APIShared adapters, object lifecycle routing and public in-game pack
-registration are still pending. Do not impose dependencies between packs merely
-because they share this framework.
+`LandscapeFramework.Game` now supplies the editor presentation prototype and
+startup-only pack registration API. Native placement/render adapters, object
+lifecycle routing and game save integration remain pending. Do not impose
+dependencies between packs merely because they share this framework.
 
 ## Required engineering properties
 

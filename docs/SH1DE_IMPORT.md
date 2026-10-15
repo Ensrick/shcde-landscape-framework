@@ -67,11 +67,17 @@ every exported graphic's hash. Keep receipts and graphics in ignored `local/`.
 
 ## Current support and remaining work
 
-Sprite and Texture2D PNG export are implemented. Other object types are inventoried
-with no exporter, including materials, fonts and shaders. A graphics library is
+Sprite and Texture2D PNG export are implemented. Audited Noesis MonoBehaviour
+objects also support XAML export via `recipe --ui`: name, source URI and XML are
+read from exact counted UTF-8 fields. Other MonoBehaviours, materials, fonts and
+shaders remain inventory-only. Whole imported screens are review inputs; the
+runtime uses atlas crop data and does not execute an SH1:DE screen. A graphics library is
 not automatically a landscape: terrain role/frame bindings, shadows, elevation,
 rotations, object lifecycle frames, native rendering and save integration need
 their own adapters and validation.
+
+For editor GUI import and reference-pack preparation, see
+[the editor prototype](EDITOR_PROTOTYPE.md).
 
 The European importer is a reference content source for the general framework.
 Smokelot's custom pack will register its own resources separately. Imported images

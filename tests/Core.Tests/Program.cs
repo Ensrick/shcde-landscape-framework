@@ -23,7 +23,7 @@ static class Program
     { using var stream = new MemoryStream(); map.Save(stream); return stream.ToArray(); }
     private static TerrainMap Load(byte[] bytes, TemplateRegistry registry) => TerrainMap.Load(new MemoryStream(bytes), registry);
 
-    public static int Main()
+    public static int Main(string[] args)
     {
         var registry = new TemplateRegistry();
         registry.Register(Template(European));
@@ -68,6 +68,12 @@ static class Program
         map.Paint(new[] { (3, 2) });
         Check(!map.Redo(), "new paint invalidates redo");
         Console.WriteLine($"Core contracts passed: {count} assertions.");
+        EditorChecks.Run();
+        if (args.Length == 2)
+        {
+            var pack = LandscapeFramework.Game.PackReader.Read(args[0], LandscapeFramework.Game.PackReader.Hash(args[1]));
+            Console.WriteLine($"Installed-data editor pack validated: {pack.Palette.Objects.Count} tools, {pack.Crops.Count} GUI crops.");
+        }
         return 0;
     }
 }

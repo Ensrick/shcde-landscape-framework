@@ -1,0 +1,129 @@
+using System;
+using System.IO;
+using System.Threading;
+using APIShared;
+using BepInEx;
+using BepInEx.Logging;
+using SHCDESE.API;
+
+namespace LandscapeFramework.Game;
+
+[BepInPlugin(Guid, "Landscape Framework", "0.1.0")]
+[BepInDependency("000shcdese", "2.14.1")]
+[BepInDependency("APIShared_Serp", "0.9.2")]
+public sealed class FrameworkPlugin : BaseUnityPlugin
+{
+    public const string Guid = "Ensrick.LandscapeFramework";
+    // SHCDE can destroy the entry component during startup. Runtime state and
+    // callback owners therefore remain rooted independently for the process.
+    private static EditorRuntime? runtime;
+    internal static EditorRuntime? Runtime => runtime;
+    private void Awake()
+    {
+        if (runtime != null) return;
+        if (!Config.Bind("Prototype", "EnableEditorPresentation", false,
+            "Enable the experimental editor dropdown and imported GUI. Placement adapters are still pending; imported palette tools remain disabled.").Value)
+        { Logger.LogInfo("Landscape Framework editor prototype is disabled. No UI or placement hooks registered."); return; }
+        try
+        {
+            runtime = new EditorRuntime(Path.GetDirectoryName(Info.Location)!, Logger,
+                SynchronizationContext.Current ?? throw new InvalidOperationException("Unity synchronization context unavailable."));
+            runtime.Register();
+        }
+        catch (Exception error) { Logger.LogError("Landscape Framework editor prototype could not initialize: " + error); }
+    }
+}
+
+internal sealed class EditorRuntime
+{
+    private readonly ManualLogSource log;
+    private readonly string directory;
+    private readonly SynchronizationContext unityContext;
+    private readonly int unityThread;
+    private readonly EditorUi ui;
+    private readonly ModApiClient api;
+    private bool failedPatch;
+    private bool registered;
+    private long latestSession;
+    private long nextNotification;
+    private long latestAppliedNotification;
+    internal EditorRuntime(string directory, ManualLogSource log, SynchronizationContext context)
+    {
+        this.directory = directory; this.log = log; unityContext = context;
+        unityThread = Thread.CurrentThread.ManagedThreadId;
+        api = ApiShared.ForMod(FrameworkPlugin.Guid);
+        ui = new EditorUi(log);
+    }
+    internal void Register()
+    {
+        if (!api.TryGetMissionLifecycle(out var missions, out var diagnostic) ||
+            !missions.TryRegisterObserver("editor-ui", OnMission, OnMission, OnMission, out diagnostic))
+            throw new InvalidOperationException("Mission lifecycle unavailable: " + diagnostic.Reason);
+        string packs = Path.Combine(directory, "Packs");
+        string gameHash = PackReader.Hash(typeof(EngineInterface).Assembly.Location);
+        if (Directory.Exists(packs))
+            foreach (string packDirectory in Directory.GetDirectories(packs))
+            {
+                try { ui.Add(PackReader.Read(packDirectory, gameHash)); }
+                catch (Exception error) { log.LogWarning("Landscape pack rejected (" + Path.GetFileName(packDirectory) + "): " + error.Message); }
+            }
+        GameXAMLManagerAPI.Instance.RegisterBinding(EditorXaml.Anchor, ui);
+        GameAssetManagerAPI.Instance.OnTextFileAssetProcess += Patch;
+        registered = true;
+        log.LogInfo("Landscape editor presentation registered. Native placement/render integration remains pending.");
+    }
+    internal bool TryRegisterPack(string owner, string path, out string reason)
+    {
+        reason = "";
+        if (!registered) { reason = "Editor presentation did not finish initialization."; return false; }
+        if (Thread.CurrentThread.ManagedThreadId != unityThread) { reason = "Register editor packs on the Unity startup thread."; return false; }
+        if (string.IsNullOrWhiteSpace(owner)) { reason = "An owning plugin GUID is required."; return false; }
+        try
+        {
+            ui.Add(PackReader.Read(path, PackReader.Hash(typeof(EngineInterface).Assembly.Location)));
+            log.LogInfo("Landscape pack registered for " + owner + ".");
+            return true;
+        }
+        catch (Exception error) { reason = error.Message; return false; }
+    }
+    internal string SelectedId => ui.SelectedId;
+    private void Patch(string path, ref string text)
+    {
+        if (failedPatch || !path.Replace('\\', '/').EndsWith("/HUD_Main.xaml", StringComparison.OrdinalIgnoreCase)) return;
+        try { text = EditorXaml.Inject(text); }
+        catch (Exception error) { failedPatch = true; log.LogError("Landscape editor anchor failed: " + error.Message); }
+    }
+    private void OnMission(MissionLifecycleNotification notification)
+    {
+        bool visible = notification.Kind == MissionLifecycleKind.Start && notification.Context.IsEditor;
+        long session = notification.Context.SessionId;
+        long sequence = Interlocked.Increment(ref nextNotification);
+        Action apply = () => {
+            try
+            {
+                if (session < latestSession || sequence < latestAppliedNotification) return;
+                latestSession = session;
+                latestAppliedNotification = sequence;
+                ui.SetEditor(visible);
+            }
+            catch (Exception error) { log.LogError("Landscape editor lifecycle failed: " + error.Message); }
+        };
+        if (Thread.CurrentThread.ManagedThreadId == unityThread) apply();
+        else unityContext.Post(_ => apply(), null);
+    }
+}
+
+/// <summary>
+/// Startup-only, Unity-thread consumer API. Pack authors retain their own content
+/// and plugin ownership. Registration supplies presentation, not placement support.
+/// </summary>
+public static class LandscapeFrameworkApi
+{
+    public static string SelectedLandscape => FrameworkPlugin.Runtime?.SelectedId ?? Core.Identity.NativeLandscape;
+    public static bool TryRegisterEditorPack(string ownerGuid, string packDirectory, out string reason)
+    {
+        var runtime = FrameworkPlugin.Runtime;
+        if (runtime == null) { reason = "Editor presentation is disabled or not initialized."; return false; }
+        return runtime.TryRegisterPack(ownerGuid, packDirectory, out reason);
+    }
+}

@@ -43,10 +43,11 @@ the first runtime release.
 
 ## Build and upgrade contract
 
-The implemented pure core targets .NET Standard 2.1 with C# 10, built using
+The implemented pure core targets .NET Standard 2.0 with C# 10, built using
 .NET SDK 9.0.311 pinned by `global.json`. The executable contract harness targets
-.NET 9 and uses no test packages. No game/runtime dependency has been selected or
-validated by this core build. GitHub and GitLab CI are configured to run it;
+.NET 9 and uses no test packages. Standard 2.0 is required for the .NET Framework
+4.8.1 game adapter; Standard 2.1 cannot be consumed by that runtime. GitHub and
+GitLab CI are configured to run the pure contracts;
 remote execution of this change has not been observed.
 
 The optional offline graphics importer uses UnityPy 1.25.4 in an isolated local
@@ -54,6 +55,14 @@ Python environment. Its resolved dependencies are pinned in
 `tools/import-requirements.txt`. Unit tests do not require UnityPy or game files.
 The recorded local import used Python 3.13; other supported Python environments
 still need importer validation. This does not install shared game dependencies.
+
+The editor prototype builds against installed SHCDE 2.8.0.2, BepInEx 5,
+SHCDE-SE 2.14.1 and the published APIShared 0.9.2 assembly. The APIShared release
+archive was downloaded locally and its SHA-256 matches the release evidence
+above. It was not installed. Runtime references have copy-local disabled; the
+core project reference is this project's own assembly. `tools/build_editor.ps1`
+records the source commit and hashes of the actual referenced dependencies.
+This is a successful consumer build, not an in-game-tested compatibility matrix.
 
 Pin compiler/SDK, target framework, language version, package versions and the
 tested game/BepInEx/SE/APIShared matrix when runtime code is introduced. Resolve

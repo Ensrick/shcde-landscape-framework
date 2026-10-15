@@ -25,9 +25,17 @@ C# template registry, per-cell painting identity, undo/redo and versioned
 persistence. The inspected SH1:DE installation contains 83,202 sprites and 112
 textures; a 1,648-sprite terrain pack has been imported locally.
 
-**Not implemented:** the BepInEx adapter, actual editor dropdown, per-cell game
-rendering, native save integration or object lifecycle adapters. There is no
-installable mod yet. Offline test results do not establish in-game behavior.
+**Editor prototype:** a BepInEx adapter now builds against the selected game,
+Script Extender and APIShared assemblies. Its editor-only dropdown adapts seven
+European terrain/tree GUI slots from locally imported SH1:DE resources. The GUI
+import includes counted Noesis XAML extraction and two atlas textures; 1,336 icon
+crops validate. The prototype is disabled by default and has not been installed
+or visually tested in the game.
+
+**Not implemented:** committing imported placements, per-cell game rendering,
+native save integration or object lifecycle adapters. European tools remain
+disabled in the GUI prototype while those adapters are pending. Offline tests
+and a successful build do not establish in-game behavior or a finished mod.
 
 ## Repositories and distribution
 
@@ -74,6 +82,7 @@ implementation. See [dependency policy](docs/DEPENDENCIES.md).
 - [Architecture](docs/ARCHITECTURE.md): painting contract and ownership boundaries.
 - [SH1:DE importer](docs/SH1DE_IMPORT.md): local catalog, graphics recipes and pack checks.
 - [Initial implementation](docs/IMPLEMENTATION_2026-10-15.md): verification and open runtime gates.
+- [Editor prototype](docs/EDITOR_PROTOTYPE.md): GUI contract, runtime build and pending placement integration.
 - [Dependencies](docs/DEPENDENCIES.md): Script Extender and APIShared integration.
 - [Release process](docs/RELEASING.md): source synchronization, packaging and account ownership.
 - [Backlog](docs/BACKLOG.md): planned work and explicit acceptance gates.

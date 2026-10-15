@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+import struct
 from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("bridge", Path(__file__).resolve().parents[1] / "tools/sh1de_bridge.py")
@@ -24,6 +25,25 @@ def catalog(rows=None):
 
 
 class BridgeTests(unittest.TestCase):
+    def test_noesis_counted_strings_and_dependencies_are_not_part_of_xml(self):
+        def field(text):
+            data = text.encode("utf-8")
+            data = struct.pack("<I", len(data)) + data
+            return data + b"\0" * (-len(data) % 4)
+        xml = '<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"/>'
+        raw = bytes(28) + field("FixtureUI") + field("Assets/GUI/Fixture.xaml") + field(xml) + b"trailing dependency > bytes"
+        uri, text, root = bridge.decode_noesis(raw, "FixtureUI")
+        self.assertEqual(uri, "Assets/GUI/Fixture.xaml")
+        self.assertEqual(text, xml)
+        self.assertTrue(root.tag.endswith("ResourceDictionary"))
+        with self.assertRaises(ValueError):
+            bridge.decode_noesis(raw, "AnotherName")
+        with self.assertRaises(ValueError):
+            bridge.decode_noesis(raw[:40], "FixtureUI")
+        malicious = '<!DOCTYPE a [<!ENTITY b "bad">]>' + xml
+        with self.assertRaises(ValueError):
+            bridge.decode_noesis(bytes(28) + field("FixtureUI") + field("Assets/GUI/Fixture.xaml") + field(malicious), "FixtureUI")
+
     def test_namespaced_ids_and_paths(self):
         self.assertEqual(bridge.checked_id("fixture:terrain/grass-1"), "fixture:terrain/grass-1")
         for value in ("Fixture:grass", "grass", "fixture:../grass", "fixture:foo//bar", "fixture:/foo", "fixture:x/.."):
