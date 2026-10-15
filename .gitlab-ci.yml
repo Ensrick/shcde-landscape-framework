@@ -1,0 +1,19 @@
+image: python:3.13.5-slim
+
+variables:
+  GIT_DEPTH: "0"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+stages:
+  - verify
+
+repository-checks:
+  stage: verify
+  timeout: 10m
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends git
+  script:
+    - python -m unittest discover -s tests -v
+    - python tools/check_repository.py --history
+    - git show --format= --check HEAD

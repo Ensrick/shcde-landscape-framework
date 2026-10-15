@@ -1,0 +1,55 @@
+# Dependency policy
+
+## Runtime stack
+
+The eventual runtime is a BepInEx plugin using the
+[SHCDE Script Extender](https://gitlab.com/rawra-stronghold-crusader/shcde-script-extender).
+Use [Serpens66's APIShared](https://github.com/SHCDE-APIShared/APIShared) where
+its public services match the feature. Landscape-specific behavior stays in this
+consumer; shared hook ownership stays with the service that already owns it.
+
+APIShared can be consumed without SerpsModsHost. Reference `APIShared.dll` with
+`Private=false`, declare its actual required plugin version, and use one centrally
+installed copy under `BepInEx/plugins/APIShared_Serp`. Register with this plugin's
+own stable GUID. Follow upstream readiness, thread and process-lifetime contracts.
+Never compile its implementation into this assembly or add competing detours.
+
+Useful upstream references:
+
+- [API catalog](https://github.com/SHCDE-APIShared/APIShared/blob/main/docs/API_CATALOG.md)
+- [Third-party integration guide](https://github.com/SHCDE-APIShared/APIShared/blob/main/docs/THIRD_PARTY_GUIDE.md)
+- [Consumer examples](https://github.com/SHCDE-APIShared/APIShared/tree/main/examples/ThirdPartyMod)
+- [MIT license](https://github.com/SHCDE-APIShared/APIShared/blob/main/LICENSE)
+
+The inspected catalog offers lifecycle/settings/coordination services; it does
+not establish a ready-made landscape painter. Audit the exact service and
+published assembly used by each feature. A development checkout may expose APIs
+that its latest published release does not contain.
+
+## Evidence recorded at setup (2026-10-15)
+
+| Evidence | Value |
+| --- | --- |
+| APIShared local source inspected | `07089d1e944d155adeb2a519af7c07734abe2206` |
+| Published release checked | [APIShared/v0.9.2](https://github.com/SHCDE-APIShared/APIShared/releases/tag/APIShared/v0.9.2) |
+| Release source commit | `c7b210f007035ff8edaf4d359a21f7bfbcbe479d` |
+| Published ZIP SHA-256 reported by GitHub | `a83714eb5ffaf24b6042cae4c972f0037c11169fdf25d3a1fe912e0d08c53097` |
+
+This is source/release metadata evidence, not a tested runtime dependency lock.
+The ZIP was not installed or executed. No minimum Landscape Framework dependency
+versions are claimed yet. The selected APIShared release notes require Script
+Extender 2.14.0 or newer; our own tested combination will be established before
+the first runtime release.
+
+## Build and upgrade contract
+
+Pin compiler/SDK, target framework, language version, package versions and the
+tested game/BepInEx/SE/APIShared matrix when runtime code is introduced. Resolve
+game and dependency references from explicit local properties, with copy-local
+disabled and useful missing-reference errors. Do not depend on sibling source
+checkouts, absolute personal paths or unpublished APIs for a normal consumer build.
+
+Record exact versions and assembly hashes in a release receipt. Keep third-party
+binaries and game assemblies outside Git. Upgrades require compatibility analysis,
+focused regression tests and a repeat of affected in-game acceptance scenarios.
+Do not update a shared game installation during repository setup or CI.

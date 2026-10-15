@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+# Git invokes pre-push from the checkout root. Check before either provider upload.
+if command -v py >/dev/null 2>&1; then
+    py -3 tools/check_repository.py --history
+elif command -v python3 >/dev/null 2>&1; then
+    python3 tools/check_repository.py --history
+else
+    python tools/check_repository.py --history
+fi
