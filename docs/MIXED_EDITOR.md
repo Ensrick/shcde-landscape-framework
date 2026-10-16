@@ -1,7 +1,9 @@
 # European mixed editor adapter, 0.2.0
 
-Status: implemented development candidate, built and tested offline. **Not
-installed or verified in the game.** Independent review and owner acceptance
+Status: implemented development candidate, built and tested offline. The 0.3
+candidate is now installed and file-verified locally through scripts; **in-game
+behavior remains unverified.** See [the unattended setup record](UNATTENDED_SETUP_2026-10-15.md).
+Independent review and owner acceptance
 remain open. This supersedes the placement-disabled 0.1 GUI prototype. Related:
 LF-001, LF-004, LF-005, LF-010, LF-011, LF-012, LF-013.
 

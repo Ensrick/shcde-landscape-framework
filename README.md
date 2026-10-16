@@ -29,13 +29,15 @@ textures; a 1,648-sprite terrain pack has been imported locally.
 Script Extender and APIShared assemblies. Its editor-only dropdown adapts seven
 European terrain/tree GUI slots from locally imported SH1:DE resources. The GUI
 import includes counted Noesis XAML extraction and two atlas textures; 1,336 icon
-crops validate. The prototype is disabled by default and has not been installed
-or visually tested in the game.
+crops validate. The prototype is disabled by default. The 0.3 candidate has been
+installed and file-verified locally using scripts; visual/gameplay acceptance
+remains open.
 
 **Mixed editor candidate (0.2):** accepted-cell observation, per-placement terrain
 and tree identity, local renderer routing, cursor previews and map/save metadata
 are implemented for three ground tools and oak/pine/chestnut. It remains disabled
-by default and has not been installed or accepted in game. Birch, further object
+by default. The 0.3 candidate is installed locally, with in-game acceptance still
+open. Birch, further object
 families, undo/clipboard, replacement growth and multiplayer remain open. See
 [the mixed editor adapter](docs/MIXED_EDITOR.md) for exact scope and tests.
 
@@ -53,6 +55,7 @@ mode support automatic game detection, setup, integrity verification and removal
 without importing the GUI or opening prompts. Logs and JSON results record the
 outcome and return code. A separately supplied, hash-pinned official APIShared
 archive can install that missing dependency explicitly; it is not bundled.
+See [the local script validation record](docs/UNATTENDED_SETUP_2026-10-15.md).
 
 **Expanded target:** playable SH1 maps, invasions and campaigns in Crusader,
 separate music/audio choices, and independent European/Crusader appearances for

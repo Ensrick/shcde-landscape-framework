@@ -4,7 +4,7 @@ This document records the 0.1 presentation-only milestone. The 0.2 native
 placement candidate supersedes its placement limitations; see
 [MIXED_EDITOR.md](MIXED_EDITOR.md). Neither milestone has owner in-game acceptance.
 
-Status: source implemented and consumer build successful; not installed, launched
+Historical 0.1 status: source implemented and consumer build successful; not installed, launched
 or visually accepted in game. Related work: LF-003, LF-004, LF-012.
 
 ## Behavior
