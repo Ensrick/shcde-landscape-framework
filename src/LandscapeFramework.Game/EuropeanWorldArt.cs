@@ -39,7 +39,7 @@ internal sealed class EuropeanWorldArt
                 texture.hideFlags = HideFlags.HideAndDontSave;
                 if (!ImageConversion.LoadImage(texture, File.ReadAllBytes(resource.FilePath), true)) throw new FormatException("World PNG decode failed: " + name);
                 texture.filterMode = native.texture.filterMode; texture.wrapMode = TextureWrapMode.Clamp;
-                var sprite = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), new Vector2(resource.PivotX, resource.PivotY), native.pixelsPerUnit);
+                var sprite = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), new Vector2(resource.PivotX, resource.PivotY), native.pixelsPerUnit, 0, SpriteMeshType.FullRect);
                 sprite.name = "LandscapeFramework/" + resource.Id; allocated.Add(sprite); sprites.Add(name, sprite);
                 sprite.hideFlags = HideFlags.HideAndDontSave;
                 sources.Add(native, sprite);
