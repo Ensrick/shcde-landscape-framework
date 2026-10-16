@@ -195,7 +195,7 @@ internal sealed class WorldPlacement
             if (tile == null || tile.debugTileImage != null || state.Ground(tile.gameMapX, tile.gameMapY) != European) return;
             Sprite? imported = null;
             if (location.z == 0 && frames.TryGetValue(tile, out var frame)) imported = art.For(frame.Group, frame.Image);
-            else if (location.z == 1) imported = art.For(output.sprite);
+            else if (location.z == 1) imported = art.For(tile.lastChevronFile, tile.lastChevronImage) ?? art.For(output.sprite);
             if (imported != null)
             {
                 output.sprite = imported; if (location.z == 0) tile.mirrorTileImage = imported;
