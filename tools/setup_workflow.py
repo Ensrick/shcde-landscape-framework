@@ -188,7 +188,7 @@ def run(package, sh1, shc, store, profile="all", requirements=None, include_sour
     library = installer.build_library(sh1, shc, store, profile, requirements, catalog_path,
                                       report=report, include_sources=include_sources)
     stage(3, "Installing Landscape Framework")
-    target = installer.install_framework(shc, library, package)
+    target = installer.install_framework(shc, library, package, report=report)
     warnings = []
     try:
         configure_editor(shc, editor_mode)

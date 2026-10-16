@@ -420,12 +420,12 @@ def game_running():
     return any(exe.casefold() in result.stdout.casefold() for _, exe in APPS.values())
 
 
-def install_framework(shc_root, library, package):
+def install_framework(shc_root, library, package, report=None):
     validate_installation(shc_root, "shcde")
     # Revalidate both copies at the moment of installation, not just conversion.
     metadata = bridge.read_json(library / "library.json")
     validate_installation(Path(metadata["installations"]["sh1de"]["root"]), "sh1de")
-    verify_library(library)
+    verify_library(library, report=report)
     bridge.require(not game_running(), "Close both games before installing the framework")
     payload = framework_payload(package, shc_root)
     target = plain_child(shc_root.resolve(), "BepInEx/plugins/LandscapeFramework")
@@ -433,6 +433,8 @@ def install_framework(shc_root, library, package):
     store = library.parent.parent
     bridge.require(library.parent.name == "revisions" and (store / "current.json").is_file(), "Select a generated library revision from the content store")
     selection = bridge.read_json(store / "current.json")
+    bridge.require(selection.get("schema") == 1 and bridge.sha_file(library / "library.json") == selection.get("manifest_sha256"),
+                   "Selected library manifest changed")
     bridge.require(plain_child(store, selection["library"]) == library, "Select the current generated library revision")
     pointer = {"schema": 1, "library_store": str(store), "selection": "current.json"}
     if target.exists():

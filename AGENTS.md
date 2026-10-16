@@ -27,6 +27,11 @@ repository; neighboring projects are references, not implicit sources to import.
   states accurately. Complete the applicable checks from CONTRIBUTING.md.
 - No routine game installation, visible game launch or desktop control. Do not
   change shared dependencies as a side effect of code or repository checks.
+- Never use the Computer Use skill, CUA or desktop/UI automation unless the
+  owner explicitly requests it. Use scripts, CLIs, APIs and file verification.
+  The owner requested unattended installation/testing on 2026-10-15 and will
+  review the GUI themselves; this authorizes the planned installation, with
+  receipts and backups, but does not authorize desktop automation.
 - Framework releases belong to this project; each pack has its own author and
   distribution. No framework publishing accounts or listing IDs are configured.
 - Import SH1:DE graphics from the player's own installed copy. Keep catalogs,

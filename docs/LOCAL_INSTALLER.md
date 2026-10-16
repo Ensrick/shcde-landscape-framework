@@ -13,6 +13,53 @@ conversion. Playable campaigns, the audio selector and Lord/Swordsman/Knight
 appearance selectors are still in development. See [compatibility scope](SH1_COMPATIBILITY.md).
 Independent review, packaged GUI review and owner in-game acceptance remain open.
 
+## Unattended setup
+
+`Install-LandscapeFramework.ps1` in the extracted release runs the packaged EXE
+hidden, waits for completion and returns its exit code. No Python installation,
+GUI, browser, prompts, Steam login or game launch is involved:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-LandscapeFramework.ps1 -Action check
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-LandscapeFramework.ps1 -Editor enable
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-LandscapeFramework.ps1 -Action verify
+```
+
+Both games and the bundled framework package are detected automatically. If a
+game has multiple installations, specify `-Sh1Root` and/or `-ShcRoot`. The default
+setup imports all supported graphics and source media. `-Profile european` is a
+smaller editor import. `-Library PATH` reuses a selected revision, checking every
+file before installation. `-Store PATH` selects storage for conversion; it cannot
+be combined with `-Library`. `-Action remove` removes only the receipt-verified
+framework; it preserves libraries, settings, backups and shared dependencies.
+
+The EXE accepts the same operations directly as `--headless setup|check|verify|remove`.
+Flags include `--editor keep|enable|disable`, `--sh1-root`, `--shc-root`, `--store`,
+`--library`, `--framework-package`, `--profile`, `--catalog`, `--requirements`,
+`--graphics-only`, `--log-file` and `--result-file`. With no arguments it opens
+the existing GUI. Headless dispatch does not import Tk or GUI modules.
+
+Each run writes an activity log and atomic JSON result under
+`%LOCALAPPDATA%/LandscapeFramework/Logs`, or the supplied `-LogFile`/`-ResultFile`.
+The result records success, exit code, paths, installed source commit, resource
+counts and editor flags. Exit codes: **0** success; **1** failed operation or
+unready requirements; **2** invalid arguments; **3** framework installed with an
+editor configuration warning. A direct call to a windowed EXE must be waited for
+to observe completion; the PowerShell launcher handles this.
+
+The optional `-ApiSharedArchive PATH` / `--apishared-archive PATH` installs the
+separately downloaded [official APIShared 0.9.2 release](https://github.com/SHCDE-APIShared/APIShared/releases/tag/APIShared/v0.9.2)
+during setup. The archive and plugin DLL must match pinned SHA-256 hashes. All 16
+plugin files are installed together, including patches and maintenance files;
+Workshop publisher tools are unnecessary. A matching installation is reused;
+an edited/partial/different installation is preserved and setup stops.
+The plugin is staged before publication; failed staging leaves it absent.
+No dependency is downloaded or bundled. BepInEx and SE are checked and must
+already match the supported build. Other requirements are checked before an
+opted-in APIShared installation. Once installed, APIShared is a shared dependency
+and is retained even if a later conversion fails or the framework is removed.
+Its complete hash inventory is recorded in a successful setup result.
+
 ## Player workflow
 
 1. Install both games through Steam, then close them before setup.
@@ -122,8 +169,9 @@ and fail explicitly if source updates removed one. Old revisions remain for
 deliberate rollback/storage management; no automatic garbage collection exists.
 
 Conversions use `.library-lock`. After a crash, close the installer before manually
-removing a stale lock. Sources remain read-only. No artwork upload, game download
-or shared dependency installation occurs. Cached catalogs require a complete
+removing a stale lock. Sources remain read-only. No artwork upload or game download
+occurs. Shared dependencies are preserved except for the explicit APIShared archive
+option described above. Cached catalogs require a complete
 source inventory/hash check. Source renames/moves need explicit mapping review.
 
 Code installs into `BepInEx/plugins/LandscapeFramework` with a file/hash receipt.

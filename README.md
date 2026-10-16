@@ -48,6 +48,12 @@ BepInEx; removal preserves the content library and other mods. Editor activation
 is an explicit setup option. No game assets ship in the installer.
 See [player-side installation](docs/LOCAL_INSTALLER.md).
 
+**Unattended installation:** the packaged PowerShell launcher and `--headless`
+mode support automatic game detection, setup, integrity verification and removal
+without importing the GUI or opening prompts. Logs and JSON results record the
+outcome and return code. A separately supplied, hash-pinned official APIShared
+archive can install that missing dependency explicitly; it is not bundled.
+
 **Expanded target:** playable SH1 maps, invasions and campaigns in Crusader,
 separate music/audio choices, and independent European/Crusader appearances for
 the Lord, Swordsman and Knight. These gameplay adapters and the in-game options

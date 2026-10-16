@@ -80,13 +80,17 @@ def build(package, output):
             "--add-data", str(package) + ";framework", "--add-data", str(notices) + ";ThirdPartyNotices",
             str(repo / "tools/landscape_installer.py")], check=True)
     built = output / "LandscapeFrameworkInstaller"
+    shutil.copy2(repo / "tools/Install-LandscapeFramework.ps1", output / "Install-LandscapeFramework.ps1")
     bridge.require(not any(p.suffix.casefold() in {".assets", ".ress", ".unity3d", ".xaml", ".png"} for p in built.rglob("*") if p.is_file()),
                    "Unexpected graphics/container data in code-only installer")
-    files = [{"path": p.relative_to(output).as_posix(), "sha256": bridge.sha_file(p)} for p in sorted(built.rglob("*")) if p.is_file()]
+    files = [{"path": p.relative_to(output).as_posix(), "sha256": bridge.sha_file(p)}
+             for p in sorted([p for p in built.rglob("*") if p.is_file()] + [output / "Install-LandscapeFramework.ps1"])]
     bridge.write_json(output / "installer-build-receipt.json", {"schema": 1, "source_commit": commit,
         "python": sys.version, "packages": versions, "files": files, "game_assets_included": False,
         "installed": False, "game_launched": False, "placement_ready": False,
-        "source_media_import": True, "campaign_playable": False, "appearance_selectors": False})
+        "source_media_import": True, "campaign_playable": False, "appearance_selectors": False,
+        "unattended_setup": True, "gui_imported_for_headless": False,
+        "apishared_bundled": False})
     shutil.copy2(repo / "docs/LOCAL_INSTALLER.md", output / "README.md")
     shutil.copy2(repo / "docs/MIXED_EDITOR.md", output / "MIXED_EDITOR.md")
     shutil.copy2(repo / "docs/DEPENDENCIES.md", output / "DEPENDENCIES.md")
