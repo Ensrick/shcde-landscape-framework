@@ -25,7 +25,8 @@ internal sealed class EditorUi : INoesisElementBindingAware
     private bool editor;
     private bool settingSelection;
     private bool restoreFailureReported;
-    internal EditorUi(ManualLogSource log) { this.log = log; }
+    private readonly WorldPlacement? world;
+    internal EditorUi(ManualLogSource log, WorldPlacement? world) { this.log = log; this.world = world; }
     internal void Add(EditorPack pack)
     {
         if (root != null) throw new InvalidOperationException("Register editor packs before HUD creation; live pack registration is not supported.");
@@ -112,13 +113,15 @@ internal sealed class EditorUi : INoesisElementBindingAware
         {
             string? reason = SteamContentAccess.Denial();
             if (reason != null) throw new InvalidOperationException(reason);
+            if (world != null) world.Prepare();
         }
         foreach (string container in new[] { "BuildMenuGrid", "MEMenuGrid" })
         {
             var panel = GameXAMLManagerAPI.Instance.FindGlobalElement(container);
             if (panel == null) throw new InvalidOperationException("Editor tool container missing: " + container);
             var state = new SlotState(panel); changedSlots.Add(state);
-            state.Set(UIElement.IsEnabledProperty, false);
+            if (world == null) state.Set(UIElement.IsEnabledProperty, false);
+            else GateTools(panel, palette.Id);
         }
         int count = 0;
         foreach (var entry in palette.Objects)
@@ -134,12 +137,23 @@ internal sealed class EditorUi : INoesisElementBindingAware
                 CrusaderDE.PropEx.Sprite3Property, CrusaderDE.PropEx.Sprite4Property };
             for (int i = 0; i < 4; i++) state.Set(properties[i], Icon(pack, entry.IconKeys[i]));
             state.Set(FrameworkElement.TagProperty, entry.Label);
-            state.Set(UIElement.IsEnabledProperty, false);
+            if (world?.Supports(palette.Id, entry.NativeCommand) != true) state.Set(UIElement.IsEnabledProperty, false);
             count++;
         }
-        // This prototype intentionally cannot commit an imported placement until
-        // native cell/object identity and rendering adapters are available.
-        status.Text = palette.Label + " GUI preview (" + count + " tools). Placement adapter pending.";
+        status.Text = world != null && world.Ready
+            ? palette.Label + ": earth, grass, oak, pine and chestnut. Existing placements keep their landscapes. Birch pose mapping pending."
+            : palette.Label + " GUI preview (" + count + " tools). Enable the mixed placement prototype to paint.";
+    }
+    private void GateTools(DependencyObject root, string landscape)
+    {
+        if (root is Noesis.Button || root is RadioButton)
+        {
+            var control = (FrameworkElement)root;
+            string? command = control.GetValue(Noesis.Button.CommandParameterProperty) as string;
+            if (command != null && (command.StartsWith("MAPPER_", StringComparison.Ordinal) || command.StartsWith("STRUCT_", StringComparison.Ordinal)) && world?.Supports(landscape, command) != true)
+            { var state = new SlotState(control); changedSlots.Add(state); state.Set(UIElement.IsEnabledProperty, false); }
+        }
+        for (int index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++) GateTools(VisualTreeHelper.GetChild(root, index), landscape);
     }
     private CroppedBitmap Icon(EditorPack pack, string key)
     {

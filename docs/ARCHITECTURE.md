@@ -28,12 +28,12 @@ not queue world refreshes. Resource names and native UI bindings are validated;
 switching back restores native values and bindings. SH1:DE GUI assets are imported
 locally where needed, rather than replacing Crusader's global GUI atlas.
 
-The exact Expansion reference version and dropdown/painting entry points have
-not yet been audited. Its mechanism must be traced and tested before adopting
-an integration. Offline selection and painting identities are implemented;
-equivalent in-game behavior has not been implemented in this repository.
-The existing Ranger prototype and older landscape theme projects are not proof
-that this specific workflow works.
+The owner identified the reference as Byzantine Landscape. Its frozen R5
+placement implementation and failure audits were inspected. The new native
+adapter uses distinct accepted-write sites and public consumers; it does not
+copy that implementation or its art. The 0.2 mixed editor path is implemented
+and tested offline, but equivalent live behavior and coexistence remain unverified.
+See [the adapter audit](MIXED_EDITOR.md).
 
 ## Intended boundaries
 
@@ -50,8 +50,9 @@ that this specific workflow works.
 `src/LandscapeFramework.Core` implements the pure registry and terrain identity
 contracts. `tools/sh1de_bridge.py` implements catalog and graphics import tooling.
 `LandscapeFramework.Game` now supplies the editor presentation prototype and
-startup-only pack registration API. Native placement/render adapters, object
-lifecycle routing and game save integration remain pending. Do not impose
+startup-only pack registration API. A first native placement/render adapter now
+stores terrain and tree identity through ModSaveDataAPI; wider object lifecycles
+and live game acceptance remain pending. Do not impose
 dependencies between packs merely because they share this framework.
 
 ## Required engineering properties
@@ -73,9 +74,10 @@ dependencies between packs merely because they share this framework.
 
 ## Remaining runtime integration
 
-The Expansion reference audit, actual required APIShared services, tested runtime
-versions, terrain frame/semantics mapping, native coordinate binding, game save
-integration, object lifecycles, packaging and missing-pack UX remain open. LFMP v1
-persists pure per-cell identity; its use inside game archives is not implemented.
+Source reference audit, coordinate binding, LFSP game archive integration and
+a first renderer adapter now exist. Live coexistence, native saves, visual/pose
+acceptance, broader object lifecycles, clipboard/undo and multiplayer remain open.
+LFMP v1 remains the separate pure terrain contract; LFSP v1 records the native
+adapter's terrain/object identities. Neither format contains graphics.
 Record decisions with evidence rather than inventing APIs.
 See [the backlog](BACKLOG.md).

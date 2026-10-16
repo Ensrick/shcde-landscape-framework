@@ -71,6 +71,13 @@ override. Native runtime verification remains open. Windows installer packaging
 uses Python 3.13.5 and PyInstaller 6.22.3 with the resolved build environment in
 `tools/installer-requirements.txt`; importer requirements remain separate.
 
+The 0.2 native candidate also references the installed MonoMod/Cecil, R3, RedBird,
+tilemap and logging abstractions, with copy-local disabled. Its exact managed and
+native game hashes and the installed Cecil version warning are recorded in
+[MIXED_EDITOR.md](MIXED_EDITOR.md). No shared library was changed. The adapter
+refuses newer Extenders exposing GameMapperAPI until that supported owner API is
+consumed; it does not layer an alternate placement owner over it.
+
 Pin compiler/SDK, target framework, language version, package versions and the
 tested game/BepInEx/SE/APIShared matrix when runtime code is introduced. Resolve
 game and dependency references from explicit local properties, with copy-local

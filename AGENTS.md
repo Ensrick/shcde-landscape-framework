@@ -14,8 +14,9 @@ repository; neighboring projects are references, not implicit sources to import.
 - Lord Smokelot's art stays local. Do not commit, upload, embed, generate variants
   of, recolor or otherwise rework it as part of engineering tasks. Do not attach
   it to repository discussions or CI outputs. Preserve all downloaded originals.
-- Keep framework code generic and landscape packs separate. Verify the actual
-  Expansion integration before implementing; the reference audit is still open.
+- Keep framework code generic and landscape packs separate. The owner identified
+  Byzantine Landscape as the Expansion reference; its source audit is recorded
+  in docs/MIXED_EDITOR.md. Live coexistence and owner acceptance remain open.
 - Record implemented, built, installed, automatically verified and owner-accepted
   states accurately. Complete the applicable checks from CONTRIBUTING.md.
 - No routine game installation, visible game launch or desktop control. Do not

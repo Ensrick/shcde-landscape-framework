@@ -47,6 +47,7 @@ internal sealed class ContentLibrary
     private string libraryRoot = "";
     private string packRelative = "";
     internal string? EditorPackDirectory { get; private set; }
+    internal string? WorldDefinitionHash { get; private set; }
     internal int Count => assets.Count;
     internal ContentLibrary(Func<string?> accessDenied) { this.accessDenied = accessDenied; }
     private void CheckAccess()
@@ -107,6 +108,7 @@ internal sealed class ContentLibrary
         assets.Clear(); foreach (var pair in selected) assets.Add(pair.Key, pair.Value);
         libraryRoot = root; packRelative = relativePack;
         EditorPackDirectory = editor;
+        WorldDefinitionHash = definition.TryGetProperty("world_definition_sha256", out var worldHash) ? worldHash.GetString() : null;
     }
     internal ImportedResource Resolve(string id)
     {

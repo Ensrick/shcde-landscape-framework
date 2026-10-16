@@ -6,8 +6,8 @@ and mappings. They must not contain generated SH1 graphics, atlases, screens or
 local catalogs. Windows Steam installations of both games are required (app IDs
 2140020 and 3024040). No Steam credentials are requested.
 
-**Development prototype:** the European GUI preview remains disabled by default;
-imported placement/rendering and native map persistence are pending. This is not
+**Development prototype:** European GUI and the mixed placement adapter remain
+disabled by default; native rendering/persistence acceptance is pending. This is not
 a finished playable expansion. Independent review, packaged GUI review and owner
 in-game acceptance remain open.
 
@@ -20,8 +20,8 @@ in-game acceptance remain open.
    It detects Steam libraries; browse to either game if detection misses it.
 3. Choose storage outside both games. The default is
    `%LOCALAPPDATA%/LandscapeFramework/Content`. Keep it available to SHC.
-4. Select European starter (1,648 terrain sprites plus five GUI inputs in the
-   inspected build), all supported graphics/GUI, or a mod's requirements JSON.
+4. Select European starter (3,966 terrain/tree/GUI inputs for the 0.2 adapter in
+   the inspected build), all supported graphics/GUI, or a mod's requirements JSON.
    Full conversion can consume considerable time and storage; its complete
    decoding still needs validation.
 5. Click **Build local library**. Source inventory and hashes are checked before
@@ -160,7 +160,9 @@ Synthetic Python tests cover discovery/manifests, stable/ambiguous IDs, multiple
 mod requirements, failed conversion and guarded installation/removal. Pure C#
 tests inject entitlement state and check revocation, missing IDs, integrity,
 paths and pivots. They do not exercise native Steam or rendering. A real local
-starter conversion contains 1,653 resources and a 7-tool/1,336-crop GUI pack.
+initial 0.1 conversion contained 1,653 resources; the 0.2 European profile has
+3,966 inputs and a 7-slot/1,336-crop GUI pack. See [MIXED_EDITOR.md](MIXED_EDITOR.md)
+for enabled tools, native acceptance tests and current placement limitations.
 Full-library decoding, packaged GUI interaction, native Steam checks and game
 behavior need verification before release. Routine checks do not install or
 launch the game.

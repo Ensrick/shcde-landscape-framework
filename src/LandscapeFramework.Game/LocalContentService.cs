@@ -41,5 +41,6 @@ internal sealed class LocalContentService
         library.Open(pointer); opened = true;
     }
     internal string EditorPackDirectory { get { Open(); return library.EditorPackDirectory!; } }
+    internal string WorldDefinitionHash { get { Open(); return library.WorldDefinitionHash ?? throw new InvalidOperationException("Rebuild the European library with the placement importer."); } }
     internal ImportedResource Resolve(string id) { Open(); return library.Resolve(id); }
 }

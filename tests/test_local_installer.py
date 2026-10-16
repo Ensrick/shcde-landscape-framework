@@ -36,7 +36,7 @@ def source(name, kind="Sprite", key=None, container="resources.assets"):
 
 
 def catalog():
-    rows = [source("tile_land_macros_1"), source("oak"), source("logo1", "Texture2D"),
+    rows = [source("tile_land_macros 1"), source("oak"), source("logo1", "Texture2D"),
             source("logo1", "Texture2D", key="other-logo", container="sharedassets1.assets")]
     for name in ("UI-MasterAtlas", "UI-CandleAtlas"):
         rows.append(source(name, "Texture2D", key="texture-" + name))

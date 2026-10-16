@@ -47,7 +47,7 @@ def main():
     ttk.Combobox(frame, textvariable=profile, state="readonly", values=("European starter", "All graphics and GUI", "Required by a mod")).grid(row=5, column=1, sticky="ew", pady=6)
     field(6, "requirements", "Mod requirements (optional)", file=True)
     field(7, "library", "Generated library folder")
-    ttk.Label(frame, text="Prototype: the editor GUI can be previewed, but imported placement, rendering and map saves are still pending.\nLocal conversion avoids bundling SH1 assets; it does not establish publisher permission for cross-game reuse.", wraplength=790).grid(row=8, column=0, columnspan=3, sticky="w", pady=12)
+    ttk.Label(frame, text="Prototype: six European terrain/tree tools have a native adapter; in-game acceptance and birch pose mapping are pending.\nLocal conversion avoids bundling SH1 assets; it does not establish publisher permission for cross-game reuse.", wraplength=790).grid(row=8, column=0, columnspan=3, sticky="w", pady=12)
     controls = ttk.Frame(frame)
     controls.grid(row=9, column=0, columnspan=3, sticky="ew")
     progress = ttk.Progressbar(frame, mode="indeterminate")

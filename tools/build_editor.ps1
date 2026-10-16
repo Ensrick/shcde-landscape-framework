@@ -28,6 +28,17 @@ try {
         (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Managed/Noesis.NoesisGUI.dll'),
         (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Managed/UnityEngine.CoreModule.dll'),
         (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Managed/UnityEngine.ImageConversionModule.dll'),
+        (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Managed/UnityEngine.TilemapModule.dll'),
+        (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Plugins/x86_64/CrusaderDE.dll'),
+        (Join-Path $taskGameRoot 'BepInEx/core/Mono.Cecil.dll'),
+        (Join-Path $taskGameRoot 'BepInEx/core/MonoMod.RuntimeDetour.dll'),
+        (Join-Path $taskGameRoot 'BepInEx/core/MonoMod.Utils.dll'),
+        (Join-Path $taskGameRoot 'BepInEx/plugins/000shcdese/R3.dll'),
+        (Join-Path $taskGameRoot 'BepInEx/plugins/000shcdese/RedBird.Abstractions.dll'),
+        (Join-Path $taskGameRoot 'BepInEx/plugins/000shcdese/RedBird.Core.dll'),
+        (Join-Path $taskGameRoot 'BepInEx/plugins/000shcdese/RedBird.X64.dll'),
+        (Join-Path $taskGameRoot 'BepInEx/plugins/000shcdese/RedBird.Backends.NativeX64.dll'),
+        (Join-Path $taskGameRoot 'BepInEx/plugins/000shcdese/Microsoft.Extensions.Logging.Abstractions.dll'),
         (Join-Path $taskGameRoot 'BepInEx/plugins/000shcdese/System.Text.Json.dll'),
         (Join-Path $taskGameRoot 'BepInEx/plugins/000shcdese/System.Memory.dll')
     )
@@ -43,25 +54,25 @@ try {
         Copy-Item -LiteralPath (Join-Path $taskRepo $taskNotice) -Destination (Join-Path $taskOutputRoot $taskNotice)
     }
     [ordered]@{
-        GUID = 'Ensrick.LandscapeFramework'; Name = 'Landscape Framework'; Author = 'Ensrick'; Version = '0.1.0'
-        Description = 'Experimental editor dropdown and local GUI packs. Imported placement/render adapters remain pending.'
+        GUID = 'Ensrick.LandscapeFramework'; Name = 'Landscape Framework'; Author = 'Ensrick'; Version = '0.2.0'
+        Description = 'European placement identities, local graphics and editor dropdown. Experimental native adapter; owner in-game acceptance pending.'
         SupportedGameVersions = @('2.8.0.2')
     } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $taskPluginOutput 'info.json') -Encoding utf8
     @'
-Landscape Framework 0.1.0 editor presentation prototype
+Landscape Framework 0.2.0 mixed editor prototype
 
 Requires BepInEx 5, SHCDE-SE 2.14.1 and APIShared 0.9.2.
 The editor presentation prototype is disabled by default. No game was installed,
-launched or modified by this build. Imported placement/render adapters are pending.
+launched or modified by this build. Native placement/render acceptance is pending.
 Generated graphics packs are separate local outputs and are not in this package.
-See docs/EDITOR_PROTOTYPE.md in the source repository before previewing.
+See docs/MIXED_EDITOR.md in the source repository before previewing.
 '@ | Set-Content -LiteralPath (Join-Path $taskOutputRoot 'README.txt') -Encoding utf8
     $taskFiles = @(Get-ChildItem -LiteralPath $taskOutputRoot -File -Recurse | ForEach-Object {
         [ordered]@{ path = [IO.Path]::GetRelativePath($taskOutputRoot, $_.FullName).Replace('\', '/'); sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
     })
     [ordered]@{
-        schema = 1; source_commit = $taskCommit; sdk = (dotnet --version).Trim(); feature_state = 'editor-presentation-prototype'
-        placement_ready = $false; installed = $false; game_launched = $false; dependencies = $taskDependencies; files = $taskFiles
+        schema = 1; source_commit = $taskCommit; sdk = (dotnet --version).Trim(); feature_state = 'mixed-editor-prototype'
+        placement_ready = $false; placement_adapter_built = $true; owner_accepted = $false; installed = $false; game_launched = $false; dependencies = $taskDependencies; files = $taskFiles
     } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $taskOutputRoot 'build-receipt.json') -Encoding utf8
     Write-Output "Built code-only editor prototype from $taskCommit. Receipt: $(Join-Path $taskOutputRoot 'build-receipt.json')"
 }

@@ -23,6 +23,9 @@ APPS = {"sh1de": (2140020, "Stronghold 1 Definitive Edition.exe"),
         "shcde": (3024040, "Stronghold Crusader Definitive Edition.exe")}
 PROVIDER = "sh1de:graphics-v1"
 FRAMEWORK_FILES = {"LandscapeFramework.Game.dll", "LandscapeFramework.Core.dll", "info.json"}
+WORLD_FAMILIES = ("tile_land_macros ", "tile_land8 ", "tile_land3 ", "tile_land_and_stones ",
+                  "tile_chevrons ", "tile_cliffs ", "Tree_Oak-", "tree_pine-", "Tree_Chestnut-", "tree_birch-")
+WORLD_GROUPS = dict(zip(WORLD_FAMILIES, (55, 2, 12, 60, 3, 9, 70, 30, 31, 29)))
 
 
 def plain_child(root, relative):
@@ -188,7 +191,7 @@ def library_recipe(catalog, profile="european", requirements=None, previous_ids=
     gui_keys = {entry["source_key"] for entry in editor.gui_recipe(catalog)["assets"]}
     if profile == "european":
         selected = {key: row for key, row in by_id.items() if row["key"] in gui_keys
-                    or (row["type"] == "Sprite" and row["name"].startswith("tile_land_macros"))}
+                    or (row["type"] == "Sprite" and row["name"].startswith(WORLD_FAMILIES))}
     elif profile == "all":
         selected = by_id
     elif profile == "required":
@@ -238,7 +241,7 @@ def build_library(sh1_root, shc_root, store, profile="european", requirements=No
             bridge.scan(sh1_root, "sh1de", staging / "catalog.json")
             catalog = bridge.catalog_at(staging / "catalog.json")
         recipe = library_recipe(catalog, profile, requirements, previous_resource_ids(store))
-        revision = hashlib.sha256(json.dumps(recipe, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        revision = hashlib.sha256(("world-adapter-2\n" + json.dumps(recipe, sort_keys=True, separators=(",", ":"))).encode()).hexdigest()
         # The target game bindings also change when Crusader is updated.
         target_data = bridge.data_root(shc_root, "shcde")
         game_hash = bridge.sha_file(target_data / "Managed/Assembly-CSharp.dll")
@@ -266,11 +269,28 @@ def build_library(sh1_root, shc_root, store, profile="european", requirements=No
             shutil.copy2(bridge.within(staging / "pack", asset["path"]), target)
         bridge.write_json(gui_view / "pack.json", dict(pack, assets=gui_assets))
         editor.prepare(gui_view, shc_root, staging / "Editor/European")
+        world = []
+        for asset in pack["assets"]:
+            if asset["source_type"] != "Sprite":
+                continue
+            for prefix, group in WORLD_GROUPS.items():
+                if asset["source_name"].startswith(prefix):
+                    suffix = asset["source_name"][len(prefix):]
+                    bridge.require(suffix.isascii() and suffix.isdigit(), "Unknown native frame naming convention")
+                    world.append({"id": asset["id"], "native_name": asset["source_name"], "native_group": group, "native_frame": int(suffix)})
+                    break
+        bridge.write_json(staging / "Editor/European/world.json", {
+            "schema": 1, "landscape": "sh1de:european", "resources": world,
+            "native_assembly_sha256": game_hash,
+            "commands": ["MAPPER_LAND", "MAPPER_DIRT", "MAPPER_GRASS", "MAPPER_OAK", "MAPPER_PINE", "MAPPER_CHESTNUT"],
+            "unsupported": {"MAPPER_BIRCH": "SH1 birch has 73 frames; Crusader expects up to 148. A verified pose mapping is required."},
+        })
         bridge.write_json(staging / "library.json", {
             "schema": 1, "provider": PROVIDER, "source_game": "sh1de", "profile": profile,
             "source_fingerprint": catalog["source_fingerprint"], "pack": "pack",
             "pack_manifest_sha256": bridge.sha_file(staging / "pack/pack.json"),
             "editor_pack": "Editor/European", "installations": installations,
+            "world_definition_sha256": bridge.sha_file(staging / "Editor/European/world.json"),
             "ownership_verified": False, "placement_ready": False,
         })
         verify_library(staging)
@@ -296,6 +316,8 @@ def verify_library(root):
                    and manifest["source_fingerprint"] == library["source_fingerprint"], "Local library source mismatch")
     editor_root = plain_child(root, library["editor_pack"])
     bridge.verify_pack(editor_root / "Imported")
+    if "world_definition_sha256" in library:
+        bridge.require(bridge.sha_file(editor_root / "world.json") == library["world_definition_sha256"], "World definition changed")
     return result
 
 
@@ -314,7 +336,11 @@ def framework_payload(package, shc_root):
                         "APIShared.dll": shc_root / "BepInEx/plugins/APIShared_Serp/APIShared.dll"}
     for entry in receipt["dependencies"]:
         path = dependency_paths.get(entry["name"], managed / entry["name"])
-        if entry["name"] in ("System.Text.Json.dll", "System.Memory.dll"):
+        if entry["name"] in ("Mono.Cecil.dll", "MonoMod.RuntimeDetour.dll", "MonoMod.Utils.dll"):
+            path = shc_root / "BepInEx/core" / entry["name"]
+        elif entry["name"] == "CrusaderDE.dll":
+            path = managed.parent / "Plugins/x86_64/CrusaderDE.dll"
+        elif entry["name"] in ("System.Text.Json.dll", "System.Memory.dll", "R3.dll", "Microsoft.Extensions.Logging.Abstractions.dll") or entry["name"].startswith("RedBird."):
             path = shc_root / "BepInEx/plugins/000shcdese" / entry["name"]
         bridge.require(path.is_file() and bridge.sha_file(path) == entry["sha256"],
                        f"Missing or incompatible dependency: {entry['name']}. Install the documented version separately.")

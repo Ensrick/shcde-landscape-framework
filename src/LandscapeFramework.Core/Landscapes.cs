@@ -29,7 +29,7 @@ public readonly struct NativeFrame : IEquatable<NativeFrame>
     public int Image { get; }
     public NativeFrame(int group, int image)
     {
-        if (group < 0 || image < 1) throw new ArgumentOutOfRangeException(nameof(image));
+        if (group < 1 || image < 0) throw new ArgumentOutOfRangeException(nameof(image));
         Group = group;
         Image = image;
     }
@@ -54,7 +54,7 @@ public sealed class LandscapeTemplate
         var copy = new Dictionary<NativeFrame, string>();
         foreach (var pair in frames ?? throw new ArgumentNullException(nameof(frames)))
         {
-            if (pair.Key.Image < 1) throw new ArgumentException("Uninitialized native frame.");
+            if (pair.Key.Group < 1 || pair.Key.Image < 0) throw new ArgumentException("Uninitialized native frame.");
             copy.Add(pair.Key, Identity.Check(pair.Value));
         }
         if (copy.Count == 0) throw new ArgumentException("A template requires at least one binding.");

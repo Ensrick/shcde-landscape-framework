@@ -70,6 +70,7 @@ static class Program
         Console.WriteLine($"Core contracts passed: {count} assertions.");
         EditorChecks.Run();
         ContentChecks.Run();
+        PlacementChecks.Run();
         if (args.Length == 2)
         {
             var pack = LandscapeFramework.Game.PackReader.Read(args[0], LandscapeFramework.Game.PackReader.Hash(args[1]));

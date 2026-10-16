@@ -8,7 +8,7 @@ using SHCDESE.API;
 
 namespace LandscapeFramework.Game;
 
-[BepInPlugin(Guid, "Landscape Framework", "0.1.0")]
+[BepInPlugin(Guid, "Landscape Framework", "0.2.0")]
 [BepInDependency("000shcdese", "2.14.1")]
 [BepInDependency("APIShared_Serp", "0.9.2")]
 public sealed class FrameworkPlugin : BaseUnityPlugin
@@ -17,6 +17,7 @@ public sealed class FrameworkPlugin : BaseUnityPlugin
     // SHCDE can destroy the entry component during startup. Runtime state and
     // callback owners therefore remain rooted independently for the process.
     private static EditorRuntime? runtime;
+    private static WorldPlacement? world;
     internal static LocalContentService? Content { get; private set; }
     internal static EditorRuntime? Runtime => runtime;
     private void Awake()
@@ -24,12 +25,19 @@ public sealed class FrameworkPlugin : BaseUnityPlugin
         if (runtime != null) return;
         Content ??= new LocalContentService(Path.GetDirectoryName(Info.Location)!);
         if (!Config.Bind("Prototype", "EnableEditorPresentation", false,
-            "Enable the experimental editor dropdown and imported GUI. Placement adapters are still pending; imported palette tools remain disabled.").Value)
+            "Enable the experimental editor dropdown and imported GUI. Mixed painting additionally requires EnableMixedPlacement.").Value)
         { Logger.LogInfo("Landscape Framework editor prototype is disabled. No UI or placement hooks registered."); return; }
         try
         {
+            bool placements = Config.Bind("Prototype", "EnableMixedPlacement", false,
+                "Enable the version-guarded European terrain and oak/pine/chestnut editor adapter. Requires a rebuilt local library; owner in-game acceptance is pending.").Value;
+            if (placements)
+            {
+                world = new WorldPlacement(() => Runtime?.SelectedId ?? Core.Identity.NativeLandscape, Logger);
+                world.Register();
+            }
             runtime = new EditorRuntime(Path.GetDirectoryName(Info.Location)!, Logger,
-                SynchronizationContext.Current ?? throw new InvalidOperationException("Unity synchronization context unavailable."));
+                SynchronizationContext.Current ?? throw new InvalidOperationException("Unity synchronization context unavailable."), world);
             runtime.Register();
         }
         catch (Exception error) { Logger.LogError("Landscape Framework editor prototype could not initialize: " + error); }
@@ -44,18 +52,20 @@ internal sealed class EditorRuntime
     private readonly int unityThread;
     private readonly EditorUi ui;
     private readonly ModApiClient api;
+    private readonly WorldPlacement? world;
     private bool failedPatch;
     private bool registered;
     private bool sharedPackAttempted;
     private long latestSession;
     private long nextNotification;
     private long latestAppliedNotification;
-    internal EditorRuntime(string directory, ManualLogSource log, SynchronizationContext context)
+    internal EditorRuntime(string directory, ManualLogSource log, SynchronizationContext context, WorldPlacement? world)
     {
         this.directory = directory; this.log = log; unityContext = context;
         unityThread = Thread.CurrentThread.ManagedThreadId;
         api = ApiShared.ForMod(FrameworkPlugin.Guid);
-        ui = new EditorUi(log);
+        this.world = world;
+        ui = new EditorUi(log, world);
     }
     internal void Register()
     {
@@ -73,7 +83,7 @@ internal sealed class EditorRuntime
         GameXAMLManagerAPI.Instance.RegisterBinding(EditorXaml.Anchor, ui);
         GameAssetManagerAPI.Instance.OnTextFileAssetProcess += Patch;
         registered = true;
-        log.LogInfo("Landscape editor presentation registered. Native placement/render integration remains pending.");
+        log.LogInfo("Landscape editor registered. Mixed placement adapter: " + (world == null ? "disabled" : "requested; native readiness is separately guarded") + ".");
     }
     internal bool TryRegisterPack(string owner, string path, out string reason)
     {
@@ -117,6 +127,7 @@ internal sealed class EditorRuntime
                 latestSession = session;
                 latestAppliedNotification = sequence;
                 ui.SetEditor(visible);
+                world?.SetMission(notification.Kind == MissionLifecycleKind.Start, notification.Context.IsEditor);
             }
             catch (Exception error) { log.LogError("Landscape editor lifecycle failed: " + error.Message); }
         };

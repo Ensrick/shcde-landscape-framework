@@ -87,6 +87,8 @@ def build(package, output):
         "python": sys.version, "packages": versions, "files": files, "game_assets_included": False,
         "installed": False, "game_launched": False, "placement_ready": False})
     shutil.copy2(repo / "docs/LOCAL_INSTALLER.md", output / "README.md")
+    shutil.copy2(repo / "docs/MIXED_EDITOR.md", output / "MIXED_EDITOR.md")
+    shutil.copy2(repo / "docs/DEPENDENCIES.md", output / "DEPENDENCIES.md")
     print(f"Code-only installer built: {built / 'LandscapeFrameworkInstaller.exe'}")
 
 

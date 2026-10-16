@@ -32,10 +32,12 @@ import includes counted Noesis XAML extraction and two atlas textures; 1,336 ico
 crops validate. The prototype is disabled by default and has not been installed
 or visually tested in the game.
 
-**Not implemented:** committing imported placements, per-cell game rendering,
-native save integration or object lifecycle adapters. European tools remain
-disabled in the GUI prototype while those adapters are pending. Offline tests
-and a successful build do not establish in-game behavior or a finished mod.
+**Mixed editor candidate (0.2):** accepted-cell observation, per-placement terrain
+and tree identity, local renderer routing, cursor previews and map/save metadata
+are implemented for three ground tools and oak/pine/chestnut. It remains disabled
+by default and has not been installed or accepted in game. Birch, further object
+families, undo/clipboard, replacement growth and multiplayer remain open. See
+[the mixed editor adapter](docs/MIXED_EDITOR.md) for exact scope and tests.
 
 **Local installer prototype:** validates both Windows Steam installations and
 generates a shared local library. Mods ship resource requirements and use a
@@ -91,6 +93,7 @@ implementation. See [dependency policy](docs/DEPENDENCIES.md).
 - [Local installer](docs/LOCAL_INSTALLER.md): player workflow, shared resource IDs and ownership checks.
 - [Initial implementation](docs/IMPLEMENTATION_2026-10-15.md): verification and open runtime gates.
 - [Editor prototype](docs/EDITOR_PROTOTYPE.md): GUI contract, runtime build and pending placement integration.
+- [Mixed editor candidate](docs/MIXED_EDITOR.md): accepted painting, object identity, rendering and remaining acceptance.
 - [Dependencies](docs/DEPENDENCIES.md): Script Extender and APIShared integration.
 - [Release process](docs/RELEASING.md): source synchronization, packaging and account ownership.
 - [Backlog](docs/BACKLOG.md): planned work and explicit acceptance gates.
