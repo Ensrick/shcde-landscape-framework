@@ -438,17 +438,19 @@ def import_pack(game_root, catalog, recipe, output, report=None):
     return {"pack_id": recipe["pack_id"], "assets": len(receipt), "runtime_ready": False}
 
 
-def verify_pack(root):
+def verify_pack(root, report=None):
     manifest = read_json(root / "pack.json")
     require(manifest.get("schema") == 1, "Unsupported pack schema")
     checked_id(manifest["pack_id"])
     seen = set()
-    for asset in manifest["assets"]:
+    for number, asset in enumerate(manifest["assets"], 1):
         checked_id(asset["id"])
         require(asset["id"] not in seen, "Duplicate asset ID in pack")
         seen.add(asset["id"])
         path = within(root, asset["path"])
         require(path.is_file() and sha_file(path) == asset["sha256"], f"Missing or changed graphic: {asset['id']}")
+        if report and number % 1000 == 0:
+            report(f"Checking imported files: {number:,} of {len(manifest['assets']):,}.")
     require(seen, "Empty pack")
     return {"pack_id": manifest["pack_id"], "verified_assets": len(seen)}
 

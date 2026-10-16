@@ -66,7 +66,7 @@ def select_revision(store, revision):
         os.replace(pointer, store / "current.json")
 
 
-def previous_resource_ids(store):
+def previous_resource_ids(store, report=None):
     pointer = store / "current.json"
     if not pointer.exists():
         return set()
@@ -74,7 +74,9 @@ def previous_resource_ids(store):
     bridge.require(current.get("schema") == 1, "Unknown stored library selection")
     root = plain_child(store, current["library"])
     bridge.require(bridge.sha_file(root / "library.json") == current["manifest_sha256"], "Stored library selection changed")
-    verify_library(root)
+    if report:
+        report("Checking the existing content library before retaining its resources.")
+    verify_library(root, report=report)
     metadata = bridge.read_json(root / "library.json")
     return {asset["id"] for asset in bridge.read_json(bridge.within(root, metadata["pack"]) / "pack.json")["assets"]}
 
@@ -250,7 +252,7 @@ def build_library(sh1_root, shc_root, store, profile="european", requirements=No
         else:
             bridge.scan(sh1_root, "sh1de", staging / "catalog.json", report=report)
             catalog = bridge.catalog_at(staging / "catalog.json")
-        recipe = library_recipe(catalog, profile, requirements, previous_resource_ids(store))
+        recipe = library_recipe(catalog, profile, requirements, previous_resource_ids(store, report=report))
         previous_sources = set()
         if (store / "current.json").is_file():
             old_root = plain_child(store, bridge.read_json(store / "current.json")["library"])
@@ -271,7 +273,8 @@ def build_library(sh1_root, shc_root, store, profile="european", requirements=No
         hud_container_hash = bridge.sha_file(target_data / "sharedassets1.assets")
         destination = plain_child(store, "revisions/" + revision + "-" + game_hash[:16] + "-" + hud_container_hash[:16])
         if destination.exists():
-            verify_library(destination)
+            report("Checking the existing converted library before reuse.")
+            verify_library(destination, report=report)
             select_revision(store, destination)
             report("Reusing the verified local library.")
             return destination
@@ -323,7 +326,8 @@ def build_library(sh1_root, shc_root, store, profile="european", requirements=No
             "ownership_verified": False, "placement_ready": False,
             **source_metadata,
         })
-        verify_library(staging)
+        report("Verifying all imported resources before publishing the library. This can take several minutes.")
+        verify_library(staging, report=report)
         destination.parent.mkdir(exist_ok=True)
         # No existing revision is replaced; failures leave the previous library intact.
         staging.rename(destination)
@@ -332,16 +336,18 @@ def build_library(sh1_root, shc_root, store, profile="european", requirements=No
         return destination
 
 
-def verify_library(root):
+def verify_library(root, report=None):
     library = bridge.read_json(root / "library.json")
     bridge.require(library.get("schema") == 1 and library.get("provider") == PROVIDER
                    and library.get("source_game") == "sh1de", "Unsupported local library")
     pack = plain_child(root, library["pack"])
     bridge.require(bridge.sha_file(pack / "pack.json") == library["pack_manifest_sha256"], "Local pack manifest changed")
-    result = bridge.verify_pack(pack)
+    result = bridge.verify_pack(pack, report=report)
     manifest = bridge.read_json(pack / "pack.json")
-    for asset in manifest["assets"]:
+    for number, asset in enumerate(manifest["assets"], 1):
         plain_child(pack, asset["path"])
+        if report and number % 5000 == 0:
+            report(f"Finalizing imported files: {number:,} of {len(manifest['assets']):,}.")
     bridge.require(manifest["source_game"] == "sh1de" and manifest["pack_id"] == PROVIDER
                    and manifest["source_fingerprint"] == library["source_fingerprint"], "Local library source mismatch")
     editor_root = plain_child(root, library["editor_pack"])
@@ -354,7 +360,7 @@ def verify_library(root):
         source_manifest = bridge.read_json(sources / "pack.json")
         bridge.require(source_manifest.get("pack_id") == "sh1de:sources-v1" and source_manifest.get("source_game") == "sh1de"
                        and source_manifest.get("source_fingerprint") == library["source_fingerprint"], "Source media provider mismatch")
-        bridge.verify_pack(sources)
+        bridge.verify_pack(sources, report=report)
         for asset in source_manifest["assets"]:
             plain_child(sources, asset["path"])
     return result
