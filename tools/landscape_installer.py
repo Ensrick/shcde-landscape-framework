@@ -137,7 +137,7 @@ class SetupWindow:
         profile = ttk.Combobox(tab, textvariable=self.profile, values=profiles, state="readonly")
         profile.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 6))
         self.controls.append((profile, "readonly"))
-        source = ttk.Checkbutton(tab, text="Also import maps, music, videos, text and audio source files", variable=self.sources)
+        source = ttk.Checkbutton(tab, text="Also import maps, music, videos, fonts, text and audio source files", variable=self.sources)
         source.grid(row=2, column=0, columnspan=2, sticky="w")
         self.controls.append((source, "normal"))
         ttk.Label(tab, text="All graphics includes buildings, units and animation frames. Full conversion can take a while and use several GB.\nSH1 files are copied or converted locally; the originals stay intact.", wraplength=780).grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 10))

@@ -25,6 +25,20 @@ def catalog(rows=None):
 
 
 class BridgeTests(unittest.TestCase):
+    def test_generated_font_texture_is_cataloged_without_inventing_pixels(self):
+        row = source("FixtureGeneratedFont", kind="Texture2D")
+        data = SimpleNamespace(image_data=b"", m_StreamData=SimpleNamespace(path="", size=0))
+        bridge.classify_texture(row, data)
+        self.assertFalse(row["stored_pixels"])
+        self.assertIsNone(row["exporter"])
+        self.assertIn("no stored pixel", row["export_unavailable"])
+        for data in (SimpleNamespace(image_data=b"original fixture pixels", m_StreamData=None),
+                     SimpleNamespace(image_data=b"", m_StreamData=SimpleNamespace(path="fixture.resource", size=12))):
+            row = source("FixtureStoredPixels", kind="Texture2D")
+            bridge.classify_texture(row, data)
+            self.assertTrue(row["stored_pixels"])
+            self.assertEqual(row["exporter"], "texture")
+
     def test_trimmed_sprite_keeps_logical_canvas_and_unmodified_pivot(self):
         # Reproduces the UIMask geometry without using any source pixels.
         data = SimpleNamespace(m_Rect=SimpleNamespace(width=32.0, height=32.0),

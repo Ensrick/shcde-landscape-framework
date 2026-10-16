@@ -46,7 +46,8 @@ public sealed class ImportedResource
             (extension == ".audioclip" && Format == "unity-audio-source" && RequiresConversion));
         if (!((SourceType == "Sprite" || SourceType == "Texture2D") && extension == ".png") &&
             !(SourceType == "MonoBehaviour" && extension == ".xaml" && Format == "noesis-xaml") &&
-            !sourceFile && !audio && !(SourceType == "TextAsset" && extension == ".bytes" && Format == "unity-text-source" && RequiresConversion))
+            !sourceFile && !audio && !(SourceType == "TextAsset" && extension == ".bytes" && Format == "unity-text-source" && RequiresConversion) &&
+            !(SourceType == "Font" && extension == ".ttf" && Format == "truetype"))
             throw new FormatException("Unsupported local resource format.");
         if (row.TryGetProperty("image_size", out var size))
         { Width = size[0].GetInt32(); Height = size[1].GetInt32(); if (Width <= 0 || Height <= 0) throw new FormatException("Invalid resource dimensions."); }

@@ -36,11 +36,12 @@ smaller European editor profile available. Shared dependency installation remain
 separate, with official links and a recheck action. No account credentials or
 game launch are requested by setup.
 
-Sprites/textures and Noesis resources use the existing source-verified graphics
-exporter. Additional source media is imported from the game's loose `Assets`,
+Sprites/textures with stored pixels and Noesis resources use the source-verified
+graphics exporter. Runtime-generated zero-data textures stay in the catalog with
+an explicit unavailable reason; no bitmap is invented for them. Additional source media is imported from the game's loose `Assets`,
 data `Assets` and `StreamingAssets` directories, using an explicit format
-allowlist. Embedded AudioClip payloads and the TextAsset are extracted without
-running the SH1 engine. Unknown files are listed as excluded; executable code,
+allowlist. Embedded AudioClip payloads, the TextAsset and actual font bytes are
+extracted without running the SH1 engine. Unknown files are listed as excluded; executable code,
 Unity engine assemblies and shaders are not treated as portable game content.
 FSB banks are retained as source bytes. The installer does not bundle FMOD or
 claim to decode them. WAV/Ogg/M4A payloads retain their original encodings.

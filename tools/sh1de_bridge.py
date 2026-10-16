@@ -152,6 +152,35 @@ def decode_noesis(raw, expected_name):
     return source_uri, text, root
 
 
+def classify_texture(row, data):
+    stream = data.m_StreamData
+    stored = bool(data.image_data) or bool(stream and stream.path and stream.size)
+    row["stored_pixels"] = stored
+    if not stored:
+        row["exporter"] = None
+        row["export_unavailable"] = "Runtime-generated texture has no stored pixel data"
+
+
+def classify_cached_textures(game_root, catalog, report=None):
+    """Upgrade older catalogs using source metadata, never texture names."""
+    pending = [row for row in catalog["objects"] if row["type"] == "Texture2D" and "stored_pixels" not in row]
+    root = data_root(game_root, catalog["game"])
+    for container in sorted({row["container"] for row in pending}):
+        env = unitypy().load(str(within(root, container)))
+        objects = {(Path(obj.assets_file.name).name, str(obj.path_id)): obj for obj in env.objects}
+        for row in pending:
+            if row["container"] != container:
+                continue
+            obj = objects.get((row["serialized_file"], row["path_id"]))
+            require(obj is not None and obj.type.name == "Texture2D" and (obj.peek_name() or "") == row["name"], "Texture source changed")
+            classify_texture(row, obj.parse_as_object())
+            if not row["stored_pixels"] and report:
+                report(f"Catalog only: {row['name']} — {row['export_unavailable']}.")
+        del objects, env
+        gc.collect()
+    return catalog
+
+
 def scan(game_root, game, output, report=None):
     require(not output.exists(), "Catalog already exists; choose a new output")
     root = data_root(game_root, game)
@@ -186,6 +215,8 @@ def scan(game_root, game, output, report=None):
                        "container": relative, "serialized_file": serialized,
                        "path_id": str(obj.path_id), "type": obj.type.name, "name": name,
                        "exporter": EXPORTERS.get(obj.type.name)}
+                if obj.type.name == "Texture2D" and not name_error:
+                    classify_texture(row, obj.parse_as_object())
                 if obj.type.name == "MonoBehaviour" and not name_error:
                     try:
                         uri, _, xml = decode_noesis(obj.get_raw_data(), name)
@@ -323,6 +354,10 @@ def export_object(obj, target):
                 "xaml_root": root.tag.rsplit("}", 1)[-1],
                 "resource_keys": [element.attrib[xkey] for element in root if xkey in element.attrib]}
     data = obj.parse_as_object()
+    if obj.type.name == "Texture2D":
+        storage = {}
+        classify_texture(storage, data)
+        require(storage["stored_pixels"], "Runtime-generated texture has no stored pixel data")
     image = data.image
     metadata = {}
     if obj.type.name == "Sprite":

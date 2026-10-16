@@ -244,7 +244,9 @@ def build_library(sh1_root, shc_root, store, profile="european", requirements=No
         if catalog_path:
             catalog = bridge.catalog_at(catalog_path)
             bridge.verify_source(bridge.data_root(sh1_root, "sh1de"), catalog)
-            shutil.copy2(catalog_path, staging / "catalog.json")
+            if profile == "all":
+                bridge.classify_cached_textures(sh1_root, catalog, report=report)
+            bridge.write_json(staging / "catalog.json", catalog)
         else:
             bridge.scan(sh1_root, "sh1de", staging / "catalog.json", report=report)
             catalog = bridge.catalog_at(staging / "catalog.json")

@@ -52,8 +52,12 @@ preserves pixel values and pivot without scaling. A regression test and local
 pixel comparison cover that case; failed import evidence is retained locally.
 The library exporter revision changes to avoid reusing older conversion results.
 
-Local source-media validation found 2,997 entries: 173 maps, 41 music files, 765
-audio payloads, 372 videos and 1,646 data files. All 765 audio payloads require
+The first local source-media validation found 2,997 entries: 173 maps, 41 music
+files, 765 audio payloads, 372 videos and 1,646 data files. A subsequent complete
+graphics attempt exposed a zero-sized runtime-generated Font Texture with no
+source pixels. Such textures remain catalog-only with an explicit reason;
+the separately embedded 81,192-byte font is imported as a font source instead.
+All 765 audio payloads require
 decoding, and all original maps require gameplay conversion. The importer does
 not download or bundle FMOD. These are local source results, not a claim of
 playable missions or a finished audio selector. Independent review and full

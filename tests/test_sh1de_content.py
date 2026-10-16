@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,26 @@ from test_local_installer import game, library, write
 
 
 class SourceMediaChecks(unittest.TestCase):
+    def test_embedded_font_is_preserved_as_font_data_not_a_fake_texture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sh1 = game(root, "sh1de")
+            payload = b"\x00\x01\x00\x00Original synthetic font fixture"
+            row = {"container": "resources.assets", "serialized_file": "resources.assets", "path_id": "1", "type": "Font", "name": "FixtureFont", "key": "fixture-font"}
+            catalog = {"source_fingerprint": "fixture", "objects": [row]}
+            plan = content.plan(sh1, catalog)
+            obj = SimpleNamespace(assets_file=SimpleNamespace(name="resources.assets"), path_id=1, type=SimpleNamespace(name="Font"),
+                                  peek_name=lambda: "FixtureFont", parse_as_object=lambda: SimpleNamespace(m_FontData=payload))
+            parser = SimpleNamespace(load=lambda _: SimpleNamespace(objects=[obj]))
+            with patch.object(content.bridge, "unitypy", return_value=parser), patch.object(content.bridge, "verify_source"):
+                summary = content.import_sources(sh1, catalog, plan, root / "sources", report=lambda _: None)
+            asset = installer.bridge.read_json(root / "sources/pack.json")["assets"][0]
+            self.assertEqual(asset["source_type"], "Font")
+            self.assertEqual(asset["format"], "truetype")
+            self.assertFalse(asset["requires_conversion"])
+            self.assertEqual((root / "sources" / asset["path"]).read_bytes(), payload)
+            self.assertEqual(summary["assets"], 1)
+
     def test_maps_music_and_loose_data_get_stable_ids_and_original_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

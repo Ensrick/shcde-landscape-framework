@@ -196,8 +196,10 @@ local/python/Scripts/python.exe tools/local_installer.py build --sh1-root 'C:/pa
 
 `--catalog` reuses a fully hash-verified catalog. `--profile all` selects every
 supported Sprite, Texture2D and audited Noesis XAML input; `required` also takes
-`--requirements`. Fonts, materials, shaders and arbitrary MonoBehaviours need
-separate exporters. Graphics access does not port game mechanics.
+`--requirements`. Engine-generated textures without source pixels remain
+catalog-only. Embedded font data is included with source media. Materials,
+shaders and arbitrary MonoBehaviours need separately verified adapters. Graphics
+access does not port game mechanics.
 
 Synthetic Python tests cover discovery/manifests, stable/ambiguous IDs, multiple
 mod requirements, failed conversion and guarded installation/removal. Pure C#

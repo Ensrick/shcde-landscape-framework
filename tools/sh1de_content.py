@@ -67,7 +67,7 @@ def plan(game_root, catalog):
             excluded.append(name)
             continue
         candidates.append({"source": name, "bytes": path.stat().st_size, "sha256": bridge.sha_file(path)})
-    objects = [row for row in catalog["objects"] if row["type"] in ("AudioClip", "TextAsset")]
+    objects = [row for row in catalog["objects"] if row["type"] in ("AudioClip", "TextAsset", "Font")]
     ids = [file_id(row["source"]) for row in candidates] + [object_id(row) for row in objects]
     bridge.require(len(ids) == len(set(ids)), "Ambiguous source media IDs; source mapping review required")
     definition = {"schema": 1, "source_fingerprint": catalog["source_fingerprint"],
@@ -147,6 +147,11 @@ def import_sources(game_root, catalog, definition, output, report=print):
                 payload = audio_bytes(data)
                 extension, encoding, conversion = audio_format(payload)
                 extra = {"channels": data.m_Channels, "frequency": data.m_Frequency, "category": "audio"}
+            elif row["type"] == "Font":
+                payload = bytes(data.m_FontData or [])
+                bridge.require(payload.startswith((b"\x00\x01\x00\x00", b"OTTO", b"ttcf")), "Font has no supported embedded font data: " + row["name"])
+                extension, encoding, conversion = ".ttf", "truetype", False
+                extra = {"category": "data"}
             else:
                 payload = data.m_Script
                 if isinstance(payload, str):
