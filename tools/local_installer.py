@@ -14,10 +14,12 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+import uuid
 from contextlib import contextmanager
 
 import sh1de_bridge as bridge
 import prepare_sh1de_editor as editor
+import sh1de_content as content
 
 APPS = {"sh1de": (2140020, "Stronghold 1 Definitive Edition.exe"),
         "shcde": (3024040, "Stronghold Crusader Definitive Edition.exe")}
@@ -148,7 +150,12 @@ def discover_installs(steam_roots=None):
         libraries.add(root.resolve())
         config = root / "steamapps/libraryfolders.vdf"
         if config.is_file():
-            for value in vdf(config.read_text(encoding="utf-8-sig")).get("libraryfolders", {}).values():
+            try:
+                entries = vdf(config.read_text(encoding="utf-8-sig")).get("libraryfolders", {})
+                bridge.require(isinstance(entries, dict), "Invalid Steam library list")
+            except (OSError, ValueError, TypeError):
+                continue  # Still inspect the primary library already added above.
+            for value in entries.values():
                 if isinstance(value, dict) and isinstance(value.get("path"), str):
                     libraries.add(Path(value["path"]).resolve())
     result = {game: [] for game in APPS}
@@ -224,7 +231,8 @@ def separate_output(output, installations):
     return output
 
 
-def build_library(sh1_root, shc_root, store, profile="european", requirements=None, catalog_path=None, report=print):
+def build_library(sh1_root, shc_root, store, profile="european", requirements=None, catalog_path=None, report=print,
+                  include_sources=False):
     installations = {game: validate_installation(root, game) for game, root in (("sh1de", sh1_root), ("shcde", shc_root))}
     store = separate_output(store, installations)
     store.mkdir(parents=True, exist_ok=True)
@@ -238,10 +246,23 @@ def build_library(sh1_root, shc_root, store, profile="european", requirements=No
             bridge.verify_source(bridge.data_root(sh1_root, "sh1de"), catalog)
             shutil.copy2(catalog_path, staging / "catalog.json")
         else:
-            bridge.scan(sh1_root, "sh1de", staging / "catalog.json")
+            bridge.scan(sh1_root, "sh1de", staging / "catalog.json", report=report)
             catalog = bridge.catalog_at(staging / "catalog.json")
         recipe = library_recipe(catalog, profile, requirements, previous_resource_ids(store))
-        revision = hashlib.sha256(("world-adapter-2\n" + json.dumps(recipe, sort_keys=True, separators=(",", ":"))).encode()).hexdigest()
+        previous_sources = set()
+        if (store / "current.json").is_file():
+            old_root = plain_child(store, bridge.read_json(store / "current.json")["library"])
+            old_metadata = bridge.read_json(old_root / "library.json")
+            if "source_pack" in old_metadata:
+                include_sources = True  # Never remove resources needed by earlier consumers.
+                previous_sources = {row["id"] for row in bridge.read_json(plain_child(old_root, old_metadata["source_pack"]) / "pack.json")["assets"]}
+        source_plan = content.plan(sh1_root, catalog) if include_sources else None
+        if source_plan:
+            source_ids = {content.file_id(row["source"]) for row in source_plan["files"]} | {content.object_id(row) for row in source_plan["objects"]}
+            bridge.require(previous_sources <= source_ids, "Previously imported source media disappeared; source mapping review required")
+        revision = hashlib.sha256(("world-adapter-3\n" + json.dumps(recipe, sort_keys=True, separators=(",", ":"))).encode()).hexdigest()
+        if source_plan:
+            revision = hashlib.sha256((revision + "\nsource-import-1\n" + source_plan["fingerprint"]).encode()).hexdigest()
         # The target game bindings also change when Crusader is updated.
         target_data = bridge.data_root(shc_root, "shcde")
         game_hash = bridge.sha_file(target_data / "Managed/Assembly-CSharp.dll")
@@ -254,7 +275,13 @@ def build_library(sh1_root, shc_root, store, profile="european", requirements=No
             return destination
         bridge.write_json(staging / "recipe.json", recipe)
         report(f"Converting {len(recipe['assets']):,} graphical resources locally. No game files will change.")
-        bridge.import_pack(sh1_root, catalog, recipe, staging / "pack")
+        bridge.import_pack(sh1_root, catalog, recipe, staging / "pack", report=report)
+        source_metadata = {}
+        if source_plan:
+            report("Copying SH1 maps, music, media and audio source data into the local library.")
+            summary = content.import_sources(sh1_root, catalog, source_plan, staging / "sources", report=report)
+            source_metadata = {"source_pack": "sources", "source_pack_manifest_sha256": bridge.sha_file(staging / "sources/pack.json"),
+                               "source_summary": summary}
         report("Preparing the European editor GUI and checking native bindings.")
         # prepare() accepts any verified import containing the five GUI inputs;
         # feed only that subset to avoid copying a full graphics library again.
@@ -292,6 +319,7 @@ def build_library(sh1_root, shc_root, store, profile="european", requirements=No
             "editor_pack": "Editor/European", "installations": installations,
             "world_definition_sha256": bridge.sha_file(staging / "Editor/European/world.json"),
             "ownership_verified": False, "placement_ready": False,
+            **source_metadata,
         })
         verify_library(staging)
         destination.parent.mkdir(exist_ok=True)
@@ -318,10 +346,34 @@ def verify_library(root):
     bridge.verify_pack(editor_root / "Imported")
     if "world_definition_sha256" in library:
         bridge.require(bridge.sha_file(editor_root / "world.json") == library["world_definition_sha256"], "World definition changed")
+    if "source_pack" in library:
+        sources = plain_child(root, library["source_pack"])
+        bridge.require(bridge.sha_file(sources / "pack.json") == library["source_pack_manifest_sha256"], "Source media manifest changed")
+        source_manifest = bridge.read_json(sources / "pack.json")
+        bridge.require(source_manifest.get("pack_id") == "sh1de:sources-v1" and source_manifest.get("source_game") == "sh1de"
+                       and source_manifest.get("source_fingerprint") == library["source_fingerprint"], "Source media provider mismatch")
+        bridge.verify_pack(sources)
+        for asset in source_manifest["assets"]:
+            plain_child(sources, asset["path"])
     return result
 
 
+def dependency_path(shc_root, name):
+    bridge.require(Path(name).name == name and "/" not in name and "\\" not in name, "Invalid dependency filename")
+    managed = shc_root / bridge.DATA_DIRS["shcde"] / "Managed"
+    if name in ("BepInEx.dll", "Mono.Cecil.dll", "MonoMod.RuntimeDetour.dll", "MonoMod.Utils.dll"):
+        return shc_root / "BepInEx/core" / name
+    if name == "APIShared.dll":
+        return shc_root / "BepInEx/plugins/APIShared_Serp" / name
+    if name == "SHCDESE.dll" or name in ("System.Text.Json.dll", "System.Memory.dll", "R3.dll", "Microsoft.Extensions.Logging.Abstractions.dll") or name.startswith("RedBird."):
+        return shc_root / "BepInEx/plugins/000shcdese" / name
+    if name == "CrusaderDE.dll":
+        return managed.parent / "Plugins/x86_64" / name
+    return managed / name
+
+
 def framework_payload(package, shc_root):
+    package = package.resolve()
     receipt = bridge.read_json(package / "build-receipt.json")
     bridge.require(receipt.get("schema") == 1 and receipt.get("installed") is False, "Expected a staged framework build package")
     root = package / "BepInEx/plugins/LandscapeFramework"
@@ -330,21 +382,24 @@ def framework_payload(package, shc_root):
     for filename in FRAMEWORK_FILES:
         path = root / filename
         bridge.require(bridge.sha_file(path) == recorded.get(path.relative_to(package).as_posix()), f"Framework payload changed: {filename}")
-    managed = bridge.data_root(shc_root, "shcde") / "Managed"
-    dependency_paths = {"BepInEx.dll": shc_root / "BepInEx/core/BepInEx.dll",
-                        "SHCDESE.dll": shc_root / "BepInEx/plugins/000shcdese/SHCDESE.dll",
-                        "APIShared.dll": shc_root / "BepInEx/plugins/APIShared_Serp/APIShared.dll"}
     for entry in receipt["dependencies"]:
-        path = dependency_paths.get(entry["name"], managed / entry["name"])
-        if entry["name"] in ("Mono.Cecil.dll", "MonoMod.RuntimeDetour.dll", "MonoMod.Utils.dll"):
-            path = shc_root / "BepInEx/core" / entry["name"]
-        elif entry["name"] == "CrusaderDE.dll":
-            path = managed.parent / "Plugins/x86_64/CrusaderDE.dll"
-        elif entry["name"] in ("System.Text.Json.dll", "System.Memory.dll", "R3.dll", "Microsoft.Extensions.Logging.Abstractions.dll") or entry["name"].startswith("RedBird."):
-            path = shc_root / "BepInEx/plugins/000shcdese" / entry["name"]
+        path = dependency_path(shc_root, entry["name"])
         bridge.require(path.is_file() and bridge.sha_file(path) == entry["sha256"],
                        f"Missing or incompatible dependency: {entry['name']}. Install the documented version separately.")
     return root
+
+
+def verify_installed(target):
+    receipt = bridge.read_json(plain_child(target, "install-receipt.json"))
+    allowed = FRAMEWORK_FILES | {"content-library.json"}
+    bridge.require(receipt.get("schema") == 1 and len(receipt["files"]) == len(allowed)
+                   and {row["path"] for row in receipt["files"]} == allowed, "Unknown install receipt payload")
+    bridge.require({p.name for p in target.iterdir()} == allowed | {"install-receipt.json"},
+                   "Framework directory has additional files; preserve/review them before updating or removing")
+    for entry in receipt["files"]:
+        path = plain_child(target, entry["path"])
+        bridge.require(path.is_file() and bridge.sha_file(path) == entry["sha256"], "Installed files changed; automatic update/removal refused")
+    return receipt
 
 
 def game_running():
@@ -373,13 +428,14 @@ def install_framework(shc_root, library, package):
     bridge.require(plain_child(store, selection["library"]) == library, "Select the current generated library revision")
     pointer = {"schema": 1, "library_store": str(store), "selection": "current.json"}
     if target.exists():
-        bridge.require(bridge.read_json(target / "content-library.json") == pointer
-                       and all(bridge.sha_file(target / name) == bridge.sha_file(payload / name) for name in FRAMEWORK_FILES),
-                       "Landscape Framework is already installed with a different build/store. Remove it using its receipt before installing this build.")
+        verify_installed(target)
         # Resource-only updates follow the store selection on next game launch;
         # they do not rewrite plugin files or invalidate the removal receipt.
-        return target
-    # Fresh, isolated directory only. Shared plugins and configuration are untouched.
+        if bridge.read_json(target / "content-library.json") == pointer and all(
+                bridge.sha_file(target / name) == bridge.sha_file(payload / name) for name in FRAMEWORK_FILES):
+            return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # Backups stay outside BepInEx so its recursive loader cannot load old DLLs.
     with tempfile.TemporaryDirectory(prefix=".lf-install-", dir=target.parent) as temporary:
         staging = Path(temporary) / "LandscapeFramework"
         shutil.copytree(payload, staging)
@@ -388,7 +444,18 @@ def install_framework(shc_root, library, package):
         bridge.write_json(staging / "install-receipt.json", {
             "schema": 1, "source_commit": bridge.read_json(package / "build-receipt.json")["source_commit"],
             "files": files, "library_preserved_on_remove": True})
-        staging.rename(target)
+        backup = None
+        if target.exists():
+            verify_installed(target)  # Recheck after staging, before touching the old installation.
+            backup = plain_child(shc_root.resolve(), "LandscapeFrameworkBackups/" + uuid.uuid4().hex)
+            backup.parent.mkdir(exist_ok=True)
+            target.rename(backup)
+        try:
+            staging.rename(target)
+        except BaseException:
+            if backup is not None:
+                backup.rename(target)
+            raise
     return target
 
 
@@ -397,15 +464,8 @@ def remove_framework(shc_root):
     bridge.require(not game_running(), "Close both games before removing the framework")
     target = plain_child(shc_root.resolve(), "BepInEx/plugins/LandscapeFramework")
     bridge.require(not target.is_symlink() and target.resolve().is_relative_to(shc_root.resolve()), "Unsafe installed framework path")
-    receipt = bridge.read_json(target / "install-receipt.json")
-    bridge.require(receipt.get("schema") == 1, "Unknown install receipt")
+    verify_installed(target)
     allowed = FRAMEWORK_FILES | {"content-library.json"}
-    bridge.require({a["path"] for a in receipt["files"]} == allowed, "Unknown install receipt payload")
-    bridge.require({p.name for p in target.iterdir()} == allowed | {"install-receipt.json"},
-                   "Framework directory has additional files; preserve/review them before removal")
-    for entry in receipt["files"]:
-        path = bridge.within(target, entry["path"])
-        bridge.require(path.is_file() and bridge.sha_file(path) == entry["sha256"], "Installed files changed; automatic removal refused")
     # Each exact known file was checked; no recursive deletion of user content.
     for filename in allowed | {"install-receipt.json"}:
         (target / filename).unlink()
@@ -416,6 +476,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("detect")
+    check = commands.add_parser("check", help="Inspect games, loader and dependencies without changing them")
+    check.add_argument("--package", type=Path, required=True)
+    check.add_argument("--sh1-root", type=Path)
+    check.add_argument("--shc-root", type=Path)
+    setup = commands.add_parser("setup", help="Check, convert local content and install/update the framework")
+    setup.add_argument("--package", type=Path, required=True)
+    setup.add_argument("--sh1-root", type=Path, required=True)
+    setup.add_argument("--shc-root", type=Path, required=True)
+    setup.add_argument("--store", type=Path, required=True)
+    setup.add_argument("--profile", choices=("european", "all", "required"), default="all")
+    setup.add_argument("--requirements", type=Path)
+    setup.add_argument("--catalog", type=Path)
+    setup.add_argument("--graphics-only", action="store_true")
+    setup.add_argument("--editor", choices=("keep", "enable", "disable"), default="keep")
     build = commands.add_parser("build")
     build.add_argument("--sh1-root", type=Path, required=True)
     build.add_argument("--shc-root", type=Path, required=True)
@@ -423,6 +497,7 @@ def main():
     build.add_argument("--profile", choices=("european", "all", "required"), default="european")
     build.add_argument("--requirements", type=Path)
     build.add_argument("--catalog", type=Path)
+    build.add_argument("--include-sources", action="store_true", help="Also preserve maps, music, media and embedded audio source data locally")
     install = commands.add_parser("install")
     install.add_argument("--shc-root", type=Path, required=True)
     install.add_argument("--library", type=Path, required=True)
@@ -433,9 +508,22 @@ def main():
     try:
         if args.command == "detect":
             print(json.dumps(discover_installs(), indent=2))
+        elif args.command == "check":
+            import setup_workflow
+            result = setup_workflow.inspect(args.package, args.sh1_root, args.shc_root)
+            print(json.dumps(result, indent=2))
+            return 0 if result["ready"] else 1
+        elif args.command == "setup":
+            import setup_workflow
+            result = setup_workflow.run(args.package, args.sh1_root, args.shc_root, args.store, args.profile,
+                bridge.read_json(args.requirements) if args.requirements else None,
+                not args.graphics_only, args.editor, catalog_path=args.catalog,
+                stage=lambda number, title: print(f"{number}/4 {title}", flush=True))
+            print(json.dumps(result, indent=2))
         elif args.command == "build":
             build_library(args.sh1_root, args.shc_root, args.store, args.profile,
-                          bridge.read_json(args.requirements) if args.requirements else None, args.catalog)
+                          bridge.read_json(args.requirements) if args.requirements else None, args.catalog,
+                          report=lambda message: print(message, flush=True), include_sources=args.include_sources)
         elif args.command == "install":
             print(install_framework(args.shc_root, args.library, args.package))
         else:

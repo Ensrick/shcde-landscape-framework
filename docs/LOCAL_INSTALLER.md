@@ -1,35 +1,43 @@
-# Player-side content installer prototype
+# Guided player-side content installer (0.3)
 
-The installer builds a shared local SH1:DE graphics library for Landscape
+The installer builds a shared local SH1:DE graphics/source media library for Landscape
 Framework and dependent mods. Framework/mod downloads contain code, resource IDs
 and mappings. They must not contain generated SH1 graphics, atlases, screens or
 local catalogs. Windows Steam installations of both games are required (app IDs
 2140020 and 3024040). No Steam credentials are requested.
 
-**Development prototype:** European GUI and the mixed placement adapter remain
-disabled by default; native rendering/persistence acceptance is pending. This is not
-a finished playable expansion. Independent review, packaged GUI review and owner
-in-game acceptance remain open.
+**Development candidate:** European GUI and mixed placement are off on first
+installation unless explicitly enabled in setup. Native rendering/persistence
+acceptance is pending. Original maps and some audio are source data needing
+conversion. Playable campaigns, the audio selector and Lord/Swordsman/Knight
+appearance selectors are still in development. See [compatibility scope](SH1_COMPATIBILITY.md).
+Independent review, packaged GUI review and owner in-game acceptance remain open.
 
 ## Player workflow
 
-1. Install both games through Steam. Install the documented BepInEx,
-   SHCDE Script Extender 2.14.1 and APIShared 0.9.2 separately. Close both games
-   before installing/removing framework code.
+1. Install both games through Steam, then close them before setup.
 2. Run `LandscapeFrameworkInstaller.exe` from its complete extracted folder.
    It detects Steam libraries; browse to either game if detection misses it.
-3. Choose storage outside both games. The default is
-   `%LOCALAPPDATA%/LandscapeFramework/Content`. Keep it available to SHC.
-4. Select European starter (3,966 terrain/tree/GUI inputs for the 0.2 adapter in
-   the inspected build), all supported graphics/GUI, or a mod's requirements JSON.
-   Full conversion can consume considerable time and storage; its complete
-   decoding still needs validation.
-5. Click **Build local library**. Source inventory and hashes are checked before
-   and after conversion. A revision appears only after complete validation.
-6. Click **Install framework** to install the bundled code and a store pointer.
-   Dependencies/game hashes must match its build receipt. Shared dependencies,
-   other plugins and existing configuration are untouched.
-7. Build additional mods' requirements into the same store: previous required
+3. On **Games & requirements**, review every check. BepInEx, its startup loader,
+   SE 2.14.1, APIShared 0.9.2 and target game files are checked against the supported
+   build. Use the official links for missing requirements, install those separately,
+   then **Recheck setup**. Setup does not replace shared dependencies.
+4. On **Content & editor**, choose all supported graphics/GUI (default), European
+   editor resources, or a mod's requirements JSON. Additional original maps, music,
+   videos, text and embedded audio source data are included by default. Full
+   conversion can consume considerable time and several GB of storage.
+5. Choose storage outside both games. The default is
+   `%LOCALAPPDATA%/LandscapeFramework/Content`. Keep it available to SHC. The
+   experimental editor can be explicitly enabled/disabled here, or its current
+   settings preserved (default; off on first install).
+6. Click **Convert content & install**. Setup rechecks dependencies and closed
+   games, converts/verifies the library, installs or safely updates this
+   framework, then applies the selected editor setting. View progress and errors
+   on **Activity**. No generated-library path needs to be entered manually.
+7. Start/restart Crusader through Steam. The library is connected; content needs
+   its corresponding runtime adapter. Original SH1 maps are not installed as
+   playable Crusader missions. A conversion receipt is not gameplay acceptance.
+8. Build additional mods' requirements into the same store: previous required
    IDs are retained. The connected store selects the new revision on the next
    game launch; resource-only updates do not rewrite plugin files.
 
@@ -88,6 +96,15 @@ checks the file: load/cache once, never call from a render loop. Paths are local
 maps/plugins persist resource IDs. XAML exports are data/audit inputs; imported
 screens are never automatically executed.
 
+The optional source pack also exposes original maps, music, video, text and
+embedded audio payloads. `TryGetSh1DeAssetIds` lists IDs by category; resolve each
+ID before loading. `ImportedResource.Format`, `Category` and
+`RequiresConversion` distinguish portable media from source maps/FSB banks and
+opaque data. IDs for loose files use `sh1de:file-v1/<slug>-<path-hash>`; embedded
+audio/data use the existing semantic object identity. See
+[the full content contract](SH1_COMPATIBILITY.md). No imported source code,
+HTML or XAML is automatically executed.
+
 The shared editor pack registers when HUD_Main is first processed. If Steam is
 not ready then, it logs a diagnostic and stays unavailable for that process.
 Restart after correcting the condition. There is no per-frame retry or live
@@ -96,7 +113,8 @@ library refresh; restart SHC after building/selecting a new revision.
 ## Storage, installation and removal
 
 Immutable `revisions/<recipe-and-target-hashes>` directories contain a source
-catalog, recipe, imported pack, GUI reference pack and `library.json`.
+catalog, recipe, imported pack, GUI reference pack, optional `sources` pack and
+`library.json`. Source media and loose-file fingerprints also identify a revision.
 `current.json` pins the library manifest, which pins the pack manifest; assets
 carry individual SHA-256 hashes. Failed conversions preserve the old selection.
 Existing revisions are verified before reuse. New requirements retain prior IDs
@@ -108,9 +126,21 @@ removing a stale lock. Sources remain read-only. No artwork upload, game downloa
 or shared dependency installation occurs. Cached catalogs require a complete
 source inventory/hash check. Source renames/moves need explicit mapping review.
 
-Code installs only into `BepInEx/plugins/LandscapeFramework` with a file/hash
-receipt. The same install is idempotent; different builds/stores are refused.
-Removal from a source environment:
+Code installs into `BepInEx/plugins/LandscapeFramework` with a file/hash receipt.
+The same installation is idempotent. Different framework builds/stores can
+replace an unchanged receipt-verified installation. The previous directory is
+atomically moved to `<SHCDE>/LandscapeFrameworkBackups/<unique-id>` outside
+BepInEx's recursive plugin loader. If committing the new directory
+fails, setup restores the previous directory. Unexpected or edited files stop
+automatic updates/removal. Backups are retained for owner review and rollback.
+
+The explicit editor option updates only the two `[Prototype]` flags in
+`BepInEx/config/Ensrick.LandscapeFramework.cfg`. Existing configuration is backed
+up before an atomic replacement; other sections/comments remain. Keeping current
+settings writes nothing. Failure to save this setting is reported separately
+after a successful code install. Other plugins and shared dependencies are kept.
+
+Use **Remove framework** in the GUI, or from a source environment:
 
 ```powershell
 local/python/Scripts/python.exe tools/local_installer.py remove --shc-root 'C:/path/to/SHCDE'
@@ -119,11 +149,23 @@ local/python/Scripts/python.exe tools/local_installer.py remove --shc-root 'C:/p
 The packaged executable supports the same CLI with `--cli` prefixed. Removal
 requires unchanged recorded files and no extras; otherwise it refuses deletion
 so user changes can be reviewed. Only exact recorded files and this directory
-are removed; libraries/other mods remain. Linked target paths and running games
-are rejected. Remove the recorded build before installing a different build.
+are removed; libraries/settings/backups/other mods remain. Linked target paths
+and running games are rejected. To manually restore a verified backup, close both
+games and preserve the current plugin directory before moving the chosen backup
+back to its original plugin path. Never place backups under `BepInEx/plugins`.
 The windowed executable writes CLI diagnostics to
 `%TEMP%/LandscapeFrameworkInstaller-cli.log`; place `--log-file PATH` immediately
 after `--cli` to choose a separate append-only log for a verification run.
+The GUI automatically keeps activity in
+`%LOCALAPPDATA%/LandscapeFramework/Logs/setup-*.log` and can save a copy from
+Activity. Logs contain local paths and diagnostics; no Steam account IDs.
+
+The packaged CLI also supports `check --package PATH` (read-only) and `setup`
+with `--package`, `--sh1-root`, `--shc-root` and `--store`. Setup defaults to all
+graphics plus source media, like the GUI; `--profile european` selects the smaller
+editor import and `--graphics-only` omits new source imports. Existing source
+resources are retained for earlier consumers. `--editor keep|enable|disable`
+controls explicit editor activation. These use the GUI's same workflow.
 
 ## Developer build and validation
 
@@ -141,8 +183,9 @@ runtime, import libraries/notices and only this framework's DLLs. Steam, game
 DLLs, shared mod dependencies and game graphics are excluded. No elevated launch
 is requested; protected game folders need separately granted write permission.
 Receipts record source/dependency/file hashes. Publication is not implemented.
-The frozen graphics-only application excludes the unused FMOD/audio backend;
-an explicit runtime boundary rejects audio conversion instead of downloading it.
+The frozen application excludes the unused FMOD decoding backend. Source audio
+extraction does not call it; FSB payloads are retained with a conversion-required
+flag. No decoder is downloaded or game audio executed during import.
 
 For read-only-source validation without game installation:
 
@@ -163,7 +206,7 @@ paths and pivots. They do not exercise native Steam or rendering. A real local
 initial 0.1 conversion contained 1,653 resources; the 0.2 European profile has
 3,966 inputs and a 7-slot/1,336-crop GUI pack. See [MIXED_EDITOR.md](MIXED_EDITOR.md)
 for enabled tools, native acceptance tests and current placement limitations.
-Full-library decoding, packaged GUI interaction, native Steam checks and game
+Packaged GUI interaction, native Steam checks and game
 behavior need verification before release. Routine checks do not install or
 launch the game.
 

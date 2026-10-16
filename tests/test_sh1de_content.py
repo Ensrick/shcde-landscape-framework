@@ -1,0 +1,98 @@
+"""Source media contracts; no game media or binary fixtures are checked in."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import sh1de_content as content
+import local_installer as installer
+from test_local_installer import game, library, write
+
+
+class SourceMediaChecks(unittest.TestCase):
+    def test_maps_music_and_loose_data_get_stable_ids_and_original_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sh1 = game(root, "sh1de")
+            relative = installer.bridge.DATA_DIRS["sh1de"] + "/StreamingAssets/"
+            files = {relative + "Maps/Fixture.map": "original fixture map", relative + "Music/Fixture.wav": "original fixture music",
+                     "Assets/Text/Fixture.txt": "original fixture text", "Assets/Text/Untrusted.dll": "excluded fixture code"}
+            for name, text in files.items():
+                path = sh1 / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            catalog = {"source_fingerprint": "fixture", "objects": []}
+            plan = content.plan(sh1, catalog)
+            self.assertEqual(len(plan["files"]), 3)
+            self.assertEqual(plan["excluded_files"], ["Assets/Text/Untrusted.dll"])
+            with patch.object(content.bridge, "verify_source"):
+                summary = content.import_sources(sh1, catalog, plan, root / "sources")
+            manifest = installer.bridge.read_json(root / "sources/pack.json")
+            self.assertFalse(summary["maps_playable"])
+            self.assertFalse(summary["campaign_playable"])
+            self.assertEqual(summary["requires_conversion"], 1)
+            for row in manifest["assets"]:
+                self.assertEqual((root / "sources" / row["path"]).read_text(), files[row["source_relative"]])
+                self.assertEqual(row["id"], content.file_id(row["source_relative"]))
+            self.assertEqual(installer.bridge.verify_pack(root / "sources")["verified_assets"], 3)
+
+    def test_changed_sources_fail_before_copying_and_no_parent_traversal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sh1 = game(root, "sh1de")
+            path = sh1 / "Assets/Text/fixture.txt"
+            path.parent.mkdir(parents=True)
+            path.write_text("original fixture")
+            catalog = {"source_fingerprint": "fixture", "objects": []}
+            plan = content.plan(sh1, catalog)
+            path.write_text("changed source")
+            with self.assertRaisesRegex(ValueError, "changed"):
+                content.import_sources(sh1, catalog, plan, root / "sources")
+            self.assertFalse((root / "sources").exists())
+            with self.assertRaises(ValueError):
+                content.file_id("../outside.map")
+
+    def test_compressed_audio_is_never_claimed_decoded_or_playable(self):
+        self.assertEqual(content.audio_format(b"FSB5original synthetic audio"), (".fsb", "fmod-bank", True))
+        self.assertEqual(content.audio_format(b"RIFF0000WAVEoriginal fixture"), (".wav", "wav", False))
+        self.assertEqual(content.audio_format(b"OggSoriginal fixture"), (".ogg", "ogg", False))
+        self.assertEqual(content.audio_format(b"unknown fixture")[2], True)
+
+    def test_source_additions_and_output_inside_game_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sh1 = game(root, "sh1de")
+            path = sh1 / "Assets/Text/fixture.txt"
+            path.parent.mkdir(parents=True)
+            path.write_text("original fixture")
+            catalog = {"source_fingerprint": "fixture", "objects": []}
+            plan = content.plan(sh1, catalog)
+            with self.assertRaisesRegex(ValueError, "separate"):
+                content.import_sources(sh1, catalog, plan, sh1 / "ImportedSources")
+            (path.parent / "new-fixture.txt").write_text("added fixture")
+            with self.assertRaisesRegex(ValueError, "inventory changed"):
+                content.verify_files(sh1, plan)
+
+    def test_source_media_manifest_and_files_are_pinned_by_library(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            revision = library(root / "revision", root / "sh1")
+            source = revision / "sources/fixture.map"
+            source.parent.mkdir()
+            source.write_text("original fixture map")
+            write(revision / "sources/pack.json", {"schema": 1, "pack_id": "sh1de:sources-v1", "source_game": "sh1de", "source_fingerprint": "fixture",
+                "assets": [{"id": "sh1de:file-v1/fixture", "path": "fixture.map", "sha256": installer.bridge.sha_file(source)}]})
+            metadata = installer.bridge.read_json(revision / "library.json")
+            metadata.update(source_pack="sources", source_pack_manifest_sha256=installer.bridge.sha_file(revision / "sources/pack.json"))
+            (revision / "library.json").unlink()
+            write(revision / "library.json", metadata)
+            installer.verify_library(revision)
+            source.write_text("changed fixture map")
+            with self.assertRaisesRegex(ValueError, "changed"):
+                installer.verify_library(revision)
+
+
+if __name__ == "__main__":
+    unittest.main()

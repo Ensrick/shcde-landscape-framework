@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Threading;
 using Steamworks;
 
@@ -43,4 +44,5 @@ internal sealed class LocalContentService
     internal string EditorPackDirectory { get { Open(); return library.EditorPackDirectory!; } }
     internal string WorldDefinitionHash { get { Open(); return library.WorldDefinitionHash ?? throw new InvalidOperationException("Rebuild the European library with the placement importer."); } }
     internal ImportedResource Resolve(string id) { Open(); return library.Resolve(id); }
+    internal IReadOnlyList<string> ListIds(string? category) { Open(); return library.ListIds(category); }
 }

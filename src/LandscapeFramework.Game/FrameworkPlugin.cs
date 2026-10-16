@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Threading;
 using APIShared;
 using BepInEx;
@@ -8,7 +9,7 @@ using SHCDESE.API;
 
 namespace LandscapeFramework.Game;
 
-[BepInPlugin(Guid, "Landscape Framework", "0.2.0")]
+[BepInPlugin(Guid, "Landscape Framework", "0.3.0")]
 [BepInDependency("000shcdese", "2.14.1")]
 [BepInDependency("APIShared_Serp", "0.9.2")]
 public sealed class FrameworkPlugin : BaseUnityPlugin
@@ -142,6 +143,21 @@ internal sealed class EditorRuntime
 /// </summary>
 public static class LandscapeFrameworkApi
 {
+    /// <summary>Unity loading thread only, after Steam is ready. Categories:
+    /// graphics, map, music, audio, video, data; null returns all IDs. These are
+    /// catalog entries: resolve each ID to verify its file before loading it.
+    /// Imported SH1 maps and raw audio may still require conversion.</summary>
+    public static bool TryGetSh1DeAssetIds(string ownerGuid, string? category, out IReadOnlyList<string> ids, out string reason)
+    {
+        ids = Array.Empty<string>(); reason = "";
+        if (string.IsNullOrWhiteSpace(ownerGuid)) { reason = "An owning plugin GUID is required."; return false; }
+        try
+        {
+            var content = FrameworkPlugin.Content ?? throw new InvalidOperationException("Landscape Framework has not initialized.");
+            ids = content.ListIds(category); return true;
+        }
+        catch (Exception error) { reason = error.Message; return false; }
+    }
     /// <summary>Unity loading thread only. No exceptions escape; missing resources
     /// and unavailable Steam licences return a diagnostic. Hashes are checked per
     /// call; retain loaded resources instead of calling this from a render loop.</summary>

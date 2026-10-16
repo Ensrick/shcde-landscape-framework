@@ -1,15 +1,16 @@
-"""Exclude the unused audio backend from the graphics-only frozen application.
+"""Exclude the unused audio decoder from the frozen local importer.
 
 UnityPy's export package eagerly imports its audio converter even when exporting
-sprites. Supply an explicit unsupported-operation boundary instead of bundling
-or downloading FMOD. This hook applies only to the frozen installer process.
+sprites. Raw audio and existing playable encodings are imported directly without
+this converter. Keep FSB banks as source data instead of bundling/downloading
+FMOD. This hook applies only to the frozen installer process.
 """
 import sys
 import types
 
 
 def unsupported_audio(*args, **kwargs):
-    raise NotImplementedError("Landscape Framework Installer supports graphics only; audio conversion is unavailable.")
+    raise NotImplementedError("FSB audio decoding is unavailable. Audio source import preserves the original payload without decoding.")
 
 
 if getattr(sys, "frozen", False):

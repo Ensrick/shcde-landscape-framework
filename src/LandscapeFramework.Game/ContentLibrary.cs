@@ -15,6 +15,11 @@ public sealed class ImportedResource
     public string Sha256 { get; }
     public string SourceType { get; }
     public string SourceName { get; }
+    public string Format { get; }
+    public string Category { get; }
+    /// <summary>Original SH1 maps, FSB banks and opaque data need a verified
+    /// adapter/decoder before use. Resolving a path does not convert gameplay.</summary>
+    public bool RequiresConversion { get; }
     public int Width { get; }
     public int Height { get; }
     public float PivotX { get; }
@@ -28,9 +33,21 @@ public sealed class ImportedResource
         if (Sha256.Length != 64 || System.Linq.Enumerable.Any(Sha256, c => !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')))
             throw new FormatException("Invalid local resource hash.");
         string extension = Path.GetExtension(FilePath);
+        Format = row.TryGetProperty("format", out var format) ? format.GetString() ?? "" : "png";
+        Category = row.TryGetProperty("category", out var category) ? category.GetString() ?? "data" : "graphics";
+        RequiresConversion = row.TryGetProperty("requires_conversion", out var conversion) && conversion.GetBoolean();
+        bool sourceFile = SourceType == "SourceFile" && (
+            (extension == ".map" && Format == "sh1-map" && RequiresConversion) ||
+            (Array.IndexOf(new[] { ".wav", ".ogg", ".mp3", ".png", ".jpg", ".jpeg", ".webm", ".html", ".css", ".ttf", ".txt", ".tex", ".mlb" }, extension) >= 0 && Format == extension.Substring(1)));
+        bool audio = SourceType == "AudioClip" && (
+            (extension == ".ogg" && Format == "ogg") || (extension == ".wav" && Format == "wav") ||
+            (extension == ".m4a" && Format == "m4a") ||
+            (extension == ".fsb" && Format == "fmod-bank" && RequiresConversion) ||
+            (extension == ".audioclip" && Format == "unity-audio-source" && RequiresConversion));
         if (!((SourceType == "Sprite" || SourceType == "Texture2D") && extension == ".png") &&
-            !(SourceType == "MonoBehaviour" && extension == ".xaml" && Text(row, "format") == "noesis-xaml"))
-            throw new FormatException("Unsupported local graphics format.");
+            !(SourceType == "MonoBehaviour" && extension == ".xaml" && Format == "noesis-xaml") &&
+            !sourceFile && !audio && !(SourceType == "TextAsset" && extension == ".bytes" && Format == "unity-text-source" && RequiresConversion))
+            throw new FormatException("Unsupported local resource format.");
         if (row.TryGetProperty("image_size", out var size))
         { Width = size[0].GetInt32(); Height = size[1].GetInt32(); if (Width <= 0 || Height <= 0) throw new FormatException("Invalid resource dimensions."); }
         if (row.TryGetProperty("pivot", out var pivot)) { PivotX = pivot[0].GetSingle(); PivotY = pivot[1].GetSingle(); }
@@ -45,7 +62,7 @@ internal sealed class ContentLibrary
     private readonly Func<string?> accessDenied;
     private readonly Dictionary<string, ImportedResource> assets = new(StringComparer.Ordinal);
     private string libraryRoot = "";
-    private string packRelative = "";
+    private readonly Dictionary<string, string> locations = new(StringComparer.Ordinal);
     internal string? EditorPackDirectory { get; private set; }
     internal string? WorldDefinitionHash { get; private set; }
     internal int Count => assets.Count;
@@ -96,17 +113,40 @@ internal sealed class ContentLibrary
             ImportedResource.Text(metadata, "source_game") != "sh1de" || ImportedResource.Text(metadata, "source_fingerprint") != ImportedResource.Text(definition, "source_fingerprint"))
             throw new FormatException("Local resource source mismatch.");
         var selected = new Dictionary<string, ImportedResource>(StringComparer.Ordinal);
+        var selectedLocations = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var row in metadata.GetProperty("assets").EnumerateArray())
         {
             var resource = new ImportedResource(row, packRoot);
             if (selected.ContainsKey(resource.Id)) throw new FormatException("Duplicate local resource ID.");
             selected.Add(resource.Id, resource);
+            selectedLocations.Add(resource.Id, relativePack);
         }
         if (selected.Count == 0) throw new FormatException("Empty local library.");
+        if (definition.TryGetProperty("source_pack", out var sourcePack))
+        {
+            string sourceRelative = sourcePack.GetString() ?? throw new FormatException("Missing source pack path.");
+            string sourceRoot = PackReader.Inside(root, sourceRelative);
+            string sourcePath = PackReader.Inside(sourceRoot, "pack.json");
+            if (PackReader.Hash(sourcePath) != ImportedResource.Text(definition, "source_pack_manifest_sha256"))
+                throw new FormatException("Local source media manifest changed.");
+            using var source = Read(sourcePath);
+            var sourceMetadata = source.RootElement;
+            if (sourceMetadata.GetProperty("schema").GetInt32() != 1 || ImportedResource.Text(sourceMetadata, "pack_id") != "sh1de:sources-v1" ||
+                ImportedResource.Text(sourceMetadata, "source_game") != "sh1de" || ImportedResource.Text(sourceMetadata, "source_fingerprint") != ImportedResource.Text(definition, "source_fingerprint"))
+                throw new FormatException("Local source media provider mismatch.");
+            foreach (var row in sourceMetadata.GetProperty("assets").EnumerateArray())
+            {
+                var resource = new ImportedResource(row, sourceRoot);
+                if (selected.ContainsKey(resource.Id)) throw new FormatException("Duplicate local source media ID.");
+                selected.Add(resource.Id, resource);
+                selectedLocations.Add(resource.Id, sourceRelative);
+            }
+        }
         string editor = PackReader.Inside(root, ImportedResource.Text(definition, "editor_pack"));
         // Publish only after every record is validated; a failed open changes no state.
         assets.Clear(); foreach (var pair in selected) assets.Add(pair.Key, pair.Value);
-        libraryRoot = root; packRelative = relativePack;
+        locations.Clear(); foreach (var pair in selectedLocations) locations.Add(pair.Key, pair.Value);
+        libraryRoot = root;
         EditorPackDirectory = editor;
         WorldDefinitionHash = definition.TryGetProperty("world_definition_sha256", out var worldHash) ? worldHash.GetString() : null;
     }
@@ -116,8 +156,17 @@ internal sealed class ContentLibrary
         Identity.Check(id);
         if (!assets.TryGetValue(id, out var asset)) throw new InvalidOperationException("Resource is not installed. Run the installer with this mod's requirements: " + id);
         // Check again on every load, including paths altered since metadata was read.
-        PackReader.Inside(libraryRoot, packRelative + "/" + asset.RelativePath);
+        PackReader.Inside(libraryRoot, locations[id] + "/" + asset.RelativePath);
         if (PackReader.Hash(asset.FilePath) != asset.Sha256) throw new FormatException("Local resource changed: " + id);
         return asset;
+    }
+    internal IReadOnlyList<string> ListIds(string? category)
+    {
+        CheckAccess();
+        var result = new List<string>();
+        foreach (var pair in assets)
+            if (category == null || pair.Value.Category == category) result.Add(pair.Key);
+        result.Sort(StringComparer.Ordinal);
+        return result.AsReadOnly();
     }
 }

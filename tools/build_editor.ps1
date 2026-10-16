@@ -54,12 +54,12 @@ try {
         Copy-Item -LiteralPath (Join-Path $taskRepo $taskNotice) -Destination (Join-Path $taskOutputRoot $taskNotice)
     }
     [ordered]@{
-        GUID = 'Ensrick.LandscapeFramework'; Name = 'Landscape Framework'; Author = 'Ensrick'; Version = '0.2.0'
-        Description = 'European placement identities, local graphics and editor dropdown. Experimental native adapter; owner in-game acceptance pending.'
+        GUID = 'Ensrick.LandscapeFramework'; Name = 'Landscape Framework'; Author = 'Ensrick'; Version = '0.3.0'
+        Description = 'Local SH1 graphics and source media library with European mixed editor prototype. Campaign and appearance conversion pending.'
         SupportedGameVersions = @('2.8.0.2')
     } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $taskPluginOutput 'info.json') -Encoding utf8
     @'
-Landscape Framework 0.2.0 mixed editor prototype
+Landscape Framework 0.3.0 local content and mixed editor prototype
 
 Requires BepInEx 5, SHCDE-SE 2.14.1 and APIShared 0.9.2.
 The editor presentation prototype is disabled by default. No game was installed,

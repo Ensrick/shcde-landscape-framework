@@ -152,7 +152,7 @@ def decode_noesis(raw, expected_name):
     return source_uri, text, root
 
 
-def scan(game_root, game, output):
+def scan(game_root, game, output, report=None):
     require(not output.exists(), "Catalog already exists; choose a new output")
     root = data_root(game_root, game)
     require(not output.resolve().is_relative_to(root), "Catalog output must be outside the game data directory")
@@ -165,7 +165,10 @@ def scan(game_root, game, output):
                       "sha256": sha_file(path), "container": container})
         if not container:
             continue
-        print(f"Scanning {relative}", file=sys.stderr, flush=True)
+        if report:
+            report(f"Reading {relative}")
+        else:
+            print(f"Scanning {relative}", file=sys.stderr, flush=True)
         env = None
         try:
             env = parser.load(str(path))
@@ -291,6 +294,26 @@ def verify_source(root, catalog):
                 and sha_file(path) == row["sha256"], f"Source changed or missing: {row['path']}")
 
 
+def sprite_canvas(data, decoded_size):
+    """Restore transparent trimmed margins without scaling or moving the pivot.
+
+    UnityPy returns a tight image for some sprites (e.g. the SH1 UI mask).
+    textureRectOffset is measured from the untrimmed rectangle's bottom left;
+    PNG coordinates start at the top left. Atlas mismatches need their own audit.
+    """
+    size = (int(data.m_Rect.width), int(data.m_Rect.height))
+    require(size[0] > 0 and size[1] > 0 and size == (data.m_Rect.width, data.m_Rect.height), "Invalid logical sprite rectangle")
+    if tuple(decoded_size) == size:
+        return size, (0, 0)
+    require(not getattr(data, "m_SpriteAtlas", None), "Trimmed sprite atlas needs a verified canvas mapping")
+    offset = data.m_RD.textureRectOffset
+    left, bottom = round(offset.x), round(offset.y)
+    top = size[1] - bottom - decoded_size[1]
+    require(left >= 0 and bottom >= 0 and top >= 0 and left + decoded_size[0] <= size[0],
+            "Decoded sprite exceeds its logical canvas")
+    return size, (left, top)
+
+
 def export_object(obj, target):
     if obj.type.name == "MonoBehaviour":
         uri, text, root = decode_noesis(obj.get_raw_data(), obj.peek_name() or "")
@@ -301,19 +324,25 @@ def export_object(obj, target):
                 "resource_keys": [element.attrib[xkey] for element in root if xkey in element.attrib]}
     data = obj.parse_as_object()
     image = data.image
-    metadata = {"image_size": list(image.size)}
+    metadata = {}
     if obj.type.name == "Sprite":
+        size, offset = sprite_canvas(data, image.size)
+        if tuple(image.size) != size:
+            from PIL import Image
+            metadata.update({"decoded_size": list(image.size), "canvas_offset": list(offset)})
+            canvas = Image.new("RGBA", size, (0, 0, 0, 0))
+            canvas.paste(image.convert("RGBA"), offset)
+            image = canvas
         metadata.update({"rect": {key: getattr(data.m_Rect, key) for key in ("x", "y", "width", "height")},
                          "pivot": [data.m_Pivot.x, data.m_Pivot.y],
                          "pixels_per_unit": data.m_PixelsToUnits,
                          "border": [getattr(data.m_Border, key) for key in ("x", "y", "z", "w")]})
-        require(list(image.size) == [int(data.m_Rect.width), int(data.m_Rect.height)],
-                "Sprite decoder did not preserve the logical rectangle")
+    metadata["image_size"] = list(image.size)
     image.save(target, format="PNG")
     return metadata
 
 
-def import_pack(game_root, catalog, recipe, output):
+def import_pack(game_root, catalog, recipe, output, report=None):
     selected = validate_recipe(catalog, recipe)
     root = data_root(game_root, catalog["game"])
     output = output.resolve()
@@ -333,7 +362,11 @@ def import_pack(game_root, catalog, recipe, output):
         staging.mkdir()
         receipt = []
         for container, selections in sorted(by_container.items()):
-            print(f"Importing {len(selections)} assets from {container}", file=sys.stderr, flush=True)
+            message = f"Importing {len(selections):,} assets from {container}"
+            if report:
+                report(message)
+            else:
+                print(message, file=sys.stderr, flush=True)
             env = parser.load(str(within(root, container)))
             objects = {(Path(o.assets_file.name).name, str(o.path_id)): o for o in env.objects}
             for logical, source in selections:
@@ -345,10 +378,18 @@ def import_pack(game_root, catalog, recipe, output):
                 target = staging / filename
                 target.parent.mkdir(exist_ok=True)
                 # Multiple aliases may intentionally reference the same object.
-                metadata = export_object(obj, target)
+                try:
+                    metadata = export_object(obj, target)
+                except Exception as error:
+                    message = f"Cannot export {source['type']} {source['name']!r} ({logical}): {error}"
+                    if report:
+                        report(message)
+                    raise ValueError(message) from error
                 receipt.append({"id": logical, "path": filename, "sha256": sha_file(target),
                                 "source_key": source["key"], "source_type": source["type"],
                                 "source_name": source["name"], **metadata})
+                if report and len(receipt) % 500 == 0:
+                    report(f"Converted {len(receipt):,} of {len(selected):,} graphical resources.")
             del objects, env
             gc.collect()
         # Recheck after reading, including resources loaded lazily by UnityPy.

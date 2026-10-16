@@ -1,0 +1,83 @@
+# SH1:DE compatibility scope
+
+The owner's target is to make SH1:DE content accessible and playable inside
+SHC:DE, using a local importer for players with both games. This expands the
+landscape framework; Smokelot's resources remain a separate consumer plugin.
+This document records requirements, not a claim that the complete port works.
+
+## Player choices
+
+| Control | Intended behavior | Current state |
+| --- | --- | --- |
+| Editor landscape: Crusader / European / registered packs | Changes GUI, previews and subsequent painting/placement; preserves every existing placement | European 0.2 adapter built for three ground tools and oak/pine/chestnut; in-game acceptance pending |
+| Lord appearance: Crusader / European | Uses the original European Lord look, independently of other selections | Mapping, runtime adapter and menu pending |
+| Swordsman appearance: Crusader / European | Independent cosmetic selection | Mapping, runtime adapter and menu pending |
+| Knight appearance: Crusader / European | Independent cosmetic selection | Mapping, runtime adapter and menu pending |
+| Music: Crusader / SH1 | Selects the music source independently of sound effects/voices | Local music import implemented; playback routing and menu pending |
+| Audio: Crusader / SH1 | Selects supported effects/voices independently of music | Embedded audio source extraction implemented; compressed decoding, routing and menu pending |
+| SH1 campaigns/trails | Play compatible converted maps in campaign order with objectives and progression | Conversion and progression pending; original maps can be imported locally |
+
+Appearance selectors must map idle, movement, attack, death, facing, owner colour
+and previews correctly. They must preserve Crusader unit identities, combat
+behavior and saved state. A matching sprite name or equal frame count does not
+establish a valid animation mapping. Source Lord appearance is a cosmetic choice;
+it is independent of lord/AI behavior and the landscape selected in the editor.
+
+Use SE and Serp's applicable public services for lifecycle, shared hooks,
+settings/menu coordination and saves. Do not require an unrelated mod host or
+copy another framework's internals. Audit released APIs before adding a hook.
+
+## Import implemented in 0.3
+
+The guided Windows setup detects both Steam games, the BepInEx startup loader,
+BepInEx core, SE, APIShared and the game files pinned by its build receipt. It
+defaults to all supported SH1 graphics/GUI and additional source media, with a
+smaller European editor profile available. Shared dependency installation remains
+separate, with official links and a recheck action. No account credentials or
+game launch are requested by setup.
+
+Sprites/textures and Noesis resources use the existing source-verified graphics
+exporter. Additional source media is imported from the game's loose `Assets`,
+data `Assets` and `StreamingAssets` directories, using an explicit format
+allowlist. Embedded AudioClip payloads and the TextAsset are extracted without
+running the SH1 engine. Unknown files are listed as excluded; executable code,
+Unity engine assemblies and shaders are not treated as portable game content.
+FSB banks are retained as source bytes. The installer does not bundle FMOD or
+claim to decode them. WAV/Ogg/M4A payloads retain their original encodings.
+
+All source content is namespaced. SH1 resources do not overwrite Crusader files;
+mods use verified resource IDs and load the local paths through their appropriate
+adapters. Both games and Steam access checks remain required. Identical-looking
+content is retained until equivalence is verified; a common filename alone is
+not grounds for dropping assets.
+
+`TryGetSh1DeAssetIds(ownerGuid, category, out ids, out reason)` lists installed
+IDs (`graphics`, `map`, `music`, `audio`, `video`, `data`, or null for all).
+`TryResolveSh1DeAsset` checks the file hash and current access before returning
+its path, `Format`, `Category` and `RequiresConversion`. Listing is metadata
+discovery; resolve before loading. Both calls run on the Unity loading thread
+after Steam is ready. Imported XAML/HTML/data are inert; no automatic execution.
+
+Source maps use format `sh1-map` with `RequiresConversion=true`. Raw FSB and
+opaque data also require conversion. Importing them does not register playable
+maps, invasions, campaigns, unit appearances or audio playback in Crusader.
+
+## Gameplay conversion acceptance
+
+Map conversion needs explicit source/target format readers, version detection,
+validated terrain/object/building/unit mappings and target serialization. Preserve
+the source map, emit a separate converted file and a conversion report, and reject
+unsupported records without pretending that a partial map is playable. Prove
+equivalent positions, heights, terrain, ownership, economy, units, buildings,
+invasions, triggers, events and objectives on representative scenarios.
+
+A campaign/trail adapter additionally needs a source mission inventory, ordering,
+briefings, victory/failure rules, unlocks and persistent progress. Validate
+content/entitlements for the selected source edition and installed DLC. Do not
+derive campaign order from alphabetic filenames. Each mission needs separate
+gameplay acceptance; a copied `.map` or loadable terrain is insufficient.
+
+The mixed editor retains its existing open gates for broader object families,
+undo/clipboard, replacement growth, absent packs, multiplayer and Byzantine
+Landscape coexistence. No installation, live game acceptance or independent
+review is implied by offline importer/build results.

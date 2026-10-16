@@ -15,6 +15,15 @@ and UI graphics are in the intended library scope. Importing graphics does not
 port unit AI, building mechanics, mission scripts or whole maps. Those require
 separately verified behavior/format adapters.
 
+The owner subsequently expanded the target to playable SH1 content in Crusader:
+maps/invasions, campaigns (potentially as trails), optional original music/audio
+and European Lord, Swordsman and Knight appearances. The 0.3 installer preserves
+additional source media and exposes it through the local lookup API; this does
+not implement those gameplay adapters. Appearance choices are independent of
+editor brush selection and each other. SE/APIShared are used where their public
+services apply; feature-specific compatibility code belongs here. See
+[the conversion scope](SH1_COMPATIBILITY.md).
+
 The owner requires the Expansion mod's editor approach: a dropdown selects the
 landscape template used by subsequent painting and placement. Switching the
 selection must not recolor or replace existing terrain or objects. Different

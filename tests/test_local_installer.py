@@ -89,6 +89,13 @@ class InstallerTests(unittest.TestCase):
         self.assertNotEqual(installer.resource_id(row), installer.resource_id(dict(row, container="sharedassets1.assets")))
         self.assertNotEqual(installer.resource_id(row), installer.resource_id(dict(row, name="Logo1")))
 
+    def test_invalid_secondary_library_list_keeps_primary_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sh1 = game(root, "sh1de")
+            (root / "steamapps/libraryfolders.vdf").write_text('"libraryfolders" { incomplete')
+            self.assertEqual(installer.discover_installs([root])["sh1de"], [str(sh1)])
+
     def test_profiles_and_dependent_mod_requirements(self):
         cat = catalog()
         self.assertEqual(len(installer.library_recipe(cat)["assets"]), 6)

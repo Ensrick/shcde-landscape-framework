@@ -7,6 +7,12 @@ repository; neighboring projects are references, not implicit sources to import.
   graphics importer as the reference pack. Lord Smokelot's work is a separate
   consumer plugin/pack. This is the owner's framework, not Smokelot's project.
   Never report planned behavior as implemented.
+- Scope expanded by the owner: eventual playable SH1:DE content inside SHC:DE,
+  including map/invasion/campaign conversion, separate music/audio choices and
+  independent European/Crusader Lord, Swordsman and Knight appearances. The
+  installer imports local source content; source maps/audio are not evidence of
+  playable missions or working appearance/audio selectors. See
+  docs/SH1_COMPATIBILITY.md. Use SE/APIShared insofar as their public APIs apply.
 - Build the eventual runtime as a BepInEx plugin on SHCDE Script Extender. Use
   Serp's APIShared where applicable, through supported consumer APIs.
 - Follow the Expansion-style template dropdown for future painting and placement.

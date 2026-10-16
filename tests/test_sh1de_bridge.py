@@ -25,6 +25,22 @@ def catalog(rows=None):
 
 
 class BridgeTests(unittest.TestCase):
+    def test_trimmed_sprite_keeps_logical_canvas_and_unmodified_pivot(self):
+        # Reproduces the UIMask geometry without using any source pixels.
+        data = SimpleNamespace(m_Rect=SimpleNamespace(width=32.0, height=32.0),
+            m_Pivot=SimpleNamespace(x=0.5, y=0.5), m_RD=SimpleNamespace(textureRectOffset=SimpleNamespace(x=2.02675, y=2.02675)))
+        self.assertEqual(bridge.sprite_canvas(data, (28, 28)), ((32, 32), (2, 2)))
+        self.assertEqual((data.m_Pivot.x, data.m_Pivot.y), (0.5, 0.5))
+        data.m_RD.textureRectOffset = SimpleNamespace(x=3, y=5)
+        data.m_Rect.height = 24
+        self.assertEqual(bridge.sprite_canvas(data, (10, 8)), ((32, 24), (3, 11)))
+        self.assertEqual(bridge.sprite_canvas(data, (32, 24)), ((32, 24), (0, 0)))
+        with self.assertRaisesRegex(ValueError, "exceeds"):
+            bridge.sprite_canvas(data, (40, 24))
+        data.m_SpriteAtlas = object()
+        with self.assertRaisesRegex(ValueError, "atlas"):
+            bridge.sprite_canvas(data, (10, 8))
+
     def test_noesis_counted_strings_and_dependencies_are_not_part_of_xml(self):
         def field(text):
             data = text.encode("utf-8")

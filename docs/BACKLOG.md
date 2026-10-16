@@ -20,3 +20,10 @@ the in-game acceptance gates. See [implementation evidence](IMPLEMENTATION_2026-
 | LF-011 | Expose reusable graphics to dependent mods | Validated runtime asset registry, stable IDs, dependency declarations and missing-asset diagnostics | Local library/lookup API built; native Steam and game acceptance open |
 | LF-012 | Adapt selected landscape GUI with local SH1:DE resources | Counted Noesis extraction; two atlases and dictionaries; 7 audited tool bindings, 1,336 GUI crops; reversible editor presentation | Built and offline-verified; visual QA open |
 | LF-013 | Provide player-side installer requiring both games | Steam discovery, local shared store, source/output integrity, code-only package, access checks and receipt removal | Prototype implemented; native Steam, GUI, independent review and publisher terms gates open |
+| LF-014 | Guided setup and safe updates | Component checks, one-action conversion/install, explicit editor activation, backups and failed-update rollback | Implemented in 0.3; packaged GUI/owner review open |
+| LF-015 | Import source maps/music/audio/media | Versioned IDs, source hashes, source-only flags and Steam-gated enumeration/lookup | Implemented in 0.3; playback/gameplay adapters separate |
+| LF-016 | Convert SH1 maps, invasions and objectives | Source/target readers, explicit mappings, separate converted outputs and mission equivalence | Open |
+| LF-017 | Play SH1 campaigns, potentially as trails | Ordered inventory, briefings, rules, unlocks, progress and per-mission gameplay acceptance | Open |
+| LF-018 | European Lord/Swordsman/Knight appearance choices | Independent cosmetic settings, complete verified animation/owner-colour mappings, native fallback and saved-state tests | Open |
+| LF-019 | Independent Crusader/SH1 music and audio choices | Decoding, event routing, lifecycle, playback and fallback tests through supported public services | Open |
+| LF-020 | In-game compatibility options menu | Registered settings/menu controls for the implemented appearance/audio adapters; feature availability shown accurately | Open |

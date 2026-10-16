@@ -85,10 +85,12 @@ def build(package, output):
     files = [{"path": p.relative_to(output).as_posix(), "sha256": bridge.sha_file(p)} for p in sorted(built.rglob("*")) if p.is_file()]
     bridge.write_json(output / "installer-build-receipt.json", {"schema": 1, "source_commit": commit,
         "python": sys.version, "packages": versions, "files": files, "game_assets_included": False,
-        "installed": False, "game_launched": False, "placement_ready": False})
+        "installed": False, "game_launched": False, "placement_ready": False,
+        "source_media_import": True, "campaign_playable": False, "appearance_selectors": False})
     shutil.copy2(repo / "docs/LOCAL_INSTALLER.md", output / "README.md")
     shutil.copy2(repo / "docs/MIXED_EDITOR.md", output / "MIXED_EDITOR.md")
     shutil.copy2(repo / "docs/DEPENDENCIES.md", output / "DEPENDENCIES.md")
+    shutil.copy2(repo / "docs/SH1_COMPATIBILITY.md", output / "SH1_COMPATIBILITY.md")
     print(f"Code-only installer built: {built / 'LandscapeFrameworkInstaller.exe'}")
 
 

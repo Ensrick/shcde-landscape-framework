@@ -39,12 +39,21 @@ by default and has not been installed or accepted in game. Birch, further object
 families, undo/clipboard, replacement growth and multiplayer remain open. See
 [the mixed editor adapter](docs/MIXED_EDITOR.md) for exact scope and tests.
 
-**Local installer prototype:** validates both Windows Steam installations and
-generates a shared local library. Mods ship resource requirements and use a
-Steam-gated runtime lookup API; framework packages contain no SH1:DE graphics.
-Fresh installation/removal is receipt-based, and additional requirements retain
-earlier resource IDs. Publisher permission for cross-game reuse remains
-unverified. See [player-side installation](docs/LOCAL_INSTALLER.md).
+**Guided installer (0.3):** detects both Steam games, BepInEx and its startup
+loader, SE and APIShared; reports all missing/incompatible requirements before
+conversion. One action builds a local library and installs/updates the framework.
+It can import all graphics/GUI plus original maps, music, videos, text and
+embedded audio source data. Updates preserve a receipt-verified backup outside
+BepInEx; removal preserves the content library and other mods. Editor activation
+is an explicit setup option. No game assets ship in the installer.
+See [player-side installation](docs/LOCAL_INSTALLER.md).
+
+**Expanded target:** playable SH1 maps, invasions and campaigns in Crusader,
+separate music/audio choices, and independent European/Crusader appearances for
+the Lord, Swordsman and Knight. These gameplay adapters and the in-game options
+menu are **not implemented**. Imported original maps and FSB audio remain marked
+as needing conversion. See [SH1 compatibility scope](docs/SH1_COMPATIBILITY.md).
+Publisher permission for cross-game reuse remains unverified.
 
 ## Repositories and distribution
 

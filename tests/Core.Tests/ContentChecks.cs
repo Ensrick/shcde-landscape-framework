@@ -53,6 +53,45 @@ static class ContentChecks
             Throws<FormatException>(() => new ContentLibrary(() => null).Open(Path.Combine(root, "pointer.json")));
             relative = "../outside.png"; Manifest();
             Throws<FormatException>(() => library.Open(Path.Combine(root, "pointer.json")));
+            relative = "fixture.png"; Manifest();
+            // Maps and FSB audio are accessible by stable ID but retain an
+            // explicit conversion boundary. Their source pack is hash pinned.
+            Directory.CreateDirectory(Path.Combine(root, "sources"));
+            string map = Path.Combine(root, "sources", "fixture.map");
+            string bank = Path.Combine(root, "sources", "fixture.fsb");
+            File.WriteAllText(map, "original synthetic map stand-in");
+            File.WriteAllText(bank, "original synthetic audio source stand-in");
+            string mapId = "sh1de:file-v1/map-fixture";
+            string audioId = "sh1de:resource-v1/audioclip/fixture";
+            bool requiresConversion = true;
+            void Sources()
+            {
+                Write(Path.Combine(root, "sources", "pack.json"), new { schema = 1, pack_id = "sh1de:sources-v1", source_game = "sh1de", source_fingerprint = "fixture",
+                    assets = new[] {
+                        new { id = mapId, path = "fixture.map", sha256 = PackReader.Hash(map), source_type = "SourceFile", source_name = "OriginalFixture.map", format = "sh1-map", category = "map", requires_conversion = requiresConversion },
+                        new { id = audioId, path = "fixture.fsb", sha256 = PackReader.Hash(bank), source_type = "AudioClip", source_name = "OriginalAudioFixture", format = "fmod-bank", category = "audio", requires_conversion = true }
+                    } });
+                Write(Path.Combine(root, "library.json"), new { schema = 1, provider = "sh1de:graphics-v1", source_game = "sh1de", source_fingerprint = "fixture", pack = "pack",
+                    pack_manifest_sha256 = PackReader.Hash(Path.Combine(root, "pack", "pack.json")), editor_pack = "Editor/European",
+                    source_pack = "sources", source_pack_manifest_sha256 = PackReader.Hash(Path.Combine(root, "sources", "pack.json")) });
+                Write(Path.Combine(root, "pointer.json"), new { schema = 1, library_root = root, library_manifest_sha256 = PackReader.Hash(Path.Combine(root, "library.json")) });
+            }
+            Sources(); library.Open(Path.Combine(root, "pointer.json"));
+            Check(library.Count == 3 && library.Resolve(mapId).RequiresConversion && library.Resolve(mapId).FilePath == map);
+            Check(library.Resolve(audioId).Format == "fmod-bank" && library.Resolve(audioId).RequiresConversion);
+            Check(library.ListIds("map").Count == 1 && library.ListIds("map")[0] == mapId && library.ListIds(null).Count == 3);
+            entitled = false;
+            Throws<InvalidOperationException>(() => library.ListIds(null));
+            entitled = true;
+            File.WriteAllText(map, "changed fixture map");
+            Throws<FormatException>(() => library.Resolve(mapId));
+            Sources();
+            File.AppendAllText(Path.Combine(root, "sources", "pack.json"), " ");
+            Throws<FormatException>(() => library.Open(Path.Combine(root, "pointer.json")));
+            requiresConversion = false; Sources();
+            Throws<FormatException>(() => library.Open(Path.Combine(root, "pointer.json")));
+            // A rejected reopen retains the last valid registry.
+            Check(library.ListIds("map").Count == 1);
             Console.WriteLine($"Local content contracts passed: {count} assertions.");
         }
         finally { Directory.Delete(store, true); }
