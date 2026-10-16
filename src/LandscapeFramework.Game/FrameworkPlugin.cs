@@ -126,8 +126,8 @@ internal sealed class EditorRuntime
                 if (session < latestSession || sequence < latestAppliedNotification) return;
                 latestSession = session;
                 latestAppliedNotification = sequence;
-                ui.SetEditor(visible);
                 world?.SetMission(notification.Kind == MissionLifecycleKind.Start, notification.Context.IsEditor);
+                ui.SetEditor(visible);
             }
             catch (Exception error) { log.LogError("Landscape editor lifecycle failed: " + error.Message); }
         };
