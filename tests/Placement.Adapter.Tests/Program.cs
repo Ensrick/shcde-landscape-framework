@@ -8,6 +8,7 @@ using Mono.Cecil.Cil;
 using MonoMod.Cil;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 
 static class Program
 {
@@ -15,6 +16,7 @@ static class Program
     private static void Check(bool value, string name) { if (!value) throw new Exception(name); count++; }
     public static int Main(string[] args)
     {
+        CheckManagedAssemblyPaths();
         var runtime = new WorldPlacement();
         if (args.Length == 1)
         {
@@ -74,6 +76,40 @@ static class Program
         Check(runtime.Entries == 6, "Disposal did not restore stub methods");
         Console.WriteLine($"Managed placement IL contracts passed: {count} assertions. Synthetic methods only; no game launched.");
         return 0;
+    }
+    private static void CheckManagedAssemblyPaths()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "lf-managed-path-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        string path = Path.Combine(root, "Assembly-CSharp.dll");
+        try
+        {
+            void WriteAssembly(string name)
+            {
+                using var fixture = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition(name, new Version(1, 0, 0, 0)), name, ModuleKind.Dll);
+                fixture.Write(path);
+            }
+            void Reject(Action action, string message)
+            {
+                try { action(); } catch (InvalidOperationException) { Check(true, message); return; }
+                throw new Exception(message);
+            }
+            WriteAssembly("Assembly-CSharp");
+            var loaded = Assembly.Load(File.ReadAllBytes(path));
+            Check(string.IsNullOrEmpty(loaded.Location), "Synthetic memory-loaded assembly must reproduce the empty-location failure");
+            Check(ManagedGameAssembly.InstalledFile(loaded, root) == path, "Resolve installed module when loaded Location is empty");
+            Reject(() => ManagedGameAssembly.InstalledFile(loaded, ""), "Missing managed directory must fail explicitly");
+            Reject(() => ManagedGameAssembly.InstalledFile(typeof(Program).Assembly, root), "Wrong loaded assembly must be rejected");
+            WriteAssembly("Assembly-CSharp");
+            Reject(() => ManagedGameAssembly.InstalledFile(loaded, root), "Same name/version with a different MVID must be rejected");
+            WriteAssembly("UnrelatedFixture");
+            Reject(() => ManagedGameAssembly.InstalledFile(loaded, root), "Wrong installed assembly must be rejected");
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+            Directory.Delete(root);
+        }
     }
 }
 

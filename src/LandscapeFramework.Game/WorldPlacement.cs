@@ -45,7 +45,7 @@ internal sealed class WorldPlacement
     { this.selected = selected; this.log = log; unityContext = SynchronizationContext.Current ?? throw new InvalidOperationException("Unity synchronization context unavailable."); }
     internal void Register()
     {
-        if (PackReader.Hash(typeof(GameMap).Assembly.Location) != ManagedHash)
+        if (PackReader.Hash(ManagedGameAssembly.InstalledFile(typeof(GameMap).Assembly, Paths.ManagedPath)) != ManagedHash)
             throw new InvalidOperationException("Unsupported managed game build; placement IL was not changed.");
         if (typeof(GameTileManagerAPI).Assembly.GetType("SHCDESE.API.GameMapperAPI") != null)
             throw new InvalidOperationException("This Extender provides a newer mapper owner API. Update the adapter to consume it before enabling mixed placement.");

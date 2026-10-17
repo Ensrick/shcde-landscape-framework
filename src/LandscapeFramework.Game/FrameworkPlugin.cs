@@ -9,7 +9,7 @@ using SHCDESE.API;
 
 namespace LandscapeFramework.Game;
 
-[BepInPlugin(Guid, "Landscape Framework", "0.3.0")]
+[BepInPlugin(Guid, "Landscape Framework", "0.3.1")]
 [BepInDependency("000shcdese", "2.14.1")]
 [BepInDependency("APIShared_Serp", "0.9.2")]
 public sealed class FrameworkPlugin : BaseUnityPlugin
@@ -74,7 +74,7 @@ internal sealed class EditorRuntime
             !missions.TryRegisterObserver("editor-ui", OnMission, OnMission, OnMission, out diagnostic))
             throw new InvalidOperationException("Mission lifecycle unavailable: " + diagnostic.Reason);
         string packs = Path.Combine(directory, "Packs");
-        string gameHash = PackReader.Hash(typeof(EngineInterface).Assembly.Location);
+        string gameHash = PackReader.Hash(ManagedGameAssembly.InstalledFile(typeof(EngineInterface).Assembly, Paths.ManagedPath));
         if (Directory.Exists(packs))
             foreach (string packDirectory in Directory.GetDirectories(packs))
             {
@@ -94,7 +94,7 @@ internal sealed class EditorRuntime
         if (string.IsNullOrWhiteSpace(owner)) { reason = "An owning plugin GUID is required."; return false; }
         try
         {
-            ui.Add(PackReader.Read(path, PackReader.Hash(typeof(EngineInterface).Assembly.Location)));
+            ui.Add(PackReader.Read(path, PackReader.Hash(ManagedGameAssembly.InstalledFile(typeof(EngineInterface).Assembly, Paths.ManagedPath))));
             log.LogInfo("Landscape pack registered for " + owner + ".");
             return true;
         }
@@ -109,7 +109,7 @@ internal sealed class EditorRuntime
             if (!sharedPackAttempted)
             {
                 sharedPackAttempted = true;
-                try { ui.Add(PackReader.Read(FrameworkPlugin.Content!.EditorPackDirectory, PackReader.Hash(typeof(EngineInterface).Assembly.Location))); }
+                try { ui.Add(PackReader.Read(FrameworkPlugin.Content!.EditorPackDirectory, PackReader.Hash(ManagedGameAssembly.InstalledFile(typeof(EngineInterface).Assembly, Paths.ManagedPath)))); }
                 catch (Exception error) { log.LogWarning("Shared European editor pack unavailable: " + error.Message); }
             }
             text = EditorXaml.Inject(text);

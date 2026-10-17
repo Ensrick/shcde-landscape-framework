@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import installer_dependencies as dependencies
 import landscape_installer as entry
 import local_installer as installer
-from test_setup_workflow import environment
+from test_setup_workflow import environment, receipt
 from test_local_installer import library, write
 
 
@@ -110,6 +110,38 @@ class HeadlessTests(unittest.TestCase):
             self.assertIn("read-only config", result["result"]["warnings"][0])
             self.assertEqual(build.call_args.args[3], "all")
             self.assertTrue(build.call_args.kwargs["include_sources"])
+
+    def test_code_only_update_preserves_content_and_settings_without_reimport(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sh1, shc, package = environment(root)
+            content = library(root / "store/revisions/fixture", sh1)
+            metadata = installer.bridge.read_json(content / "library.json")
+            metadata["installations"]["shcde"] = {"root": str(shc)}
+            write(content / "library.json", metadata)
+            installer.select_revision(root / "store", content)
+            with patch.object(installer, "discover_installs", return_value={"sh1de": [str(sh1)], "shcde": [str(shc)]}), patch.object(installer, "game_running", return_value=False):
+                code, result = self.invoke(root, ["setup", "--framework-package", str(package), "--library", str(content), "--editor", "enable"])
+                self.assertEqual(code, 0, result)
+                target = Path(result["result"]["target"])
+                pointer = (target / "content-library.json").read_bytes()
+                config = (shc / "BepInEx/config/Ensrick.LandscapeFramework.cfg").read_bytes()
+                (content / "pack/fixture.png").write_text("player-edited local art must be preserved")
+                (package / "BepInEx/plugins/LandscapeFramework/LandscapeFramework.Game.dll").write_text("original fixture code update")
+                receipt(package, installer.bridge.read_json(package / "build-receipt.json")["dependencies"])
+                with patch.object(installer, "verify_library", side_effect=AssertionError("Code update must not rescan/reimport art")):
+                    code, result = self.invoke(root, ["update", "--framework-package", str(package)])
+                self.assertEqual(code, 0, result)
+                self.assertTrue(result["result"]["code_only_update"])
+                self.assertFalse(result["result"]["content_integrity_verified"])
+                self.assertEqual((target / "content-library.json").read_bytes(), pointer)
+                self.assertEqual((shc / "BepInEx/config/Ensrick.LandscapeFramework.cfg").read_bytes(), config)
+                self.assertEqual((content / "pack/fixture.png").read_text(), "player-edited local art must be preserved")
+                self.assertEqual((target / "LandscapeFramework.Game.dll").read_text(), "original fixture code update")
+                (target / "LandscapeFramework.Game.dll").write_text("uncommitted local plugin changes")
+                code, result = self.invoke(root, ["update", "--framework-package", str(package)])
+                self.assertEqual(code, 1)
+                self.assertEqual((target / "LandscapeFramework.Game.dll").read_text(), "uncommitted local plugin changes")
 
     def test_corrupt_selection_and_running_game_stop_installation(self):
         with tempfile.TemporaryDirectory() as tmp:

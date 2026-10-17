@@ -428,7 +428,6 @@ def install_framework(shc_root, library, package, report=None):
     verify_library(library, report=report)
     bridge.require(not game_running(), "Close both games before installing the framework")
     payload = framework_payload(package, shc_root)
-    target = plain_child(shc_root.resolve(), "BepInEx/plugins/LandscapeFramework")
     library = library.resolve()
     store = library.parent.parent
     bridge.require(library.parent.name == "revisions" and (store / "current.json").is_file(), "Select a generated library revision from the content store")
@@ -437,11 +436,44 @@ def install_framework(shc_root, library, package, report=None):
                    "Selected library manifest changed")
     bridge.require(plain_child(store, selection["library"]) == library, "Select the current generated library revision")
     pointer = {"schema": 1, "library_store": str(store), "selection": "current.json"}
+    pointer_bytes = (json.dumps(pointer, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    return commit_framework(shc_root, payload, pointer_bytes, bridge.read_json(package / "build-receipt.json")["source_commit"])
+
+
+def update_framework(shc_root, package):
+    """Update only code, preserving the exact connected library pointer/settings.
+
+    This checks installation/selection metadata, not every imported image. Full
+    asset verification remains the separate verify command and runtime lookups.
+    """
+    validate_installation(shc_root, "shcde")
+    bridge.require(not game_running(), "Close both games before updating the framework")
+    target = plain_child(shc_root.resolve(), "BepInEx/plugins/LandscapeFramework")
+    verify_installed(target)
+    pointer_bytes = (target / "content-library.json").read_bytes()
+    pointer = json.loads(pointer_bytes)
+    bridge.require(pointer.get("schema") == 1 and pointer.get("selection") == "current.json", "Unsupported installed library pointer")
+    store = Path(pointer["library_store"])
+    selected = bridge.read_json(plain_child(store, "current.json"))
+    manifest = plain_child(store, selected["library"]) / "library.json"
+    bridge.require(selected.get("schema") == 1 and bridge.sha_file(manifest) == selected.get("manifest_sha256"), "Selected library manifest changed")
+    metadata = bridge.read_json(manifest)
+    bridge.require(metadata.get("schema") == 1 and metadata.get("provider") == PROVIDER and
+                   Path(metadata["installations"]["shcde"]["root"]).resolve() == shc_root.resolve(),
+                   "Installed library belongs to a different game or provider")
+    validate_installation(Path(metadata["installations"]["sh1de"]["root"]), "sh1de")
+    payload = framework_payload(package, shc_root)
+    return commit_framework(shc_root, payload, pointer_bytes, bridge.read_json(package / "build-receipt.json")["source_commit"])
+
+
+def commit_framework(shc_root, payload, pointer_bytes, source_commit):
+    target = plain_child(shc_root.resolve(), "BepInEx/plugins/LandscapeFramework")
+    bridge.require(not game_running(), "Close both games before changing framework files")
     if target.exists():
         verify_installed(target)
         # Resource-only updates follow the store selection on next game launch;
         # they do not rewrite plugin files or invalidate the removal receipt.
-        if bridge.read_json(target / "content-library.json") == pointer and all(
+        if (target / "content-library.json").read_bytes() == pointer_bytes and all(
                 bridge.sha_file(target / name) == bridge.sha_file(payload / name) for name in FRAMEWORK_FILES):
             return target
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -449,10 +481,10 @@ def install_framework(shc_root, library, package, report=None):
     with tempfile.TemporaryDirectory(prefix=".lf-install-", dir=target.parent) as temporary:
         staging = Path(temporary) / "LandscapeFramework"
         shutil.copytree(payload, staging)
-        bridge.write_json(staging / "content-library.json", pointer)
+        (staging / "content-library.json").write_bytes(pointer_bytes)
         files = [{"path": p.name, "sha256": bridge.sha_file(p)} for p in sorted(staging.iterdir())]
         bridge.write_json(staging / "install-receipt.json", {
-            "schema": 1, "source_commit": bridge.read_json(package / "build-receipt.json")["source_commit"],
+            "schema": 1, "source_commit": source_commit,
             "files": files, "library_preserved_on_remove": True})
         backup = None
         if target.exists():

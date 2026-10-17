@@ -23,6 +23,7 @@ GUI, browser, prompts, Steam login or game launch is involved:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-LandscapeFramework.ps1 -Action check
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-LandscapeFramework.ps1 -Editor enable
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-LandscapeFramework.ps1 -Action verify
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-LandscapeFramework.ps1 -Action update
 ```
 
 Both games and the bundled framework package are detected automatically. If a
@@ -33,7 +34,14 @@ file before installation. `-Store PATH` selects storage for conversion; it canno
 be combined with `-Library`. `-Action remove` removes only the receipt-verified
 framework; it preserves libraries, settings, backups and shared dependencies.
 
-The EXE accepts the same operations directly as `--headless setup|check|verify|remove`.
+`-Action update` replaces only receipt-verified framework code, with a rollback
+backup outside BepInEx. It preserves the exact connected-library pointer and
+editor configuration. It checks dependency/selection metadata without importing
+or rescanning all art; its result explicitly reports `content_integrity_verified:
+false`. Use `verify` separately for a full resource scan. Update refuses edited
+plugin files and does not change shared dependencies.
+
+The EXE accepts the same operations directly as `--headless setup|check|verify|remove|update`.
 Flags include `--editor keep|enable|disable`, `--sh1-root`, `--shc-root`, `--store`,
 `--library`, `--framework-package`, `--profile`, `--catalog`, `--requirements`,
 `--graphics-only`, `--log-file` and `--result-file`. With no arguments it opens

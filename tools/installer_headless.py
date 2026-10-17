@@ -25,7 +25,7 @@ class Parser(argparse.ArgumentParser):
 
 def parser():
     result = Parser(description=__doc__)
-    result.add_argument("action", choices=("setup", "check", "verify", "remove"), nargs="?", default="setup")
+    result.add_argument("action", choices=("setup", "check", "verify", "remove", "update"), nargs="?", default="setup")
     result.add_argument("--framework-package", type=Path)
     result.add_argument("--sh1-root", type=Path)
     result.add_argument("--shc-root", type=Path)
@@ -116,6 +116,12 @@ def operate(args, package):
     require_ready(state)
     if args.action == "verify":
         return installed_state(shc, sh1)
+    if args.action == "update":
+        installer.bridge.require(not args.library and not args.store and args.editor == "keep", "Code-only update preserves the existing library and editor settings")
+        installer.update_framework(shc, package)
+        result = installed_state(shc, sh1, full=False)
+        result["code_only_update"] = True
+        return result
     installer.bridge.require(not installer.game_running(), "Close both games before setup")
     if args.library:
         cfg = installer.plain_child(shc, "BepInEx/config/Ensrick.LandscapeFramework.cfg")

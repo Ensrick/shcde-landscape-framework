@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Linq;
+using BepInEx;
 using UnityEngine;
 
 namespace LandscapeFramework.Game;
@@ -21,7 +22,7 @@ internal sealed class EuropeanWorldArt
         if (PackReader.Hash(path) != content.WorldDefinitionHash) throw new FormatException("European world definition changed.");
         using var document = JsonDocument.Parse(File.ReadAllText(path)); var root = document.RootElement;
         if (root.GetProperty("schema").GetInt32() != 1 || root.GetProperty("landscape").GetString() != WorldPlacement.European ||
-            root.GetProperty("native_assembly_sha256").GetString() != PackReader.Hash(typeof(GameMap).Assembly.Location)) throw new FormatException("Unsupported world bindings.");
+            root.GetProperty("native_assembly_sha256").GetString() != PackReader.Hash(ManagedGameAssembly.InstalledFile(typeof(GameMap).Assembly, Paths.ManagedPath))) throw new FormatException("Unsupported world bindings.");
         Material = new Material(Shader.Find("Sprites/Default") ?? throw new InvalidOperationException("Sprite shader unavailable."));
         Material.hideFlags = HideFlags.HideAndDontSave;
         var allocated = new List<UnityEngine.Object>(); allocated.Add(Material);

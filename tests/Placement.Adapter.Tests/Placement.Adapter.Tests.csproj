@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/LandscapeFramework.Game/PlacementIl.cs" Link="PlacementIl.cs" />
+    <Compile Include="../../src/LandscapeFramework.Game/ManagedGameAssembly.cs" Link="ManagedGameAssembly.cs" />
     <Reference Include="Mono.Cecil"><HintPath>$(GameDir)/BepInEx/core/Mono.Cecil.dll</HintPath></Reference>
     <Reference Include="MonoMod.RuntimeDetour"><HintPath>$(GameDir)/BepInEx/core/MonoMod.RuntimeDetour.dll</HintPath></Reference>
     <Reference Include="MonoMod.Utils"><HintPath>$(GameDir)/BepInEx/core/MonoMod.Utils.dll</HintPath></Reference>

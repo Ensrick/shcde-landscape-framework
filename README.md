@@ -33,6 +33,13 @@ crops validate. The prototype is disabled by default. The 0.3 candidate has been
 installed and file-verified locally using scripts; visual/gameplay acceptance
 remains open.
 
+**Startup correction (0.3.1):** a real 0.3.0 game log exposed an empty loaded
+assembly path that prevented editor initialization. All affected build checks now
+resolve the installed managed module and compare its identity to the loaded
+module before applying their existing hash guards. Regression tests pass;
+in-game restart/acceptance is still required. See
+[the startup correction](docs/STARTUP_FIX_2026-10-17.md).
+
 **Mixed editor candidate (0.2):** accepted-cell observation, per-placement terrain
 and tree identity, local renderer routing, cursor previews and map/save metadata
 are implemented for three ground tools and oak/pine/chestnut. It remains disabled

@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('setup', 'check', 'verify', 'remove')][string]$Action = 'setup',
+    [ValidateSet('setup', 'check', 'verify', 'remove', 'update')][string]$Action = 'setup',
     [string]$Sh1Root,
     [string]$ShcRoot,
     [string]$Store,
