@@ -44,6 +44,14 @@ internal sealed class EditorUi : INoesisElementBindingAware
         session.Register(pack.Palette); packs.Add(pack.Palette.Id, pack);
     }
     internal string SelectedId => session.SelectedId;
+    // Resource-only diagnostic; no selection changes or control mutations.
+    internal int VerifyPaletteResources(string landscape)
+    {
+        var pack = packs[landscape]; int count = 0;
+        foreach (var entry in pack.Palette.Objects)
+            foreach (string key in entry.IconKeys) { Icon(pack, key); count++; }
+        return count;
+    }
 
     public void OnNoesisElementBound(FrameworkElement element)
     {

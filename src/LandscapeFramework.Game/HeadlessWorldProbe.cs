@@ -18,6 +18,8 @@ internal sealed class HeadlessWorldProbe
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private long nextReport;
     private bool requested, finished;
+    private int guiResources;
+    private long guiMilliseconds;
     private byte[] before = Array.Empty<byte>();
     private HeadlessWorldProbe(WorldPlacement world, ManualLogSource log, string output)
     { this.world = world; this.log = log; this.output = output; }
@@ -63,8 +65,13 @@ internal sealed class HeadlessWorldProbe
             }
             if (world.Loading) return true;
             if (!world.Prepare()) throw new InvalidOperationException("World loading did not publish a completed candidate.");
+            string selection = LandscapeFrameworkApi.SelectedLandscape;
+            var guiClock = Stopwatch.StartNew();
+            guiResources = FrameworkPlugin.Runtime!.VerifyEuropeanResourcesForProbe();
+            guiMilliseconds = guiClock.ElapsedMilliseconds;
+            if (selection != LandscapeFrameworkApi.SelectedLandscape) throw new InvalidOperationException("Resource verification changed the editor selection.");
             if (!before.SequenceEqual(world.DiagnosticIdentities())) throw new InvalidOperationException("Resource preparation changed saved landscape identities.");
-            Finish(true, "Real Unity world preparation and repeat cached request passed; map painting/GUI acceptance not exercised.");
+            Finish(true, "Real Unity world preparation, cached request and Noesis icon resource loading passed; map painting/GUI interaction not exercised.");
             return false;
         }
         catch (Exception error) { Finish(false, error.ToString()); return false; }
@@ -76,6 +83,7 @@ internal sealed class HeadlessWorldProbe
             unity = Application.unityVersion, elapsed_ms = clock.ElapsedMilliseconds,
             native_hooks_ready = world.Ready, frames = world.PreparedFrames, slices = world.PreparationSlices,
             max_slice_ms = world.PreparationMaximumSlice, identities_preserved = success,
+            gui_resources = guiResources, gui_resources_ms = guiMilliseconds,
             gui_or_map_painting_verified = false };
         using (var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
         { byte[] bytes = System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true }) + "\n"); file.Write(bytes, 0, bytes.Length); }

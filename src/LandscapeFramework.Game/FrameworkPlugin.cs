@@ -103,6 +103,7 @@ internal sealed class EditorRuntime
         catch (Exception error) { reason = error.Message; return false; }
     }
     internal string SelectedId => ui.SelectedId;
+    internal int VerifyEuropeanResourcesForProbe() => ui.VerifyPaletteResources(WorldPlacement.European);
     private void Patch(string path, ref string text)
     {
         if (failedPatch || !path.Replace('\\', '/').EndsWith("/HUD_Main.xaml", StringComparison.OrdinalIgnoreCase)) return;
