@@ -26,6 +26,8 @@ internal sealed class EditorUi : INoesisElementBindingAware
     private bool editor;
     private bool settingSelection;
     private bool restoreFailureReported;
+    private bool europeanGuiWarm;
+    private bool warmFailureReported;
     private readonly WorldPlacement? world;
     internal EditorUi(ManualLogSource log, WorldPlacement? world)
     {
@@ -72,6 +74,23 @@ internal sealed class EditorUi : INoesisElementBindingAware
         root.Loaded += Loaded; root.Unloaded += Unloaded;
         session.Select(Identity.NativeLandscape);
         SafeRefresh();
+        // The SH1 atlas is 8192x4096. Prepare its required crops while the HUD
+        // is still loading, before the user can select a palette. Later selection
+        // must not decode that atlas in a responsive editor callback.
+        if (!europeanGuiWarm && packs.ContainsKey(WorldPlacement.European) && SteamContentAccess.Denial() == null)
+        {
+            try
+            {
+                var clock = Stopwatch.StartNew(); log.LogInfo("LF_UI stage=gui-prewarm-begin");
+                int count = VerifyPaletteResources(WorldPlacement.European); europeanGuiWarm = true;
+                log.LogInfo("LF_UI stage=gui-prewarm-ready resources=" + count + " elapsed_ms=" + clock.ElapsedMilliseconds);
+            }
+            catch (Exception error)
+            {
+                if (!warmFailureReported) log.LogWarning("LF_UI stage=gui-prewarm-failed error=" + error);
+                warmFailureReported = true;
+            }
+        }
     }
     internal void SetEditor(bool active)
     {
