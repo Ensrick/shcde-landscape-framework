@@ -26,6 +26,21 @@ up outside BepInEx and restored if publication fails. Art is neither converted
 nor rescanned; full asset verification remains a separate action. This avoids
 creating another copy of the owner's 86,392-resource library for a code fix.
 
+The clean build from `afd757ed31803bf2750653f97b229d5f153ea1ef` was applied
+with the packaged PowerShell launcher's `-Action update`. It exited successfully
+and the installed plugin now reports **0.3.1**. All three code/package files match
+the build. The library pointer, current selection, library manifest and editor
+configuration retain their exact hashes, as do all 21 dependencies (25 protected
+files total). Both editor prototype settings remain enabled. This update did
+not repeat the earlier full asset scan or establish playable campaign conversion.
+
+The permanent installer at
+`C:\Users\danjo\Games\LandscapeFramework\Setup\LandscapeFrameworkInstaller\LandscapeFrameworkInstaller.exe`
+was replaced with the same build. All 1,235 receipt-listed files verified at the
+permanent location, and its unattended `check` passed without loading GUI
+modules. The previous small installer/code payload was retained for rollback;
+no content library copy was created.
+
 Local build/install evidence is kept under
 `local/startup-fix-20261017/`. No Computer Use, GUI automation or game launch is
 part of this repair. Independent review and actual in-game restart/acceptance
