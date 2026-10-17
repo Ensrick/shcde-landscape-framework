@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
+using System.Security.Cryptography;
 using LandscapeFramework.Core;
 
 namespace LandscapeFramework.Game;
@@ -28,7 +29,7 @@ public sealed class ImportedResource
     internal string RelativePath { get; }
     internal ImportedResource(JsonElement row, string root)
     {
-        Id = Identity.Check(Text(row, "id")); RelativePath = Text(row, "path"); FilePath = PackReader.Inside(root, RelativePath);
+        Id = Identity.Check(Text(row, "id")); RelativePath = Text(row, "path"); FilePath = PackReader.RelativePath(root, RelativePath);
         Sha256 = Text(row, "sha256"); SourceType = Text(row, "source_type"); SourceName = Text(row, "source_name");
         if (Sha256.Length != 64 || System.Linq.Enumerable.Any(Sha256, c => !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')))
             throw new FormatException("Invalid local resource hash.");
@@ -61,9 +62,9 @@ public sealed class ImportedResource
 internal sealed class ContentLibrary
 {
     private readonly Func<string?> accessDenied;
-    private readonly Dictionary<string, ImportedResource> assets = new(StringComparer.Ordinal);
+    private Dictionary<string, ImportedResource> assets = new(StringComparer.Ordinal);
     private string libraryRoot = "";
-    private readonly Dictionary<string, string> locations = new(StringComparer.Ordinal);
+    private Dictionary<string, string> locations = new(StringComparer.Ordinal);
     internal string? EditorPackDirectory { get; private set; }
     internal string? WorldDefinitionHash { get; private set; }
     internal int Count => assets.Count;
@@ -145,8 +146,7 @@ internal sealed class ContentLibrary
         }
         string editor = PackReader.Inside(root, ImportedResource.Text(definition, "editor_pack"));
         // Publish only after every record is validated; a failed open changes no state.
-        assets.Clear(); foreach (var pair in selected) assets.Add(pair.Key, pair.Value);
-        locations.Clear(); foreach (var pair in selectedLocations) locations.Add(pair.Key, pair.Value);
+        assets = selected; locations = selectedLocations;
         libraryRoot = root;
         EditorPackDirectory = editor;
         WorldDefinitionHash = definition.TryGetProperty("world_definition_sha256", out var worldHash) ? worldHash.GetString() : null;
@@ -160,6 +160,26 @@ internal sealed class ContentLibrary
         PackReader.Inside(libraryRoot, locations[id] + "/" + asset.RelativePath);
         if (PackReader.Hash(asset.FilePath) != asset.Sha256) throw new FormatException("Local resource changed: " + id);
         return asset;
+    }
+    // Obtain on the entitled Unity thread. The immutable snapshot is used only
+    // by one finite loading job; public resource access still checks each call.
+    internal Func<string, (ImportedResource Resource, byte[] Bytes)> CreateImageReader()
+    {
+        CheckAccess();
+        var snapshot = assets; var paths = locations; string root = libraryRoot;
+        return id => {
+            Identity.Check(id);
+            if (!snapshot.TryGetValue(id, out var asset) || asset.SourceType != "Sprite") throw new InvalidOperationException("World sprite is not installed: " + id);
+            string path = PackReader.Inside(root, paths[id] + "/" + asset.RelativePath);
+            using var file = File.OpenRead(path);
+            if (file.Length > 16 * 1024 * 1024) throw new FormatException("World PNG exceeds 16 MiB.");
+            byte[] bytes = new byte[checked((int)file.Length)]; int offset = 0;
+            while (offset < bytes.Length) { int count = file.Read(bytes, offset, bytes.Length - offset); if (count == 0) throw new EndOfStreamException(); offset += count; }
+            if (file.ReadByte() != -1) throw new FormatException("World PNG changed while reading.");
+            using var sha = SHA256.Create();
+            if (BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant() != asset.Sha256) throw new FormatException("Local resource changed: " + id);
+            return (asset, bytes);
+        };
     }
     internal IReadOnlyList<string> ListIds(string? category)
     {

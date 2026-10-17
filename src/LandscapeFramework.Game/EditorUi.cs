@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Diagnostics;
 using BepInEx.Logging;
 using LandscapeFramework.Core;
 using Noesis;
@@ -26,7 +27,17 @@ internal sealed class EditorUi : INoesisElementBindingAware
     private bool settingSelection;
     private bool restoreFailureReported;
     private readonly WorldPlacement? world;
-    internal EditorUi(ManualLogSource log, WorldPlacement? world) { this.log = log; this.world = world; }
+    internal EditorUi(ManualLogSource log, WorldPlacement? world)
+    {
+        this.log = log; this.world = world;
+        if (world != null) world.PreparationChanged += PreparationChanged;
+    }
+    private void PreparationChanged()
+    {
+        if (!editor || session.SelectedId != WorldPlacement.European) return;
+        if (world!.Loading) { if (status != null) status.Text = world.PreparationStatus; }
+        else SafeRefresh();
+    }
     internal void Add(EditorPack pack)
     {
         if (root != null) throw new InvalidOperationException("Register editor packs before HUD creation; live pack registration is not supported.");
@@ -68,6 +79,8 @@ internal sealed class EditorUi : INoesisElementBindingAware
     {
         if (settingSelection || !editor || selector == null || selector.SelectedIndex < 0) return;
         string id = selector.SelectedIndex == 0 ? Identity.NativeLandscape : session.Palettes[selector.SelectedIndex - 1].Id;
+        var clock = Stopwatch.StartNew();
+        log.LogInfo("LF_UI stage=select-begin landscape=" + id);
         try
         {
             // Change cursor/session state only, never already placed content.
@@ -76,6 +89,7 @@ internal sealed class EditorUi : INoesisElementBindingAware
             SafeRefresh();
         }
         catch (Exception error) { RestoreNative(error); }
+        finally { log.LogInfo("LF_UI stage=select-end landscape=" + session.SelectedId + " elapsed_ms=" + clock.ElapsedMilliseconds); }
     }
     private void SafeRefresh()
     {
@@ -113,8 +127,20 @@ internal sealed class EditorUi : INoesisElementBindingAware
         {
             string? reason = SteamContentAccess.Denial();
             if (reason != null) throw new InvalidOperationException(reason);
-            if (world != null) world.Prepare();
+            if (world != null && !world.Prepare())
+            {
+                foreach (string container in new[] { "BuildMenuGrid", "MEMenuGrid" })
+                {
+                    var panel = GameXAMLManagerAPI.Instance.FindGlobalElement(container);
+                    if (panel == null) continue;
+                    var state = new SlotState(panel); changedSlots.Add(state); state.Set(UIElement.IsEnabledProperty, false);
+                }
+                status.Text = world.PreparationStatus;
+                return;
+            }
         }
+        var presentationClock = Stopwatch.StartNew();
+        log.LogInfo("LF_UI stage=palette-gui-begin landscape=" + palette.Id);
         foreach (string container in new[] { "BuildMenuGrid", "MEMenuGrid" })
         {
             var panel = GameXAMLManagerAPI.Instance.FindGlobalElement(container);
@@ -143,6 +169,7 @@ internal sealed class EditorUi : INoesisElementBindingAware
         status.Text = world != null && world.Ready
             ? palette.Label + ": earth, grass, oak, pine and chestnut. Existing placements keep their landscapes. Birch pose mapping pending."
             : palette.Label + " GUI preview (" + count + " tools). Enable the mixed placement prototype to paint.";
+        log.LogInfo("LF_UI stage=palette-gui-ready tools=" + count + " elapsed_ms=" + presentationClock.ElapsedMilliseconds);
     }
     private void GateTools(DependencyObject root, string landscape)
     {
@@ -162,6 +189,8 @@ internal sealed class EditorUi : INoesisElementBindingAware
         var crop = pack.Crops[key];
         if (!textures.TryGetValue(crop.TextureSha256, out var texture))
         {
+            var clock = Stopwatch.StartNew();
+            log.LogInfo("LF_UI stage=gui-atlas-begin sha256=" + crop.TextureSha256);
             if (PackReader.Hash(crop.TexturePath) != crop.TextureSha256) throw new InvalidOperationException("Atlas changed after pack validation.");
             texture = new Texture2D(2, 2, UnityEngine.TextureFormat.RGBA32, false);
             if (!ImageConversion.LoadImage(texture, System.IO.File.ReadAllBytes(crop.TexturePath), true))
@@ -169,6 +198,7 @@ internal sealed class EditorUi : INoesisElementBindingAware
             texture.name = "LandscapeFramework/" + crop.TextureSha256;
             textures.Add(crop.TextureSha256, texture);
             NoesisTextureProvider.instance.Register("LandscapeFramework/" + crop.TextureSha256 + ".png", texture);
+            log.LogInfo("LF_UI stage=gui-atlas-ready width=" + texture.width + " height=" + texture.height + " elapsed_ms=" + clock.ElapsedMilliseconds);
         }
         if ((long)crop.X + crop.Width > texture.width || (long)crop.Y + crop.Height > texture.height)
             throw new InvalidOperationException("GUI crop exceeds its atlas.");

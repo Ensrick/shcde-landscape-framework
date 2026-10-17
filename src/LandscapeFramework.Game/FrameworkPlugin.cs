@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Collections.Generic;
 using System.Threading;
+using System.Diagnostics;
 using APIShared;
 using BepInEx;
 using BepInEx.Logging;
@@ -9,7 +10,7 @@ using SHCDESE.API;
 
 namespace LandscapeFramework.Game;
 
-[BepInPlugin(Guid, "Landscape Framework", "0.3.1")]
+[BepInPlugin(Guid, "Landscape Framework", "0.3.2")]
 [BepInDependency("000shcdese", "2.14.1")]
 [BepInDependency("APIShared_Serp", "0.9.2")]
 public sealed class FrameworkPlugin : BaseUnityPlugin
@@ -24,7 +25,7 @@ public sealed class FrameworkPlugin : BaseUnityPlugin
     private void Awake()
     {
         if (runtime != null) return;
-        Content ??= new LocalContentService(Path.GetDirectoryName(Info.Location)!);
+        Content ??= new LocalContentService(Path.GetDirectoryName(Info.Location)!, Logger);
         if (!Config.Bind("Prototype", "EnableEditorPresentation", false,
             "Enable the experimental editor dropdown and imported GUI. Mixed painting additionally requires EnableMixedPlacement.").Value)
         { Logger.LogInfo("Landscape Framework editor prototype is disabled. No UI or placement hooks registered."); return; }
@@ -40,6 +41,7 @@ public sealed class FrameworkPlugin : BaseUnityPlugin
             runtime = new EditorRuntime(Path.GetDirectoryName(Info.Location)!, Logger,
                 SynchronizationContext.Current ?? throw new InvalidOperationException("Unity synchronization context unavailable."), world);
             runtime.Register();
+            if (world != null) HeadlessWorldProbe.StartIfRequested(world, Logger);
         }
         catch (Exception error) { Logger.LogError("Landscape Framework editor prototype could not initialize: " + error); }
     }
@@ -106,6 +108,8 @@ internal sealed class EditorRuntime
         if (failedPatch || !path.Replace('\\', '/').EndsWith("/HUD_Main.xaml", StringComparison.OrdinalIgnoreCase)) return;
         try
         {
+            var clock = Stopwatch.StartNew();
+            log.LogInfo("LF_UI stage=hud-pack-begin");
             if (!sharedPackAttempted)
             {
                 sharedPackAttempted = true;
@@ -113,6 +117,7 @@ internal sealed class EditorRuntime
                 catch (Exception error) { log.LogWarning("Shared European editor pack unavailable: " + error.Message); }
             }
             text = EditorXaml.Inject(text);
+            log.LogInfo("LF_UI stage=hud-pack-ready elapsed_ms=" + clock.ElapsedMilliseconds);
         }
         catch (Exception error) { failedPatch = true; log.LogError("Landscape editor anchor failed: " + error.Message); }
     }

@@ -37,6 +37,9 @@ static class ContentChecks
             library.Open(Path.Combine(root, "pointer.json"));
             var asset = library.Resolve(id);
             Check(asset.FilePath == file && asset.PivotX == 0.25f && asset.PivotY == 0.75f && asset.Height == 8);
+            var imageReader = library.CreateImageReader();
+            var readImage = System.Threading.Tasks.Task.Run(() => imageReader(id)).GetAwaiter().GetResult();
+            Check(readImage.Resource.Id == id && System.Text.Encoding.UTF8.GetString(readImage.Bytes) == "original synthetic graphic stand-in");
             Write(Path.Combine(store, "current.json"), new { schema = 1, library = "revisions/fixture", manifest_sha256 = PackReader.Hash(Path.Combine(root, "library.json")) });
             Write(Path.Combine(root, "store-pointer.json"), new { schema = 1, library_store = store, selection = "current.json" });
             var shared = new ContentLibrary(() => null);
@@ -44,16 +47,42 @@ static class ContentChecks
             Check(shared.Resolve(id).FilePath == file && shared.Count == 1);
             entitled = false;
             Throws<InvalidOperationException>(() => library.Resolve(id));
+            Throws<InvalidOperationException>(() => library.CreateImageReader());
             entitled = true;
             Throws<InvalidOperationException>(() => library.Resolve("fixture:absent"));
             File.WriteAllText(file, "changed resource");
             Throws<FormatException>(() => library.Resolve(id));
+            Throws<FormatException>(() => imageReader(id));
             // Metadata hash pins prevent a new manifest silently changing IDs/paths.
             File.AppendAllText(Path.Combine(root, "pack", "pack.json"), " ");
             Throws<FormatException>(() => new ContentLibrary(() => null).Open(Path.Combine(root, "pointer.json")));
             relative = "../outside.png"; Manifest();
             Throws<FormatException>(() => library.Open(Path.Combine(root, "pointer.json")));
             relative = "fixture.png"; Manifest();
+            // Metadata indexing need not stat every resource. Both lookup paths
+            // must still reject a linked asset directory before opening bytes.
+            string outside = Path.Combine(store, "linked-target"); Directory.CreateDirectory(outside);
+            File.Copy(file, Path.Combine(outside, "fixture.png"));
+            string link = Path.Combine(root, "pack", "linked");
+            if (OperatingSystem.IsWindows())
+            {
+                var command = new System.Diagnostics.ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                command.Environment["LF_TEST_LINK_PATH"] = link; command.Environment["LF_TEST_TARGET_PATH"] = outside;
+                foreach (string arg in new[] { "-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path $env:LF_TEST_LINK_PATH -Target $env:LF_TEST_TARGET_PATH -ErrorAction Stop | Out-Null" }) command.ArgumentList.Add(arg);
+                using var process = System.Diagnostics.Process.Start(command)!;
+                if (!process.WaitForExit(5000)) { process.Kill(); throw new TimeoutException("Fixture junction creation timed out."); }
+                if (process.ExitCode != 0) throw new Exception(process.StandardError.ReadToEnd());
+            }
+            else Directory.CreateSymbolicLink(link, outside);
+            try
+            {
+                relative = "linked/fixture.png"; Manifest(); library.Open(Path.Combine(root, "pointer.json"));
+                Throws<FormatException>(() => library.Resolve(id));
+                var linkedReader = library.CreateImageReader();
+                Throws<FormatException>(() => linkedReader(id));
+            }
+            finally { Directory.Delete(link); }
+            relative = "fixture.png"; Manifest(); library.Open(Path.Combine(root, "pointer.json"));
             // Maps and FSB audio are accessible by stable ID but retain an
             // explicit conversion boundary. Their source pack is hash pinned.
             Directory.CreateDirectory(Path.Combine(root, "sources"));

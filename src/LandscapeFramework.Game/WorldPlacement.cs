@@ -37,6 +37,16 @@ internal sealed class WorldPlacement
     private PlacementIl? managed;
     private AcceptedTerrainHook? native;
     private EuropeanWorldArt? art;
+    private WorldArtLoad? loading;
+    private Exception? loadFailure;
+    private int refreshAfterLoad = -1;
+    internal event Action? PreparationChanged;
+    internal bool Loading => loading != null;
+    internal string PreparationStatus => loading?.Status ?? "European resources are ready.";
+    internal int PreparedFrames { get; private set; }
+    internal int PreparationSlices { get; private set; }
+    internal double PreparationMaximumSlice { get; private set; }
+    internal byte[] DiagnosticIdentities() => invalidMetadata ?? state.Save();
     private bool editor, missionActive, warned;
     private bool groundReported, treeReported, tileReported, spriteReported;
     private int sceneEpoch, metadataEpoch;
@@ -150,12 +160,41 @@ internal sealed class WorldPlacement
             try { RebindLoadedObjects(); Prepare(true); } catch (Exception error) { Warn(error); }
     }
     internal bool Supports(string landscape, string command) => landscape == European && Ready && art != null && art.Commands.Contains(command);
-    internal void Prepare(bool refreshLoadedMap = false)
+    internal bool Prepare(bool refreshLoadedMap = false)
     {
         if (!Ready) throw new InvalidOperationException("Placement hooks or saved identity data are unavailable.");
         string? reason = SteamContentAccess.Denial(); if (reason != null) throw new InvalidOperationException(reason);
-        art ??= new EuropeanWorldArt(FrameworkPlugin.Content!);
-        if (refreshLoadedMap) TilemapManager.instance?.triggerTMFullRefresh();
+        if (art != null) { if (refreshLoadedMap) TilemapManager.instance?.triggerTMFullRefresh(); return true; }
+        if (loadFailure != null) throw new InvalidOperationException("European resource preparation failed; see LF_LOAD diagnostics in the game log.", loadFailure);
+        if (refreshLoadedMap) refreshAfterLoad = sceneEpoch;
+        if (loading == null)
+        {
+            var content = FrameworkPlugin.Content!;
+            loading = new WorldArtLoad(content.EditorPackDirectory, content.WorldDefinitionHash, ManagedHash, content.CreateImageReader(), message => log.LogInfo(message));
+            try { LandscapeLoadDriver.Begin(PumpArt, StopArt); }
+            catch { StopArt(); throw; }
+        }
+        return false;
+    }
+    private bool PumpArt()
+    {
+        var job = loading; if (job == null) return false;
+        bool keep = job.Pump();
+        if (!keep)
+        {
+            art = job.Result; loadFailure = job.Failure; loading = null;
+            PreparedFrames = job.Count; PreparationSlices = job.Slices; PreparationMaximumSlice = job.MaximumSliceMilliseconds;
+            if (art != null && missionActive && refreshAfterLoad == sceneEpoch)
+                try { TilemapManager.instance?.triggerTMFullRefresh(); } catch (Exception error) { Warn(error); }
+            refreshAfterLoad = -1;
+        }
+        try { PreparationChanged?.Invoke(); } catch (Exception error) { Warn(error); }
+        return keep;
+    }
+    private void StopArt()
+    {
+        loading?.Dispose(); loading = null;
+        if (art == null) loadFailure = new OperationCanceledException("European loading owner stopped.");
     }
     private void Accepted(int nativeId, int y, bool cleanup)
     {

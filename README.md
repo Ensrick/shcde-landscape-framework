@@ -40,6 +40,12 @@ module before applying their existing hash guards. Regression tests pass;
 in-game restart/acceptance is still required. See
 [the startup correction](docs/STARTUP_FIX_2026-10-17.md).
 
+**European loading correction (0.3.2):** the owner reported a freeze when choosing
+European. The frame loader now reads verified files in the background and creates
+textures in bounded Unity frame batches, with progress and stage diagnostics.
+Full-data software regression results and the separate headless Unity probe are
+described in [the freeze investigation](docs/FREEZE_FIX_2026-10-17.md).
+
 **Mixed editor candidate (0.2):** accepted-cell observation, per-placement terrain
 and tree identity, local renderer routing, cursor previews and map/save metadata
 are implemented for three ground tools and oak/pine/chestnut. It remains disabled

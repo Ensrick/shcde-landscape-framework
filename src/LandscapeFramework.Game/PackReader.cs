@@ -45,15 +45,23 @@ public static class PackReader
         return BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
     }
 
-    public static string Inside(string root, string path)
+    // Metadata may index tens of thousands of names. Validate lexical paths
+    // without stat calls; Inside must still be used immediately before file use.
+    internal static string RelativePath(string root, string path)
     {
-        if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) throw new FormatException("Linked pack roots are not supported.");
         if (string.IsNullOrWhiteSpace(path) || path.Contains("\\") || path.Contains(":") || path.StartsWith("/")
             || path.Split('/').Any(p => p == "" || p == "." || p == ".." || p.Any(char.IsControl)))
             throw new FormatException("Unsafe pack-relative path.");
         string fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         string full = Path.GetFullPath(Path.Combine(root, path));
         if (!full.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase)) throw new FormatException("Path escapes pack.");
+        return full;
+    }
+    public static string Inside(string root, string path)
+    {
+        if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) throw new FormatException("Linked pack roots are not supported.");
+        string full = RelativePath(root, path);
+        string fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         // Reject reparse points on every component; do not follow a pack symlink.
         for (string? cursor = full; cursor != null && cursor.Length >= fullRoot.Length; cursor = Path.GetDirectoryName(cursor))
             if ((File.Exists(cursor) || Directory.Exists(cursor)) && (File.GetAttributes(cursor) & FileAttributes.ReparsePoint) != 0)
