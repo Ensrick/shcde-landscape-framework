@@ -41,6 +41,23 @@ def receipt(package, dependencies):
 
 
 class SetupChecks(unittest.TestCase):
+    def test_inspection_reuses_connected_store_and_refuses_changed_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sh1, shc, package = environment(root)
+            content = library(root / "existing-store/revisions/fixture", sh1)
+            installer.select_revision(root / "existing-store", content)
+            with patch.object(installer, "game_running", return_value=False):
+                installer.install_framework(shc, content, package)
+            result = workflow.inspect(package, sh1, shc, steam_roots=[root])
+            self.assertTrue(result["ready"])
+            self.assertEqual(result["content_store"], str(root / "existing-store"))
+            (content / "library.json").write_text("changed metadata")
+            result = workflow.inspect(package, sh1, shc, steam_roots=[root])
+            self.assertFalse(result["ready"])
+            self.assertIsNone(result["content_store"])
+            self.assertIn("manifest changed", result["installed"])
+
     def test_detects_all_requirements_and_reports_every_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

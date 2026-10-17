@@ -140,7 +140,7 @@ def operate(args, package):
             warnings.append("Framework installed; editor settings need attention: " + str(error))
         result = {"target": str(target), "library": str(library), "warnings": warnings}
     else:
-        store = args.store or Path(os.environ.get("LOCALAPPDATA", Path.home())) / "LandscapeFramework/Content"
+        store = args.store or (Path(state["content_store"]) if state.get("content_store") else Path(os.environ.get("LOCALAPPDATA", Path.home())) / "LandscapeFramework/Content")
         result = workflow.run(package, sh1, shc, store, args.profile,
             installer.bridge.read_json(args.requirements) if args.requirements else None,
             not args.graphics_only, args.editor, catalog_path=args.catalog,

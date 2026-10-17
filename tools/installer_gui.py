@@ -28,7 +28,9 @@ class SetupWindow:
         self.log_lines = []
         self.log_file = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "LandscapeFramework/Logs" / ("setup-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".log")
         self.values = {key: tk.StringVar() for key in ("sh1", "shc", "requirements")}
-        self.values["store"] = tk.StringVar(value=str(Path(os.environ.get("LOCALAPPDATA", Path.home())) / "LandscapeFramework/Content"))
+        self.default_store = str(Path(os.environ.get("LOCALAPPDATA", Path.home())) / "LandscapeFramework/Content")
+        self.auto_store = None
+        self.values["store"] = tk.StringVar(value=self.default_store)
         self.profile = tk.StringVar(value="All SH1 graphics and GUI")
         self.sources = tk.BooleanVar(value=True)
         self.editor_mode = tk.StringVar(value="Keep current settings (off on first install)")
@@ -252,6 +254,10 @@ class SetupWindow:
         while not self.messages.empty():
             kind, value = self.messages.get_nowait()
             if kind == "inspection":
+                detected_store = value.get("content_store")
+                if detected_store and self.values["store"].get() in ("", self.default_store, self.auto_store):
+                    self.values["store"].set(detected_store)
+                    self.auto_store = detected_store
                 for key, game in (("sh1", "sh1de"), ("shc", "shcde")):
                     self.values[key].set(value["paths"][game])
                 self.ready = value["ready"]

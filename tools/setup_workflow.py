@@ -116,16 +116,25 @@ def inspect(package, sh1=None, shc=None, steam_roots=None):
         except (OSError, ValueError) as error:
             add(key, "incompatible", str(error))
     installed = "Not installed"
+    content_store = None
     if "shcde" in valid:
         try:
             target = installer.plain_child(valid["shcde"], "BepInEx/plugins/LandscapeFramework")
             if target.exists():
                 installer.verify_installed(target)
+                pointer = installer.bridge.read_json(target / "content-library.json")
+                installer.bridge.require(pointer.get("schema") == 1 and pointer.get("selection") == "current.json", "Unknown installed library pointer")
+                store = Path(pointer["library_store"])
+                installer.bridge.require(store.is_absolute(), "Installed content store must be absolute")
+                selection = installer.bridge.read_json(installer.plain_child(store, "current.json"))
+                manifest = installer.plain_child(store, selection["library"]) / "library.json"
+                installer.bridge.require(selection.get("schema") == 1 and installer.bridge.sha_file(manifest) == selection.get("manifest_sha256"), "Installed library manifest changed")
+                content_store = str(store)
                 installed = "Installed; setup can safely update this copy"
         except (OSError, ValueError, KeyError, TypeError) as error:
             installed = "Needs attention: " + str(error)
             rows.append({"key": "installed", "label": "Existing framework", "state": "incompatible", "detail": str(error), "link": None})
-    return {"paths": paths, "found": found, "checks": rows, "ready": all(row["state"] == "ready" for row in rows), "installed": installed}
+    return {"paths": paths, "found": found, "checks": rows, "ready": all(row["state"] == "ready" for row in rows), "installed": installed, "content_store": content_store}
 
 
 def editor_config(text, mode):

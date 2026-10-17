@@ -49,7 +49,45 @@ writes a result and quits. It never opens a map or operates the GUI. Unity
 documents batch mode as headless with no display or input in its
 [Player command-line reference](https://docs.unity3d.com/2019.4/Documentation/Manual/PlayerCommandLineArguments.html).
 The probe is inert without its explicit argument. Runtime results must be
-recorded separately; this document does not pre-claim that probe's success.
+recorded separately from gameplay acceptance.
+
+## Actual game results
+
+The Unity 2021.3.45f2 headless runs exercised the installed game with its existing
+mods and real Steam ownership checks. Run 01 failed because startup cleanup
+destroyed the diagnostic owner. Deferring creation until after startup corrected
+the probe. Runs 02, 03 and 04 then completed and exited normally without forced
+termination. Native hook guards and complete native frame coverage passed.
+
+Run 03 also loaded all 28 Noesis icon states. The 8192x4096 GUI atlas took 1,189 ms
+on first use, so those resources now warm during HUD construction before editor
+interaction. Run 04 confirmed that later icon resource access took **0 ms**.
+It prepared **3,961 frames / 64,364,860 PNG bytes** in **5,724 ms**, spread across
+1,611 frame slices. The maximum observed slice was **27.68 ms**; the 3 ms target
+is not a hard real-time guarantee for one indivisible Unity call or scheduling.
+Earlier runs observed maximum slices of 6.07 and 10.26 ms. No landscape selection
+or saved identity change was made by these resource probes.
+
+Actual Unity metadata indexing still took roughly 5.4 seconds during HUD loading;
+GUI prewarming added about 1.3 seconds there. These operations remain loading-time
+work. The selection callback no longer performs the full frame load or first GUI
+atlas decode. Headless probes do not establish visible control layout, mixed
+painting, placed-map preservation or save/reload acceptance.
+
+The final installer checks also found that its default storage field could point
+to a second library. Inspection now returns the receipt-verified connected store.
+The GUI adopts it when the field is still automatic, preserving a user's custom
+choice; unattended setup uses it when no store is supplied. Changed selection
+metadata blocks setup rather than silently creating a different library.
+
+Checks passed: 58 Python tests, 79 core/content/persistence assertions, 27 managed
+adapter assertions, 21 emulated native cell cases and three allocator cases. The
+Windows loader harness passed 19 full-data assertions. The installed build uses
+the existing 21 dependency files; none were upgraded. The Cecil version warning
+remains recorded. The code-only update preserved the library pointer, selection
+and manifest. BepInEx updated only the config's generated version comment;
+both editor settings remain enabled. The current installer bundle is rebuilt
+from committed source and its receipt is verified before publication locally.
 
 Local evidence is under `local/freeze-investigation-20261017/`, including the
 original freeze logs. Independent review, GUI behavior, actual mixed painting,

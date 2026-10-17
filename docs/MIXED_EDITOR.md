@@ -138,10 +138,11 @@ reports MSB3277. The exact installed IL libraries pass the .NET Framework harnes
 below, but Unity binding must still be checked in game. No shared dependencies
 were changed to hide that warning.
 
-Installation is a separate owner action using the receipt-based installer.
-The actual shared game currently lacks the selected APIShared 0.9.2 installation;
-the installer refuses that missing dependency. The release assembly is staged
-locally for compilation, not installed. See dependency documentation.
+The receipt-based installer has installed the selected APIShared 0.9.2 dependency
+and the 0.3.2 framework locally under the owner's unattended-testing authorization.
+The existing 21 dependency files remain pinned. Actual headless Unity resource
+preparation passed; visible painting/rendering acceptance is separate. See
+[the freeze correction](FREEZE_FIX_2026-10-17.md) for exact results and limits.
 
 After dependencies and the staged framework are deliberately installed, both
 flags in `BepInEx/config/Ensrick.LandscapeFramework.cfg` are required:

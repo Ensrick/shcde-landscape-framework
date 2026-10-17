@@ -1,7 +1,7 @@
 # Landscape Framework
 
 A general framework for adding landscapes and graphical resources to
-**Stronghold Crusader: Definitive Edition**. The planned game adapter is a
+**Stronghold Crusader: Definitive Edition**. The prototype game adapter is a
 **BepInEx plugin on SHCDE Script Extender**, using applicable APIShared services.
 
 The intended editor workflow follows the Expansion mod: choose a landscape
@@ -43,7 +43,8 @@ in-game restart/acceptance is still required. See
 **European loading correction (0.3.2):** the owner reported a freeze when choosing
 European. The frame loader now reads verified files in the background and creates
 textures in bounded Unity frame batches, with progress and stage diagnostics.
-Full-data software regression results and the separate headless Unity probe are
+Full-data software checks and actual headless Unity/Noesis resource probes pass.
+GUI interaction and mixed painting acceptance remain open. Results are
 described in [the freeze investigation](docs/FREEZE_FIX_2026-10-17.md).
 
 **Mixed editor candidate (0.2):** accepted-cell observation, per-placement terrain
