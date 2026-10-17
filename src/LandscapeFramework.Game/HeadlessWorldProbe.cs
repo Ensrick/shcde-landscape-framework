@@ -31,8 +31,18 @@ internal sealed class HeadlessWorldProbe
         string output = Path.GetFullPath(args[index + 1]);
         if (File.Exists(output) || !Directory.Exists(Path.GetDirectoryName(output))) throw new IOException("World verification output must be a fresh file in an existing directory.");
         var probe = new HeadlessWorldProbe(world, log, output);
-        log.LogInfo("LF_PROBE stage=start batchmode=true output=" + output);
-        LandscapeLoadDriver.Begin(probe.Tick, () => probe.Finish(false, "Probe owner stopped."));
+        log.LogInfo("LF_PROBE stage=scheduled batchmode=true output=" + output);
+        // The game's startup sweep destroys newly created scene components,
+        // including the BepInEx shells. Create this test owner after that sweep.
+        var context = System.Threading.SynchronizationContext.Current ?? throw new InvalidOperationException("Unity synchronization context unavailable.");
+        context.Post(_ => context.Post(__ => {
+            try
+            {
+                log.LogInfo("LF_PROBE stage=start");
+                LandscapeLoadDriver.Begin(probe.Tick, () => probe.Finish(false, "Probe owner stopped."));
+            }
+            catch (Exception error) { probe.Finish(false, error.ToString()); }
+        }, null), null);
     }
     private bool Tick()
     {
