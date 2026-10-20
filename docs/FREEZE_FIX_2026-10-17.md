@@ -115,3 +115,16 @@ Compact production and nonpromotable-candidate receipts are under `local/content
 A separate ordinary project build from clean `9f975568` targets the staged official SE 2.14.3 explicitly through `ExtenderDir`, retaining current game/APIShared inputs. Game 0.3.3 is `a969c7f5` (98,304 bytes); Core 1.0.0 is `840ef049` (26,624 bytes). The existing Cecil warning remains, with zero errors. Both targets pass static ABI/native checks against exact staged SE `5cb1c33b`: zero errors/warnings and all 370 SE patterns located. The official archive and selected compiler members match the reviewed package.
 
 This qualifies two DLLs for the newer stack; the future candidate remains `deployable=false`. Exact currency, version approval, complete package/whole-cohort gates, locked rollback and actual silent launch/measurement remain required. The old-baseline build is separate; no installed files or pending13 bundle changed. Compact staged-build receipts are under `local/content-loading-20261020/`.
+### Complete native offline package
+
+The staged-SE qualification now has all seven native package files (134,122
+bytes), including exact qualified Game/Core DLLs, info, notices and build
+receipt. No rebuild occurred. Its22actual compiler dependencies and compiled
+source9f975568 remain recorded; later971aae87 changed only documentation.
+
+Native package integrity passes. Its read-only dependency gate correctly
+refuses liveSE2.14.2. Review2efeeaaf retains installed preimages/pointer/config
+hashes with `deployable=false`; closed42844405 is under
+`local/content-loading-20261020/`. No installer/livewrite/pending13 change
+occurred. Version approval, current coordinated stack/whole-cohort/rollback
+checks and actual silent launch of the installed correction remain pending.
