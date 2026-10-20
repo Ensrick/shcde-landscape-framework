@@ -126,6 +126,7 @@ static class ContentChecks
             // A rejected reopen retains the last valid registry.
             Check(library.ListIds("map").Count == 1);
             Console.WriteLine($"Local content contracts passed: {count} assertions.");
+            ContentReadChecks.Run();
         }
         finally { Directory.Delete(store, true); }
     }

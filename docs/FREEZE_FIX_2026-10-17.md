@@ -92,3 +92,14 @@ from committed source and its receipt is verified before publication locally.
 Local evidence is under `local/freeze-investigation-20261017/`, including the
 original freeze logs. Independent review, GUI behavior, actual mixed painting,
 save/reload, rendering and coexistence acceptance remain pending.
+## 2026-10-20 catalog read correction
+
+LF-021 tracks the remaining eager catalog cost. A current 0.3.2 normal-graphics startup records 4,553 ms of indexing inside a 4,996 ms HUD-pack operation for 86,392 resources. The graphics manifest is about 65.4 MB. These are nested intervals and must not be added. This work is separate from LandscapeThemes and from the unit atlas capture/hash pauses tracked by the Expansion mod.
+
+The 0.3.3 source reads each metadata file once into a bounded buffer, verifies that exact buffer, then parses UTF-8 without a full UTF-16 copy. Legacy BOM and replacement-decoding behavior, the 256 MiB/depth32 limits, entitlement checks, record validation and lookup/path semantics remain. World-hash type validation now precedes publication, fixing a failed-reopen case that could partly replace the current registry. Work is not shifted onto the first editor action.
+
+Private whole-catalog comparison matches all 86,392 resource fields, IDs and category order on both net9 and net481 using the installed parser dependencies. The old shipping-parser control records 17 PASS and two expected failures; the correction records 23 PASS. Final committed-test drafts pass the existing 22 plus 24 new assertions. Source and test drafts passed independent review. A shared negative-zero fixture mistake was corrected against the same runtime's legacy reader; its original failures are retained.
+
+One offline desktop-CLR pair measured Open 1,829.888 to 1,582.060 ms and peak working set 397.9 to 267.7 MB. A separate net9 pair reduced Open allocations from 671.8 to 401.0 MB. Cache/order effects are uncontrolled; neither pair establishes Unity/Mono launch improvement. Local compact evidence is `local/content-loading-20261020/CLOSED_READBACK.json`; full private job evidence remains in the Expansion working evidence.
+
+The source also bumps the Game/plugin/package version to 0.3.3 and adds the already-referenced UnityEngine facade to the build receipt. Production committed-source build, compatibility checks, a guarded installation with verified rollback and actual silent G0 measurement remain pending. No new game or dependency files were changed by this source admission; broader editor/mixed-map/save/visual acceptance remains open.
