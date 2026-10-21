@@ -68,7 +68,18 @@ internal sealed class ContentLibrary
     internal string? EditorPackDirectory { get; private set; }
     internal string? WorldDefinitionHash { get; private set; }
     internal int Count => assets.Count;
+    internal ContentOpenDiagnostics? LastOpenDiagnostics { get; private set; }
     internal ContentLibrary(Func<string?> accessDenied) { this.accessDenied = accessDenied; }
+    private readonly Func<ContentOpenDiagnostics?>? diagnosticsFactory;
+    internal int DiagnosticCaptureFailures { get; private set; }
+    internal ContentLibrary(Func<string?> accessDenied, Func<ContentOpenDiagnostics?> diagnosticsFactory)
+    { this.accessDenied=accessDenied; this.diagnosticsFactory=diagnosticsFactory; }
+    private ContentOpenDiagnostics? StartDiagnostics()
+    {
+        try { return diagnosticsFactory==null?ContentOpenDiagnostics.CreateDefault():diagnosticsFactory(); }
+        catch (Exception) { if (DiagnosticCaptureFailures<int.MaxValue) DiagnosticCaptureFailures++; return null; }
+    }
+
     private void CheckAccess()
     { string? reason = accessDenied(); if (reason != null) throw new InvalidOperationException(reason); }
     private static readonly System.Text.UTF8Encoding StrictUtf8 = new(false, true);
@@ -88,15 +99,21 @@ internal sealed class ContentLibrary
         return bytes;
     }
     private static JsonDocument Read(string path, string? expectedHash = null, string? mismatch = null)
+    { return ReadCore(path, expectedHash, mismatch, null, "standalone"); }
+    private static JsonDocument ReadCore(string path, string? expectedHash, string? mismatch, ContentOpenDiagnostics? diagnostics, string role)
     {
+        using var profileRead = diagnostics?.Read(role);
         byte[] bytes;
         using (var file = File.OpenRead(path)) bytes = ReadBytes(file);
+        profileRead?.AfterBytes(bytes.Length);
         if (expectedHash != null)
         {
             using var sha = SHA256.Create();
+            profileRead?.Provider(sha);
             string hash = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
             if (hash != expectedHash) throw new FormatException(mismatch);
         }
+        profileRead?.AfterHash();
         var options = new JsonDocumentOptions { MaxDepth = 32 };
         // Hash the original bytes, including any BOM. Normal installer metadata
         // is UTF-8; retain File.ReadAllText's legacy decoding for other BOMs and
@@ -110,17 +127,26 @@ internal sealed class ContentLibrary
             try { StrictUtf8.GetCharCount(bytes, start, bytes.Length - start); }
             catch (System.Text.DecoderFallbackException) { otherBom = true; }
         }
+        profileRead?.AfterEncoding(otherBom);
         if (otherBom)
         {
             using var reader = new StreamReader(new MemoryStream(bytes, false), System.Text.Encoding.UTF8, true);
-            return JsonDocument.Parse(reader.ReadToEnd(), options);
+            JsonDocument legacyResult = JsonDocument.Parse(reader.ReadToEnd(), options);
+            profileRead?.AfterParse();
+            return legacyResult;
         }
-        return JsonDocument.Parse(new ReadOnlyMemory<byte>(bytes, start, bytes.Length - start), options);
+        JsonDocument normalResult = JsonDocument.Parse(new ReadOnlyMemory<byte>(bytes, start, bytes.Length - start), options);
+        profileRead?.AfterParse();
+        return normalResult;
     }
     internal void Open(string pointerPath)
     {
+        LastOpenDiagnostics = null;
+        ContentOpenDiagnostics? diagnostics = StartDiagnostics();
+        try
+        {
         CheckAccess();
-        using var pointer = Read(pointerPath);
+        using var pointer = ReadCore(pointerPath, null, null, diagnostics, "pointer");
         var config = pointer.RootElement;
         if (config.GetProperty("schema").GetInt32() != 1) throw new FormatException("Unsupported content pointer.");
         string root;
@@ -129,7 +155,7 @@ internal sealed class ContentLibrary
         {
             string store = storeValue.GetString() ?? throw new FormatException("Missing library store.");
             if (!Path.IsPathRooted(store)) throw new FormatException("Local library store must be absolute.");
-            using var selection = Read(PackReader.Inside(store, ImportedResource.Text(config, "selection")));
+            using var selection = ReadCore(PackReader.Inside(store, ImportedResource.Text(config, "selection")), null, null, diagnostics, "selection");
             if (selection.RootElement.GetProperty("schema").GetInt32() != 1) throw new FormatException("Unsupported local library selection.");
             root = PackReader.Inside(store, ImportedResource.Text(selection.RootElement, "library"));
             expectedManifestHash = ImportedResource.Text(selection.RootElement, "manifest_sha256");
@@ -141,20 +167,22 @@ internal sealed class ContentLibrary
         }
         if (!Path.IsPathRooted(root)) throw new FormatException("Local library root must be absolute.");
         string manifestPath = PackReader.Inside(root, "library.json");
-        using var library = Read(manifestPath, expectedManifestHash, "Local library manifest changed; rerun the installer.");
+        using var library = ReadCore(manifestPath, expectedManifestHash, "Local library manifest changed; rerun the installer.", diagnostics, "library-manifest");
         var definition = library.RootElement;
         if (definition.GetProperty("schema").GetInt32() != 1 || ImportedResource.Text(definition, "provider") != "sh1de:graphics-v1" || ImportedResource.Text(definition, "source_game") != "sh1de")
             throw new FormatException("Unsupported local content provider.");
         string relativePack = ImportedResource.Text(definition, "pack");
         string packRoot = PackReader.Inside(root, relativePack);
         string packPath = PackReader.Inside(packRoot, "pack.json");
-        using var pack = Read(packPath, ImportedResource.Text(definition, "pack_manifest_sha256"), "Local resource manifest changed.");
+        using var pack = ReadCore(packPath, ImportedResource.Text(definition, "pack_manifest_sha256"), "Local resource manifest changed.", diagnostics, "graphics-manifest");
         var metadata = pack.RootElement;
         if (metadata.GetProperty("schema").GetInt32() != 1 || ImportedResource.Text(metadata, "pack_id") != "sh1de:graphics-v1" ||
             ImportedResource.Text(metadata, "source_game") != "sh1de" || ImportedResource.Text(metadata, "source_fingerprint") != ImportedResource.Text(definition, "source_fingerprint"))
             throw new FormatException("Local resource source mismatch.");
         var selected = new Dictionary<string, ImportedResource>(StringComparer.Ordinal);
         var selectedLocations = new Dictionary<string, string>(StringComparer.Ordinal);
+        using (var graphicsRows = diagnostics?.Rows("graphics"))
+        {
         foreach (var row in metadata.GetProperty("assets").EnumerateArray())
         {
             var resource = new ImportedResource(row, packRoot);
@@ -162,23 +190,30 @@ internal sealed class ContentLibrary
             selected.Add(resource.Id, resource);
             selectedLocations.Add(resource.Id, relativePack);
         }
+        graphicsRows?.Complete(selected.Count);
+        }
         if (selected.Count == 0) throw new FormatException("Empty local library.");
         if (definition.TryGetProperty("source_pack", out var sourcePack))
         {
             string sourceRelative = sourcePack.GetString() ?? throw new FormatException("Missing source pack path.");
             string sourceRoot = PackReader.Inside(root, sourceRelative);
             string sourcePath = PackReader.Inside(sourceRoot, "pack.json");
-            using var source = Read(sourcePath, ImportedResource.Text(definition, "source_pack_manifest_sha256"), "Local source media manifest changed.");
+            using var source = ReadCore(sourcePath, ImportedResource.Text(definition, "source_pack_manifest_sha256"), "Local source media manifest changed.", diagnostics, "sources-manifest");
             var sourceMetadata = source.RootElement;
             if (sourceMetadata.GetProperty("schema").GetInt32() != 1 || ImportedResource.Text(sourceMetadata, "pack_id") != "sh1de:sources-v1" ||
                 ImportedResource.Text(sourceMetadata, "source_game") != "sh1de" || ImportedResource.Text(sourceMetadata, "source_fingerprint") != ImportedResource.Text(definition, "source_fingerprint"))
                 throw new FormatException("Local source media provider mismatch.");
+            int beforeSources = selected.Count;
+            using (var sourceRows = diagnostics?.Rows("sources"))
+            {
             foreach (var row in sourceMetadata.GetProperty("assets").EnumerateArray())
             {
                 var resource = new ImportedResource(row, sourceRoot);
                 if (selected.ContainsKey(resource.Id)) throw new FormatException("Duplicate local source media ID.");
                 selected.Add(resource.Id, resource);
                 selectedLocations.Add(resource.Id, sourceRelative);
+            }
+            sourceRows?.Complete(selected.Count - beforeSources);
             }
         }
         string editor = PackReader.Inside(root, ImportedResource.Text(definition, "editor_pack"));
@@ -188,6 +223,9 @@ internal sealed class ContentLibrary
         libraryRoot = root;
         EditorPackDirectory = editor;
         WorldDefinitionHash = worldDefinitionHash;
+        diagnostics?.MarkPublished();
+        }
+        finally { diagnostics?.Finish(); LastOpenDiagnostics = diagnostics; }
     }
     internal ImportedResource Resolve(string id)
     {

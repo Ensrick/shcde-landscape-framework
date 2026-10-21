@@ -23,6 +23,23 @@ static class Program
     { using var stream = new MemoryStream(); map.Save(stream); return stream.ToArray(); }
     private static TerrainMap Load(byte[] bytes, TemplateRegistry registry) => TerrainMap.Load(new MemoryStream(bytes), registry);
 
+    private static void ContentDiagnostics()
+    {
+        string owned = Path.Combine(Path.GetTempPath(), "LandscapeContentDiagnostics-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(owned);
+        try
+        {
+            var report = ObserverFaultCases.Run(owned);
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(report));
+            if (ObserverFaultCases.FailureCount != 0) throw new Exception("Content diagnostics fault cases failed.");
+        }
+        finally
+        {
+            // Preserve any unexpected partial fixture for failure investigation.
+            if (Directory.Exists(owned) && !Directory.EnumerateFileSystemEntries(owned).Any()) Directory.Delete(owned);
+        }
+    }
+
     public static int Main(string[] args)
     {
         var registry = new TemplateRegistry();
@@ -70,6 +87,7 @@ static class Program
         Console.WriteLine($"Core contracts passed: {count} assertions.");
         EditorChecks.Run();
         ContentChecks.Run();
+        ContentDiagnostics();
         PlacementChecks.Run();
         if (args.Length == 2)
         {

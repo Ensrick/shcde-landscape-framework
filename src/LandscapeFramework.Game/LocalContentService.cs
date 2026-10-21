@@ -34,9 +34,17 @@ internal sealed class LocalContentService
     private readonly int unityThread = Thread.CurrentThread.ManagedThreadId;
     private readonly string pointer;
     private readonly ManualLogSource log;
-    private readonly ContentLibrary library = new(SteamContentAccess.Denial);
+    private readonly ContentLibrary library;
     private bool opened;
-    internal LocalContentService(string directory, ManualLogSource log) { pointer = Path.Combine(directory, "content-library.json"); this.log = log; }
+    private ContentOpenDiagnosticsLog? profileLog;
+    private bool profileLogDisabled;
+    internal int DiagnosticLogFailures { get; private set; }
+
+    internal LocalContentService(string directory, ManualLogSource log)
+    {
+        pointer = Path.Combine(directory, "content-library.json"); this.log = log;
+        library=new ContentLibrary(SteamContentAccess.Denial,BeginProfile);
+    }
     private void Open()
     {
         if (Thread.CurrentThread.ManagedThreadId != unityThread) throw new InvalidOperationException("Resolve local assets on the Unity loading thread.");
@@ -47,8 +55,34 @@ internal sealed class LocalContentService
         {
             library.Open(pointer); opened = true;
             log.LogInfo("LF_LOAD stage=library-index-ready resources=" + library.Count + " elapsed_ms=" + clock.ElapsedMilliseconds);
+            TryLogProfile();
         }
-        catch (Exception error) { log.LogError("LF_LOAD stage=library-index-failed elapsed_ms=" + clock.ElapsedMilliseconds + " error=" + error); throw; }
+        catch (Exception error) { log.LogError("LF_LOAD stage=library-index-failed elapsed_ms=" + clock.ElapsedMilliseconds + " error=" + error); TryLogProfile(); throw; }
+    }
+    private ContentOpenDiagnostics? BeginProfile()
+    {
+        if (profileLogDisabled) return null;
+        if (profileLog==null)
+        {
+            try { profileLog=new ContentOpenDiagnosticsLog(log.LogInfo); }
+            catch (Exception)
+            { if (DiagnosticLogFailures<int.MaxValue) DiagnosticLogFailures++; profileLogDisabled=true; return null; }
+        }
+        // Recorder creation exceptions remain inside ContentLibrary's existing
+        // diagnostic-factory containment; successful/failed catalog Open is unchanged.
+        return profileLog.BeginOpen();
+    }
+    private void TryLogProfile()
+    {
+        if (profileLogDisabled) return;
+        try
+        {
+            if (profileLog==null) return;
+            profileLog.Write(library.LastOpenDiagnostics,library.DiagnosticCaptureFailures);
+            if (profileLog.Disabled) { profileLogDisabled=true; DiagnosticLogFailures=profileLog.Faults; }
+        }
+        catch (Exception)
+        { if (DiagnosticLogFailures<int.MaxValue) DiagnosticLogFailures++; profileLogDisabled=true; }
     }
     internal string EditorPackDirectory { get { Open(); return library.EditorPackDirectory!; } }
     internal string WorldDefinitionHash { get { Open(); return library.WorldDefinitionHash ?? throw new InvalidOperationException("Rebuild the European library with the placement importer."); } }

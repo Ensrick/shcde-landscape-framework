@@ -128,3 +128,13 @@ hashes with `deployable=false`; closed42844405 is under
 `local/content-loading-20261020/`. No installer/livewrite/pending13 change
 occurred. Version approval, current coordinated stack/whole-cohort/rollback
 checks and actual silent launch of the installed correction remain pending.
+
+## 2026-10-21 bounded catalog diagnostics candidate
+
+The current local installation is Game 0.3.3 (`a969c7f5`) with Core 1.0.0 (`840ef049`). The 0.3.4 source adds observation of captured-byte read, hash, encoding, parse and row-publication stages, plus loaded runtime/core/parser and actual hash-object identities. It keeps entitlement decisions, captured-byte validation, IDs, paths and catalog publication behavior. It adds no new catalog cache or loading optimization.
+
+One service permits two capture attempts and two diagnostic publications, with at most 22 additional lines. Recorder-local publication markers suppress repeat A/B/A publication; fresh failed Opens, write-only records and unavailable notices share the same publication budget. Disabled/exhausted diagnostics return before recorder construction or formatting. Observer/sink faults do not replace original catalog exceptions or retries. Existing service log statements remain; observer overhead can change their elapsed result.
+
+Private net481 execution with the installed parser passed 23 reader cases, 22 diagnostic fault cases and all-field/category parity for 86,392 resources. The first fixture launch failed before cases because the executable directory exceeded legacy MAX_PATH; its evidence is preserved. The authorized correction copied the exact emitted executable/dependencies into a short owned directory without rebuilding. The corrected readback is `f4d2de17`; final private capsule is `37918d26`. These are desktop CLR results, not Steam/Unity service integration or Mono performance evidence.
+
+The 22 fault cases are now maintained in `tests/Core.Tests`, linked to the actual reader and diagnostic helper, with explicit nonzero failure handling. That net9 harness uses its own parser/runtime and an approximate process allocation counter; its coverage is distinct from the installed-parser net481 run. Production committed-source build, public API/body review, static candidate/cohort compatibility, a separately authorized installation and actual silent startup/Mono observation remain separate records. Game assembly identity remains 0.3.3.0, with package/file version 0.3.4; Core remains unchanged. Mixed painting, visual/gameplay and owner acceptance remain open.
