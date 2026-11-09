@@ -8,7 +8,7 @@ Enable European Scrub, Thick Scrub, Driven Sand and Beach. They draw only native
 
 Height tools (raise, lower, hill, mountain, min, equalise, mid/high plain), the eraser and Back stay usable while European is selected. They run natively and record no landscape identity.
 
-Game assembly identity remains 0.3.3.0 for existing consumers. Core adds `EuropeanTools` with six maintained checks. Not installed; owner in-game acceptance is open.
+Game assembly identity remains 0.3.3.0 for existing consumers. Core adds `EuropeanTools` with seven maintained checks. Installed 2026-11-09 from `a28a44e` with the packaged `-Action update` (exit 0; installed Game/Core/info.json match the build; 0.3.4 backed up outside BepInEx; library pointer and editor settings preserved). Owner in-game acceptance is open.
 
 ## 0.3.4 (2026-10-21)
 
