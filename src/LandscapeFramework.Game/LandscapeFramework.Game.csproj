@@ -6,9 +6,9 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
     <AssemblyName>LandscapeFramework.Game</AssemblyName>
-    <Version>0.3.5</Version>
+    <Version>0.3.6</Version>
     <AssemblyVersion>0.3.3.0</AssemblyVersion>
-    <FileVersion>0.3.5.0</FileVersion>
+    <FileVersion>0.3.6.0</FileVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ManagedDir>$(GameDir)/Stronghold Crusader Definitive Edition_Data/Managed</ManagedDir>
     <ExtenderDir>$(GameDir)/BepInEx/plugins/000shcdese</ExtenderDir>

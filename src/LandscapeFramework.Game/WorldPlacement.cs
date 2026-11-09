@@ -87,6 +87,8 @@ internal sealed class WorldPlacement
                 if (vegetation.r_TilePositionX != e.TileX || vegetation.r_TilePositionY != e.TileY || vegetation.r_VegetationType != e.VegetationType) return;
                 Scope? scope = Current;
                 string? landscape = scope?.Landscape;
+                if (scope == null && outsideTreeLines < 5)
+                { outsideTreeLines++; log.LogInfo("LF_PLACE tree-created outside placement scope kind=" + e.VegetationType + " at=" + e.TileX + "," + e.TileY); }
                 if (landscape != null && IsTreeCommand(scope!.Command))
                 {
                     state.AcceptObject(e.TileX, e.TileY, (ushort)e.VegetationType, vegetation.r_GlobalId, landscape);
@@ -146,14 +148,42 @@ internal sealed class WorldPlacement
             scope.Command = ((Enums.eMappers)mapper).ToString();
             string choice = selected();
             if (choice == Identity.NativeLandscape) { if (Ready) scope.Landscape = choice; return true; }
-            if (Ready && choice == European && art != null && art.Commands.Contains(scope.Command) && SteamContentAccess.Denial() == null)
-            { scope.Landscape = European; return true; }
-            // Height/eraser/back tools run natively and leave scope.Landscape unset,
-            // so Accepted() records no identity for anything they write.
-            if (choice == European && EuropeanTools.IsIdentityNeutral(scope.Command)) return true;
-            return false;
+            if (choice != European) { Decision(scope.Command, choice, "native-unknown-choice"); return true; }
+            if (Ready && art != null && art.Commands.Contains(scope.Command) && SteamContentAccess.Denial() == null)
+            { scope.Landscape = European; Decision(scope.Command, choice, "european"); return true; }
+            // A European tool used before its art finishes loading waits rather
+            // than painting Crusader cells the author did not ask for.
+            if (art == null && loading != null && EuropeanCandidates.Contains(scope.Command))
+            { Decision(scope.Command, choice, "blocked-loading"); return false; }
+            // 0.3.6: structures, height/eraser/back and tools without European
+            // art run natively with no identity, instead of being blocked.
+            Decision(scope.Command, choice, Ready ? "native" : "native-hooks-not-ready");
+            return true;
         }
-        catch (Exception error) { Warn(error); return false; }
+        catch (Exception error) { Warn(error); return true; }
+    }
+    private static readonly HashSet<string> EuropeanCandidates = new(StringComparer.Ordinal)
+    {
+        "MAPPER_LAND", "MAPPER_DIRT", "MAPPER_GRASS", "MAPPER_OAK", "MAPPER_PINE", "MAPPER_CHESTNUT",
+        "MAPPER_SCRUB", "MAPPER_SCRUBGRASS", "MAPPER_DUNES", "MAPPER_BEACH",
+    };
+    // Bounded diagnostics (0.3.6): log each change of (command, result) and
+    // each change of observed-cell scope, at most 60 and 40 lines per process.
+    private string lastDecision = "", lastObserved = "";
+    private int decisionLines, observedLines, outsideTreeLines;
+    private void Decision(string command, string choice, string result)
+    {
+        string key = command + "|" + result;
+        if (key == lastDecision || decisionLines >= 60) return;
+        lastDecision = key; decisionLines++;
+        log.LogInfo("LF_PLACE decision command=" + command + " choice=" + choice + " result=" + result + " ready=" + Ready + " art=" + (art != null) + " loading=" + (loading != null));
+    }
+    private void Observed(Scope? scope, bool cleanup)
+    {
+        string key = (scope?.Command ?? "none") + "|" + (scope?.Landscape ?? "none") + "|" + cleanup;
+        if (key == lastObserved || observedLines >= 40) return;
+        lastObserved = key; observedLines++;
+        log.LogInfo("LF_PLACE observed-cell scope_command=" + (scope?.Command ?? "none") + " landscape=" + (scope?.Landscape ?? "none") + " cleanup=" + cleanup);
     }
     internal void Exit() { if (scopes != null && scopes.Count > 0) scopes.Pop(); try { Flush(); } catch (Exception error) { Warn(error); } }
     internal void SetMission(bool active, bool editorMode)
@@ -203,6 +233,7 @@ internal sealed class WorldPlacement
     private void Accepted(int nativeId, int y, bool cleanup)
     {
         Scope? scope = Current;
+        Observed(scope, cleanup);
         if (scope?.Landscape == null || !Ready || y < 0 || y >= PlacementState.Extent) return;
         if (cleanup ? scope.Command != "MAPPER_LAND" : scope.Landscape != Identity.NativeLandscape && scope.Command != "MAPPER_GRASS" && scope.Command != "MAPPER_DIRT"
             && !EuropeanTools.IsCoveredGround(scope.Command)) return;

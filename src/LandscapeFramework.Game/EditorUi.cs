@@ -99,6 +99,11 @@ internal sealed class EditorUi : INoesisElementBindingAware
         try { session.Select(Identity.NativeLandscape); if (selector != null) selector.SelectedIndex = 0; }
         finally { settingSelection = false; }
         SafeRefresh();
+        // Start loading European art as soon as the editor opens, so choosing
+        // European later does not wait (0.3.6). Failures are reported once.
+        if (active && world != null && world.Ready)
+            try { world.Prepare(); }
+            catch (Exception error) { log.LogWarning("LF_UI stage=prewarm-failed reason=" + error.Message); }
     }
     private void Loaded(object sender, RoutedEventArgs args) => SafeRefresh();
     private void Unloaded(object sender, RoutedEventArgs args) => RestoreSlots();
@@ -154,28 +159,18 @@ internal sealed class EditorUi : INoesisElementBindingAware
         {
             string? reason = SteamContentAccess.Denial();
             if (reason != null) throw new InvalidOperationException(reason);
+            // Never disable editor menus while art loads: structures and every
+            // tool without European art keep working natively (0.3.6).
             if (world != null && !world.Prepare())
             {
-                foreach (string container in new[] { "BuildMenuGrid", "MEMenuGrid" })
-                {
-                    var panel = GameXAMLManagerAPI.Instance.FindGlobalElement(container);
-                    if (panel == null) continue;
-                    var state = new SlotState(panel); changedSlots.Add(state); state.Set(UIElement.IsEnabledProperty, false);
-                }
                 status.Text = world.PreparationStatus;
                 return;
             }
         }
         var presentationClock = Stopwatch.StartNew();
         log.LogInfo("LF_UI stage=palette-gui-begin landscape=" + palette.Id);
-        foreach (string container in new[] { "BuildMenuGrid", "MEMenuGrid" })
-        {
-            var panel = GameXAMLManagerAPI.Instance.FindGlobalElement(container);
-            if (panel == null) throw new InvalidOperationException("Editor tool container missing: " + container);
-            var state = new SlotState(panel); changedSlots.Add(state);
-            if (world == null) state.Set(UIElement.IsEnabledProperty, false);
-            else GateTools(panel, palette.Id);
-        }
+        // 0.3.6: no tool or menu is disabled. Unsupported tools and all
+        // structures run natively (WorldPlacement.Enter), so menus stay usable.
         int count = 0;
         foreach (var entry in palette.Objects)
         {
@@ -190,24 +185,12 @@ internal sealed class EditorUi : INoesisElementBindingAware
                 CrusaderDE.PropEx.Sprite3Property, CrusaderDE.PropEx.Sprite4Property };
             for (int i = 0; i < 4; i++) state.Set(properties[i], Icon(pack, entry.IconKeys[i]));
             state.Set(FrameworkElement.TagProperty, entry.Label);
-            if (world?.Supports(palette.Id, entry.NativeCommand) != true) state.Set(UIElement.IsEnabledProperty, false);
             count++;
         }
         status.Text = world != null && world.Ready
-            ? palette.Label + ": earth, grass, scrub, thick scrub, driven sand, beach, oak, pine and chestnut; height tools and eraser stay available. Existing placements keep their landscapes. Birch pose mapping pending."
+            ? palette.Label + ": earth, earth and stones, grass, scrub, thick scrub, driven sand, beach, oak, pine and chestnut paint European. All other tools and buildings place Crusader style for now. Existing placements keep their landscapes."
             : palette.Label + " GUI preview (" + count + " tools). Enable the mixed placement prototype to paint.";
         log.LogInfo("LF_UI stage=palette-gui-ready tools=" + count + " elapsed_ms=" + presentationClock.ElapsedMilliseconds);
-    }
-    private void GateTools(DependencyObject root, string landscape)
-    {
-        if (root is Noesis.Button || root is RadioButton)
-        {
-            var control = (FrameworkElement)root;
-            string? command = control.GetValue(Noesis.Button.CommandParameterProperty) as string;
-            if (command != null && (command.StartsWith("MAPPER_", StringComparison.Ordinal) || command.StartsWith("STRUCT_", StringComparison.Ordinal)) && world?.Supports(landscape, command) != true)
-            { var state = new SlotState(control); changedSlots.Add(state); state.Set(UIElement.IsEnabledProperty, false); }
-        }
-        for (int index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++) GateTools(VisualTreeHelper.GetChild(root, index), landscape);
     }
     private CroppedBitmap Icon(EditorPack pack, string key)
     {
