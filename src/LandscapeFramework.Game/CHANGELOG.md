@@ -1,5 +1,11 @@
 # Landscape Framework game adapter
 
+## 0.3.7 (2026-11-09)
+
+**0.3.6 failed in the owner's test (2026-11-09):** painted grass and the editor GUI were still Crusader. Cause, from the log and the decompiled game: the editor issues every click on the engine thread (`EngineInterface.run` -> `EditorDirector.preDLLCallActions` -> `PlaceMapperItem`), and the native brush paints later in that engine tick. `WorldPlacement.Enter` required Unity's thread, so it ignored every real click (no `LF_PLACE decision` line in the log), and the paint observer saw no scope (`scope_command=none`).
+
+Changes: clicks are decided on the engine thread; native brush and vegetation calls are scoped by the Script Extender's `MapEditorR3EventHooks` (`OnSetTileType`, `OnSetTileTypeToNone`, `OnVegetationPlace`) with the tool and landscape of the click that requested them. Every editor tool whose click places European or identical art now shows SH1:DE's icon for the same command (bound at HUD load from the installed Crusader HUD and the player's imported SH1:DE HUD; nothing derived from either game is stored here). Tools that still place Crusader art (birch, animals, bushes, cactus) keep their Crusader icons. New windowless in-game self-test (`tools/verify_editor_ingame.ps1`, `EditorSelfTest`) paints, plants and builds on a disposable editor map and saves screenshots, so builds are checked before the owner tests them.
+
 ## 0.3.6 (2026-11-09)
 
 **0.3.5 failed in the owner's test (2026-11-09):** after choosing European, the building options vanished, nothing in the landscape menu could be clicked, the tools still looked Crusader, and the log shows no European cell or tree was ever recorded. Causes, from the code and log: (1) while European art loaded (about 9.4 s after selection), `Refresh` disabled both editor menus (`BuildMenuGrid`, `MEMenuGrid`); (2) once loaded, `GateTools` disabled every `MAPPER_`/`STRUCT_` button without European art, including all structures and the `STRUCT_MENU_RETURN_*` navigation buttons; (3) `Enter` rejected every unsupported command, so structures could not be placed even when reached; (4) only 7 of about 60 editor buttons receive SH1 icons, and SH1's terrain/tree icons resemble Crusader's.

@@ -88,5 +88,15 @@ internal sealed class LocalContentService
     internal string WorldDefinitionHash { get { Open(); return library.WorldDefinitionHash ?? throw new InvalidOperationException("Rebuild the European library with the placement importer."); } }
     internal ImportedResource Resolve(string id) { Open(); return library.Resolve(id); }
     internal IReadOnlyList<string> ListIds(string? category) { Open(); return library.ListIds(category); }
+    /// <summary>Text of the one imported SH1:DE Noesis XAML with this source name (hash checked).</summary>
+    internal string ReadImportedXaml(string sourceName)
+    {
+        Open();
+        var ids = library.FindIds("MonoBehaviour", sourceName);
+        if (ids.Count != 1) throw new InvalidOperationException("Expected one imported " + sourceName + "; found " + ids.Count + ".");
+        var resource = library.Resolve(ids[0]);
+        if (resource.Format != "noesis-xaml") throw new FormatException("Imported " + sourceName + " is not Noesis XAML.");
+        return File.ReadAllText(resource.FilePath);
+    }
     internal Func<string, (ImportedResource Resource, byte[] Bytes)> CreateImageReader() { Open(); return library.CreateImageReader(); }
 }

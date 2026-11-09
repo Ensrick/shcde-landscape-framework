@@ -20,6 +20,9 @@ internal sealed class EditorUi : INoesisElementBindingAware
     private readonly Dictionary<string, Texture2D> textures = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CroppedBitmap> images = new(StringComparer.Ordinal);
     private readonly List<SlotState> changedSlots = new();
+    private readonly Dictionary<string, IReadOnlyList<EditorSkinSlot>> skins = new(StringComparer.Ordinal);
+    private static readonly DependencyProperty[] SpriteProperties = { CrusaderDE.PropEx.Sprite1Property, CrusaderDE.PropEx.Sprite2Property,
+        CrusaderDE.PropEx.Sprite3Property, CrusaderDE.PropEx.Sprite4Property };
     private Grid? root;
     private ComboBox? selector;
     private TextBlock? status;
@@ -46,6 +49,30 @@ internal sealed class EditorUi : INoesisElementBindingAware
         session.Register(pack.Palette); packs.Add(pack.Palette.Id, pack);
     }
     internal string SelectedId => session.SelectedId;
+    /// <summary>Whole-editor SH1 icon skin for a palette, derived from the installed HUD files at HUD load.</summary>
+    internal void SetSkin(string paletteId, IReadOnlyList<EditorSkinSlot> slots) => skins[paletteId] = slots;
+    internal bool HasCrop(string paletteId, string key) => packs.TryGetValue(paletteId, out var pack) && pack.Crops.ContainsKey(key);
+    internal int SkinnedSlots { get; private set; }
+    internal int SkinMissing { get; private set; }
+    internal bool Editor => editor;
+    /// <summary>Self-test: select a landscape through the real dropdown handler.</summary>
+    internal bool SelectForTest(int index) { if (selector == null || index < 0 || index >= selector.Items.Count) return false; selector.SelectedIndex = index; return true; }
+    /// <summary>Self-test: element, command and whether each button now shows the expected SH1 icon.</summary>
+    internal List<string> DescribeSkin()
+    {
+        var lines = new List<string>();
+        var palette = session.SelectedPalette;
+        if (palette == null || !skins.TryGetValue(palette.Id, out var skin)) return lines;
+        var pack = packs[palette.Id];
+        foreach (var slot in skin)
+        {
+            var control = GameXAMLManagerAPI.Instance.FindGlobalElement(slot.Element);
+            object? value = control?.GetValue(CrusaderDE.PropEx.Sprite1Property);
+            bool shown = value != null && ReferenceEquals(value, Icon(pack, slot.IconKeys[0]));
+            lines.Add(slot.Element + " " + slot.Command + " sh1_icon=" + shown);
+        }
+        return lines;
+    }
     // Resource-only diagnostic; no selection changes or control mutations.
     internal int VerifyPaletteResources(string landscape)
     {
@@ -181,16 +208,32 @@ internal sealed class EditorUi : INoesisElementBindingAware
             if (!string.Equals(parameter as string, entry.NativeCommand, StringComparison.Ordinal))
                 throw new InvalidOperationException("Editor command changed: " + entry.NativeElement);
             var state = new SlotState(control); changedSlots.Add(state);
-            var properties = new[] { CrusaderDE.PropEx.Sprite1Property, CrusaderDE.PropEx.Sprite2Property,
-                CrusaderDE.PropEx.Sprite3Property, CrusaderDE.PropEx.Sprite4Property };
-            for (int i = 0; i < 4; i++) state.Set(properties[i], Icon(pack, entry.IconKeys[i]));
+            for (int i = 0; i < 4; i++) state.Set(SpriteProperties[i], Icon(pack, entry.IconKeys[i]));
             state.Set(FrameworkElement.TagProperty, entry.Label);
             count++;
         }
+        // 0.3.7: every other editor tool whose click places European or identical
+        // art shows SH1's icon for the same command. Tools that still place
+        // Crusader art keep Crusader icons. A changed native slot is skipped, not fatal.
+        var done = new HashSet<string>(palette.Objects.Select(o => o.NativeElement), StringComparer.Ordinal);
+        int skinned = 0, missing = 0;
+        if (skins.TryGetValue(palette.Id, out var skin))
+            foreach (var slot in skin)
+            {
+                if (!done.Add(slot.Element)) continue;
+                var control = GameXAMLManagerAPI.Instance.FindGlobalElement(slot.Element);
+                if ((!(control is Noesis.Button) && !(control is RadioButton))
+                    || !string.Equals(control!.GetValue(Noesis.Button.CommandParameterProperty) as string, slot.Command, StringComparison.Ordinal))
+                { missing++; continue; }
+                var state = new SlotState(control); changedSlots.Add(state);
+                for (int i = 0; i < 4; i++) state.Set(SpriteProperties[i], Icon(pack, slot.IconKeys[i]));
+                skinned++;
+            }
+        SkinnedSlots = count + skinned; SkinMissing = missing;
         status.Text = world != null && world.Ready
-            ? palette.Label + ": earth, earth and stones, grass, scrub, thick scrub, driven sand, beach, oak, pine and chestnut paint European. All other tools and buildings place Crusader style for now. Existing placements keep their landscapes."
-            : palette.Label + " GUI preview (" + count + " tools). Enable the mixed placement prototype to paint.";
-        log.LogInfo("LF_UI stage=palette-gui-ready tools=" + count + " elapsed_ms=" + presentationClock.ElapsedMilliseconds);
+            ? palette.Label + ": earth, earth and stones, grass, scrub, thick scrub, driven sand, beach, oak, pine and chestnut paint European. Tools with Crusader icons and all buildings still place Crusader style. Existing placements keep their landscapes."
+            : palette.Label + " GUI preview (" + SkinnedSlots + " tools). Enable the mixed placement prototype to paint.";
+        log.LogInfo("LF_UI stage=palette-gui-ready tools=" + count + " skinned=" + skinned + " skin_missing=" + missing + " elapsed_ms=" + presentationClock.ElapsedMilliseconds);
     }
     private CroppedBitmap Icon(EditorPack pack, string key)
     {
@@ -219,8 +262,9 @@ internal sealed class EditorUi : INoesisElementBindingAware
     }
     private void RestoreSlots()
     {
-        foreach (var slot in changedSlots)
-            try { slot.Restore(); }
+        // Reverse order: a control set twice gets its original value back last.
+        for (int index = changedSlots.Count - 1; index >= 0; index--)
+            try { changedSlots[index].Restore(); }
             catch (Exception error)
             {
                 if (restoreFailureReported) continue;

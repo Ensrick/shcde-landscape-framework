@@ -10,7 +10,7 @@ using SHCDESE.API;
 
 namespace LandscapeFramework.Game;
 
-[BepInPlugin(Guid, "Landscape Framework", "0.3.6")]
+[BepInPlugin(Guid, "Landscape Framework", "0.3.7")]
 [BepInDependency("000shcdese", "2.14.1")]
 [BepInDependency("APIShared_Serp", "0.9.2")]
 public sealed class FrameworkPlugin : BaseUnityPlugin
@@ -41,7 +41,7 @@ public sealed class FrameworkPlugin : BaseUnityPlugin
             runtime = new EditorRuntime(Path.GetDirectoryName(Info.Location)!, Logger,
                 SynchronizationContext.Current ?? throw new InvalidOperationException("Unity synchronization context unavailable."), world);
             runtime.Register();
-            if (world != null) HeadlessWorldProbe.StartIfRequested(world, Logger);
+            if (world != null) { HeadlessWorldProbe.StartIfRequested(world, Logger); EditorSelfTest.StartIfRequested(world, runtime.Ui, Logger); }
         }
         catch (Exception error) { Logger.LogError("Landscape Framework editor prototype could not initialize: " + error); }
     }
@@ -103,6 +103,7 @@ internal sealed class EditorRuntime
         catch (Exception error) { reason = error.Message; return false; }
     }
     internal string SelectedId => ui.SelectedId;
+    internal EditorUi Ui => ui;
     internal int VerifyEuropeanResourcesForProbe() => ui.VerifyPaletteResources(WorldPlacement.European);
     private void Patch(string path, ref string text)
     {
@@ -116,6 +117,16 @@ internal sealed class EditorRuntime
                 sharedPackAttempted = true;
                 try { ui.Add(PackReader.Read(FrameworkPlugin.Content!.EditorPackDirectory, PackReader.Hash(ManagedGameAssembly.InstalledFile(typeof(EngineInterface).Assembly, Paths.ManagedPath)))); }
                 catch (Exception error) { log.LogWarning("Shared European editor pack unavailable: " + error.Message); }
+                // Whole-editor SH1 icons, bound by command from the installed Crusader
+                // HUD and the player's imported SH1:DE HUD (0.3.7).
+                try
+                {
+                    string sh1Hud = FrameworkPlugin.Content!.ReadImportedXaml("HUD_Main");
+                    var slots = EditorSkin.Bind(text, sh1Hud, key => ui.HasCrop(WorldPlacement.European, key));
+                    ui.SetSkin(WorldPlacement.European, slots);
+                    log.LogInfo("LF_UI stage=skin-ready slots=" + slots.Count);
+                }
+                catch (Exception error) { log.LogWarning("European editor skin unavailable: " + error.Message); }
             }
             text = EditorXaml.Inject(text);
             log.LogInfo("LF_UI stage=hud-pack-ready elapsed_ms=" + clock.ElapsedMilliseconds);

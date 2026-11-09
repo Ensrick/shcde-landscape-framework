@@ -257,6 +257,16 @@ internal sealed class ContentLibrary
             return (asset, bytes);
         };
     }
+    /// <summary>IDs of installed resources with this exact source type and name; no file access.</summary>
+    internal IReadOnlyList<string> FindIds(string sourceType, string sourceName)
+    {
+        CheckAccess();
+        var result = new List<string>();
+        foreach (var pair in assets)
+            if (pair.Value.SourceType == sourceType && pair.Value.SourceName == sourceName) result.Add(pair.Key);
+        result.Sort(StringComparer.Ordinal);
+        return result.AsReadOnly();
+    }
     internal IReadOnlyList<string> ListIds(string? category)
     {
         CheckAccess();

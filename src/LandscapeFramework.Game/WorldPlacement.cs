@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -11,6 +12,7 @@ using R3;
 using SHCDESE.API;
 using SHCDESE.API.LowLevel;
 using SHCDESE.EventAPI;
+using SHCDESE.EventAPI.MapEditor;
 using SHCDESE.Interop;
 using SHCDESE.Interop.Enums;
 using UnityEngine;
@@ -23,7 +25,14 @@ internal sealed class WorldPlacement
     internal const string European = "sh1de:european";
     internal const string ManagedHash = "bc8b6a395f01d48557db413600c8dd8d1fdfd3abdf97bfbbb68a3c56b04fd789";
     private sealed class Frame { internal int Group, Image; }
-    private sealed class Scope { internal string? Landscape; internal string Command = ""; }
+    private sealed class Scope { internal string? Landscape; internal string Command = ""; internal int Kind; }
+    private const int ClickScope = 0, BrushScope = 1, VegetationScope = 2;
+    // The last editor click, recorded where the game issues it: EditorDirector.preDLLCallActions
+    // runs inside EngineInterface.run on the engine thread ("Stronghold1Engine"), not on
+    // Unity's thread. Native brushes paint later in that engine tick, outside PlaceMapperItem.
+    private sealed class EditorAction { internal string Command = ""; internal string? Landscape; internal long Stamp; internal int Thread; }
+    private volatile EditorAction? lastAction;
+    private static readonly long ActionLifetime = Stopwatch.Frequency * 2;
     [ThreadStatic] private static Stack<Scope>? scopes;
     private readonly int unityThread = Thread.CurrentThread.ManagedThreadId;
     private readonly Func<string> selected;
@@ -36,8 +45,8 @@ internal sealed class WorldPlacement
     private byte[]? invalidMetadata;
     private PlacementIl? managed;
     private AcceptedTerrainHook? native;
-    private EuropeanWorldArt? art;
-    private WorldArtLoad? loading;
+    private volatile EuropeanWorldArt? art;
+    private volatile WorldArtLoad? loading;
     private Exception? loadFailure;
     private int refreshAfterLoad = -1;
     internal event Action? PreparationChanged;
@@ -92,6 +101,7 @@ internal sealed class WorldPlacement
                 if (landscape != null && IsTreeCommand(scope!.Command))
                 {
                     state.AcceptObject(e.TileX, e.TileY, (ushort)e.VegetationType, vegetation.r_GlobalId, landscape);
+                    if (landscape == European) Interlocked.Increment(ref treesAccepted);
                     if (landscape == European && !treeReported)
                     { treeReported = true; log.LogInfo("Landscape first European tree recorded: slot=" + e.ReturnValue + " global=" + vegetation.r_GlobalId + " kind=" + e.VegetationType); }
                 }
@@ -124,6 +134,9 @@ internal sealed class WorldPlacement
                 }
               } catch (Exception error) { Warn(error); }
             }));
+            subscriptions.Add(MapEditorR3EventHooks.OnSetTileType.Observable.Subscribe(e => Brush(e.Phase, "set-" + (int)e.TileType)));
+            subscriptions.Add(MapEditorR3EventHooks.OnSetTileTypeToNone.Observable.Subscribe(e => Brush(e.Phase, "none")));
+            subscriptions.Add(MapEditorR3EventHooks.OnVegetationPlace.Observable.Subscribe(e => Vegetation(e.Phase, (int)e.Mappers)));
             CrusaderLibrary.Instance.LibraryLoaded += NativeLoaded;
         }
         catch { managed.Dispose(); managed = null; throw; }
@@ -144,24 +157,94 @@ internal sealed class WorldPlacement
         var scope = new Scope(); (scopes ??= new Stack<Scope>()).Push(scope);
         try
         {
-            if (!editor || inGame || constructingOnly || mouseState == 0 || Thread.CurrentThread.ManagedThreadId != unityThread) return true;
+            // 0.3.7: no thread test. The editor issues every click from the engine
+            // thread (EngineInterface.run -> EditorDirector.preDLLCallActions); 0.3.6
+            // required Unity's thread and so ignored every real click.
+            if (!editor || inGame || constructingOnly || mouseState == 0) return true;
             scope.Command = ((Enums.eMappers)mapper).ToString();
-            string choice = selected();
-            if (choice == Identity.NativeLandscape) { if (Ready) scope.Landscape = choice; return true; }
-            if (choice != European) { Decision(scope.Command, choice, "native-unknown-choice"); return true; }
-            if (Ready && art != null && art.Commands.Contains(scope.Command) && SteamContentAccess.Denial() == null)
-            { scope.Landscape = European; Decision(scope.Command, choice, "european"); return true; }
-            // A European tool used before its art finishes loading waits rather
-            // than painting Crusader cells the author did not ask for.
-            if (art == null && loading != null && EuropeanCandidates.Contains(scope.Command))
-            { Decision(scope.Command, choice, "blocked-loading"); return false; }
-            // 0.3.6: structures, height/eraser/back and tools without European
-            // art run natively with no identity, instead of being blocked.
-            Decision(scope.Command, choice, Ready ? "native" : "native-hooks-not-ready");
-            return true;
+            bool allow = Decide(scope.Command, out scope.Landscape, out string result);
+            lastAction = new EditorAction { Command = scope.Command, Landscape = scope.Landscape, Stamp = Stopwatch.GetTimestamp(), Thread = Thread.CurrentThread.ManagedThreadId };
+            Decision(scope.Command, selected(), result);
+            Interlocked.Increment(ref clicks);
+            return allow;
         }
         catch (Exception error) { Warn(error); return true; }
     }
+    /// <summary>Landscape for the next placement by this tool. False blocks the native call.</summary>
+    private bool Decide(string command, out string? landscape, out string result)
+    {
+        landscape = null;
+        string choice = selected();
+        if (choice == Identity.NativeLandscape) { if (Ready) landscape = choice; result = "crusader"; return true; }
+        if (choice != European) { result = "native-unknown-choice"; return true; }
+        var loaded = art;
+        if (Ready && loaded != null && loaded.Commands.Contains(command)) { landscape = European; result = "european"; return true; }
+        // A European tool used before its art finishes loading waits rather
+        // than painting Crusader cells the author did not ask for.
+        if (loaded == null && loading != null && EuropeanCandidates.Contains(command)) { result = "blocked-loading"; return false; }
+        // Structures, height/eraser/back and tools without European art run
+        // natively with no identity, instead of being blocked.
+        result = Ready ? "native" : "native-hooks-not-ready";
+        return true;
+    }
+    // Native brush and vegetation calls run on the engine thread after the click
+    // that requested them. Their SE events bracket exactly the native writes.
+    private void Brush(EventHookPhase phase, string kind)
+    {
+        try
+        {
+            if (phase == EventHookPhase.Pre)
+            {
+                var scope = new Scope { Kind = BrushScope };
+                var action = lastAction;
+                long ticks = action == null ? -1 : Stopwatch.GetTimestamp() - action.Stamp;
+                if (editor && action != null && action.Thread == Thread.CurrentThread.ManagedThreadId && ticks >= 0 && ticks < ActionLifetime)
+                { scope.Command = action.Command; scope.Landscape = action.Landscape; }
+                (scopes ??= new Stack<Scope>()).Push(scope);
+                Interlocked.Increment(ref brushes);
+                string key = scope.Command + "|" + scope.Landscape + "|" + kind;
+                if (brushLines < 30 && key != lastBrush)
+                {
+                    brushLines++; lastBrush = key;
+                    log.LogInfo("LF_PLACE brush kind=" + kind + " command=" + (scope.Command == "" ? "none" : scope.Command) + " landscape=" + (scope.Landscape ?? "none")
+                        + " age_ms=" + (ticks < 0 ? -1 : ticks * 1000 / Stopwatch.Frequency) + " thread=" + Thread.CurrentThread.ManagedThreadId);
+                }
+            }
+            else
+            {
+                if (scopes != null && scopes.Count > 0 && scopes.Peek().Kind == BrushScope) scopes.Pop();
+                Flush();
+            }
+        }
+        catch (Exception error) { Warn(error); }
+    }
+    private void Vegetation(EventHookPhase phase, int mapper)
+    {
+        try
+        {
+            if (phase == EventHookPhase.Pre)
+            {
+                var scope = new Scope { Kind = VegetationScope, Command = ((Enums.eMappers)mapper).ToString() };
+                if (editor) Decide(scope.Command, out scope.Landscape, out _);
+                (scopes ??= new Stack<Scope>()).Push(scope);
+            }
+            else if (scopes != null && scopes.Count > 0 && scopes.Peek().Kind == VegetationScope) scopes.Pop();
+        }
+        catch (Exception error) { Warn(error); }
+    }
+    private string lastBrush = "";
+    private int brushLines, clicks, brushes, routedTiles, routedObjects, groundAccepted, treesAccepted;
+    internal int Clicks => clicks;
+    internal int Brushes => brushes;
+    internal int RoutedTiles => routedTiles;
+    internal int RoutedObjects => routedObjects;
+    internal int GroundAccepted => groundAccepted;
+    internal int TreesAccepted => treesAccepted;
+    internal string GroundAt(int x, int y) => state.Ground(x, y);
+    internal string? ObjectLandscapeAt(int x, int y, ushort kind) => state.ObjectAt(x, y, kind)?.Landscape;
+    internal int TerrainRecords => state.TerrainCount;
+    internal int ObjectRecords => state.ObjectCount;
+    internal bool ArtReady => art != null;
     private static readonly HashSet<string> EuropeanCandidates = new(StringComparer.Ordinal)
     {
         "MAPPER_LAND", "MAPPER_DIRT", "MAPPER_GRASS", "MAPPER_OAK", "MAPPER_PINE", "MAPPER_CHESTNUT",
@@ -173,7 +256,7 @@ internal sealed class WorldPlacement
     private int decisionLines, observedLines, outsideTreeLines;
     private void Decision(string command, string choice, string result)
     {
-        string key = command + "|" + result;
+        string key = command + "|" + choice + "|" + result;
         if (key == lastDecision || decisionLines >= 60) return;
         lastDecision = key; decisionLines++;
         log.LogInfo("LF_PLACE decision command=" + command + " choice=" + choice + " result=" + result + " ready=" + Ready + " art=" + (art != null) + " loading=" + (loading != null));
@@ -185,7 +268,7 @@ internal sealed class WorldPlacement
         lastObserved = key; observedLines++;
         log.LogInfo("LF_PLACE observed-cell scope_command=" + (scope?.Command ?? "none") + " landscape=" + (scope?.Landscape ?? "none") + " cleanup=" + cleanup);
     }
-    internal void Exit() { if (scopes != null && scopes.Count > 0) scopes.Pop(); try { Flush(); } catch (Exception error) { Warn(error); } }
+    internal void Exit() { if (scopes != null && scopes.Count > 0 && scopes.Peek().Kind == ClickScope) scopes.Pop(); try { Flush(); } catch (Exception error) { Warn(error); } }
     internal void SetMission(bool active, bool editorMode)
     {
         missionActive = active; editor = active && editorMode;
@@ -241,6 +324,7 @@ internal sealed class WorldPlacement
         int x = tiles.GetTileXFromTileIdAndY(nativeId, y);
         if (x < 0 || x >= PlacementState.Extent || tiles.GetTileId(x, y) != nativeId) return;
         state.AcceptGround(x, y, scope.Landscape);
+        if (scope.Landscape == European) Interlocked.Increment(ref groundAccepted);
         if (scope.Landscape == European && !groundReported)
         { groundReported = true; log.LogInfo("Landscape first accepted European paint cell: " + x + "," + y + "."); }
         // Native paint already schedules semantic updates. Refresh this accepted
@@ -274,6 +358,7 @@ internal sealed class WorldPlacement
             if (imported != null)
             {
                 output.sprite = imported; if (location.z == 0) tile.mirrorTileImage = imported;
+                routedTiles++;
                 if (!tileReported) { tileReported = true; log.LogInfo("Landscape first stored European terrain sprite routed."); }
             }
             else if (location.z == 0 && frames.TryGetValue(tile, out var missing) && (missing.Group == 2 || missing.Group == 12 || missing.Group == 55 || missing.Group == 60))
@@ -334,6 +419,7 @@ internal sealed class WorldPlacement
             { binding.PreviousSprite = renderer.sprite; binding.PreviousMaterial = renderer.sharedMaterial; binding.PreviousColor = renderer.color; }
             renderer.sprite = sprite; renderer.sharedMaterial = art.Material;
             renderer.color = new Color(1, 1, 1, binding.PreviousColor.a); binding.AppliedSprite = sprite;
+            routedObjects++;
             if (!spriteReported) { spriteReported = true; log.LogInfo("Landscape first stored European object sprite routed before camera draw."); }
         }
         catch (Exception error) { Warn(error); }
