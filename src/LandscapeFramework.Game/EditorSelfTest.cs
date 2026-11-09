@@ -78,7 +78,7 @@ internal sealed class EditorSelfTest
             driver = owner.AddComponent<SelfTestDriver>();
             driver.Tick = Tick;
             Note("START Landscape Framework editor self-test " + typeof(EditorSelfTest).Assembly.GetName().Version);
-            Next(0, 240);
+            Next(0, 400);
         }
         catch (Exception error) { Fail("could not start: " + error); Finish(); }
     }
@@ -140,6 +140,8 @@ internal sealed class EditorSelfTest
                 case 0:
                     if (vm == null || !global::CrusaderDE.MainViewModel.viewModelLoaded || vm.HUDmain == null || vm.IngameUI == null
                         || Director.instance == null || EditorDirector.instance == null || GameMap.instance == null) return true;
+                    // Windowless starts finish sprite loading later than a normal start.
+                    if (spriteLoader.instance == null || !spriteLoader.instance.spritesLoaded) return true;
                     if (Director.instance.SimRunning) throw new InvalidOperationException("a map is already running");
                     if (vm.Intro_Sequence != null) vm.Intro_Sequence.ForceStopVideo();
                     Note("main menu reached; creating a disposable editor map (never saved)");
