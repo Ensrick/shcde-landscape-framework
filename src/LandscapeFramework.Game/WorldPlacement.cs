@@ -150,7 +150,7 @@ internal sealed class WorldPlacement
             { scope.Landscape = European; return true; }
             // Height/eraser/back tools run natively and leave scope.Landscape unset,
             // so Accepted() records no identity for anything they write.
-            if (choice == European && EuropeanTools.IdentityNeutral.Contains(scope.Command)) return true;
+            if (choice == European && EuropeanTools.IsIdentityNeutral(scope.Command)) return true;
             return false;
         }
         catch (Exception error) { Warn(error); return false; }
@@ -163,7 +163,7 @@ internal sealed class WorldPlacement
             try { RebindLoadedObjects(); Prepare(true); } catch (Exception error) { Warn(error); }
     }
     internal bool Supports(string landscape, string command) => landscape == European && Ready && art != null
-        && (art.Commands.Contains(command) || EuropeanTools.IdentityNeutral.Contains(command));
+        && (art.Commands.Contains(command) || EuropeanTools.IsIdentityNeutral(command));
     internal bool Prepare(bool refreshLoadedMap = false)
     {
         if (!Ready) throw new InvalidOperationException("Placement hooks or saved identity data are unavailable.");
@@ -205,7 +205,7 @@ internal sealed class WorldPlacement
         Scope? scope = Current;
         if (scope?.Landscape == null || !Ready || y < 0 || y >= PlacementState.Extent) return;
         if (cleanup ? scope.Command != "MAPPER_LAND" : scope.Landscape != Identity.NativeLandscape && scope.Command != "MAPPER_GRASS" && scope.Command != "MAPPER_DIRT"
-            && !EuropeanTools.CoveredGround.Contains(scope.Command)) return;
+            && !EuropeanTools.IsCoveredGround(scope.Command)) return;
         var tiles = GameTileManagerAPI.Instance;
         int x = tiles.GetTileXFromTileIdAndY(nativeId, y);
         if (x < 0 || x >= PlacementState.Extent || tiles.GetTileId(x, y) != nativeId) return;

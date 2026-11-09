@@ -50,7 +50,8 @@ static class PlacementChecks
         Check(EuropeanTools.ObjectFrame(55, 761) == 761 && EuropeanTools.ObjectFrame(2, 1) == 1); // Ground keeps its index.
         // Painting brushes and identity-neutral tools never overlap; neutral tools never paint.
         Check(!EuropeanTools.CoveredGround.Intersect(EuropeanTools.IdentityNeutral).Any());
-        Check(!EuropeanTools.IdentityNeutral.Contains("MAPPER_GRASS") && !EuropeanTools.IdentityNeutral.Contains("MAPPER_LAND"));
+        Check(!EuropeanTools.IsIdentityNeutral("MAPPER_GRASS") && !EuropeanTools.IsIdentityNeutral("MAPPER_LAND") && !EuropeanTools.IsIdentityNeutral(null));
+        Check(EuropeanTools.IsCoveredGround("MAPPER_DUNES") && EuropeanTools.IsIdentityNeutral("MAPPER_RAISE") && !EuropeanTools.IsCoveredGround("mapper_dunes"));
         Check(EuropeanTools.CoveredGround.Count == 4 && EuropeanTools.IdentityNeutral.Count == 10);
         Console.WriteLine($"Mixed placement contracts passed: {count} assertions.");
     }
