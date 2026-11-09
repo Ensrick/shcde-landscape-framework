@@ -148,6 +148,9 @@ internal sealed class WorldPlacement
             if (choice == Identity.NativeLandscape) { if (Ready) scope.Landscape = choice; return true; }
             if (Ready && choice == European && art != null && art.Commands.Contains(scope.Command) && SteamContentAccess.Denial() == null)
             { scope.Landscape = European; return true; }
+            // Height/eraser/back tools run natively and leave scope.Landscape unset,
+            // so Accepted() records no identity for anything they write.
+            if (choice == European && EuropeanTools.IdentityNeutral.Contains(scope.Command)) return true;
             return false;
         }
         catch (Exception error) { Warn(error); return false; }
@@ -159,7 +162,8 @@ internal sealed class WorldPlacement
         if (active && (state.TerrainCount > 0 || state.ObjectCount > 0))
             try { RebindLoadedObjects(); Prepare(true); } catch (Exception error) { Warn(error); }
     }
-    internal bool Supports(string landscape, string command) => landscape == European && Ready && art != null && art.Commands.Contains(command);
+    internal bool Supports(string landscape, string command) => landscape == European && Ready && art != null
+        && (art.Commands.Contains(command) || EuropeanTools.IdentityNeutral.Contains(command));
     internal bool Prepare(bool refreshLoadedMap = false)
     {
         if (!Ready) throw new InvalidOperationException("Placement hooks or saved identity data are unavailable.");
@@ -200,7 +204,8 @@ internal sealed class WorldPlacement
     {
         Scope? scope = Current;
         if (scope?.Landscape == null || !Ready || y < 0 || y >= PlacementState.Extent) return;
-        if (cleanup ? scope.Command != "MAPPER_LAND" : scope.Landscape != Identity.NativeLandscape && scope.Command != "MAPPER_GRASS" && scope.Command != "MAPPER_DIRT") return;
+        if (cleanup ? scope.Command != "MAPPER_LAND" : scope.Landscape != Identity.NativeLandscape && scope.Command != "MAPPER_GRASS" && scope.Command != "MAPPER_DIRT"
+            && !EuropeanTools.CoveredGround.Contains(scope.Command)) return;
         var tiles = GameTileManagerAPI.Instance;
         int x = tiles.GetTileXFromTileIdAndY(nativeId, y);
         if (x < 0 || x >= PlacementState.Extent || tiles.GetTileId(x, y) != nativeId) return;
@@ -274,7 +279,7 @@ internal sealed class WorldPlacement
     {
         SpriteMapping.SetBodySprite(renderer, file, image, colour, alternate, chopFeet, transparency);
         if (!editor || art == null || selected() != European) return;
-        Sprite? sprite = art.For(file, image); if (sprite == null) return;
+        Sprite? sprite = art.For(file, EuropeanTools.ObjectFrame(file, image)); if (sprite == null) return;
         renderer.sprite = sprite; renderer.sharedMaterial = art.Material;
         renderer.color = new Color(1, 1, 1, renderer.color.a);
     }
@@ -291,7 +296,7 @@ internal sealed class WorldPlacement
                 { binding.Renderer.sprite = binding.PreviousSprite; binding.Renderer.sharedMaterial = binding.PreviousMaterial; binding.Renderer.color = binding.PreviousColor; }
                 binding.AppliedSprite = null; return;
             }
-            Sprite? sprite = art.For(binding.File, binding.Frame);
+            Sprite? sprite = art.For(binding.File, EuropeanTools.ObjectFrame(binding.File, binding.Frame));
             if (sprite == null) { Warn(new InvalidOperationException("European object frame unavailable; identity retained: " + binding.File + "/" + binding.Frame)); return; }
             var renderer = binding.Renderer;
             if (renderer.sprite != binding.AppliedSprite)

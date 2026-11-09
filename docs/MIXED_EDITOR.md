@@ -15,7 +15,10 @@ calls. Selection itself does not change stored terrain/objects, replace a native
 sprite bank, or queue a world refresh.
 
 The first native adapter enables earth, earth/stones, grass, oak, pine and
-chestnut. Supported tools retain native placement/occupancy/gameplay rules.
+chestnut. 0.3.5 adds scrub, thick scrub, driven sand and beach (art already
+covered by the loaded groups) and keeps height tools, the eraser and Back usable
+under European without recording an identity; see the 0.3.5 changelog entry.
+Supported tools retain native placement/occupancy/gameplay rules.
 Unsupported European tools are disabled, and commands invoked by keyboard or
 another UI path are rejected before native placement. Crusader restores native
 controls/bindings. Native accepted painting can overwrite a previously European

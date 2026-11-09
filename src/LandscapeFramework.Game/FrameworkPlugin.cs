@@ -10,7 +10,7 @@ using SHCDESE.API;
 
 namespace LandscapeFramework.Game;
 
-[BepInPlugin(Guid, "Landscape Framework", "0.3.4")]
+[BepInPlugin(Guid, "Landscape Framework", "0.3.5")]
 [BepInDependency("000shcdese", "2.14.1")]
 [BepInDependency("APIShared_Serp", "0.9.2")]
 public sealed class FrameworkPlugin : BaseUnityPlugin

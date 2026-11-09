@@ -194,7 +194,7 @@ internal sealed class EditorUi : INoesisElementBindingAware
             count++;
         }
         status.Text = world != null && world.Ready
-            ? palette.Label + ": earth, grass, oak, pine and chestnut. Existing placements keep their landscapes. Birch pose mapping pending."
+            ? palette.Label + ": earth, grass, scrub, thick scrub, driven sand, beach, oak, pine and chestnut; height tools and eraser stay available. Existing placements keep their landscapes. Birch pose mapping pending."
             : palette.Label + " GUI preview (" + count + " tools). Enable the mixed placement prototype to paint.";
         log.LogInfo("LF_UI stage=palette-gui-ready tools=" + count + " elapsed_ms=" + presentationClock.ElapsedMilliseconds);
     }

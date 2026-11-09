@@ -44,6 +44,8 @@ internal sealed class EuropeanWorldArt : IDisposable
             if (nativeFrames.Keys.Count(key => key >> 32 == family.Item1) != family.Item2)
                 throw new FormatException("European frame coverage is incomplete for native group " + family.Item1 + ". Rebuild the European profile.");
         foreach (string command in commands) Commands.Add(command);
+        // Ground brushes drawing only the groups checked above need no new art.
+        foreach (string command in LandscapeFramework.Core.EuropeanTools.CoveredGround) Commands.Add(command);
     }
     public void Dispose()
     {
