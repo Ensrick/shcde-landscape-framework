@@ -384,7 +384,21 @@ internal sealed class WorldPlacement
     internal void RememberFrame(GameMapTile tile, int group, int image, int light)
     {
         if (tile == null) return;
-        var frame = frames.GetValue(tile, _ => new Frame()); frame.Group = group; frame.Image = image;
+        var frame = frames.GetValue(tile, _ => new Frame());
+        bool changed = frame.Group != group || frame.Image != image;
+        frame.Group = group; frame.Image = image;
+        if (changed && !featureCandidates.IsEmpty) TagFeature(tile.gameMapX, tile.gameMapY, group);
+    }
+    private void TagFeature(int x, int y, int group)
+    {
+        int key = x | (y << 16);
+        if (!featureCandidates.TryGetValue(key, out var candidate)) return;
+        if (Stopwatch.GetTimestamp() > candidate.Until) { featureCandidates.TryRemove(key, out _); return; }
+        if (!candidate.AnyFrame && group != 12 && group != 56) return;
+        featureCandidates.TryRemove(key, out _);
+        if (x < 0 || y < 0 || x >= PlacementState.Extent || y >= PlacementState.Extent) return;
+        state.AcceptGround(x, y, candidate.Landscape);
+        featureCells++;
     }
     internal void RouteTile(Vector3Int location, ref TileData output)
     {
@@ -416,16 +430,9 @@ internal sealed class WorldPlacement
                     return;
                 }
             }
-            if (location.z == 0 && !featureCandidates.IsEmpty && featureCandidates.TryGetValue(cellX | (cellY << 16), out var candidate))
-            {
-                if (Stopwatch.GetTimestamp() > candidate.Until) featureCandidates.TryRemove(cellX | (cellY << 16), out _);
-                else if (frame != null && (candidate.AnyFrame || frame.Group == 12 || frame.Group == 56))
-                {
-                    featureCandidates.TryRemove(cellX | (cellY << 16), out _);
-                    state.AcceptGround(cellX, cellY, candidate.Landscape);
-                    featureCells++;
-                }
-            }
+            // A cell the layer diff found changed, whose rock frame was set before the diff ran.
+            if (location.z == 0 && frame != null && !featureCandidates.IsEmpty && state.Ground(cellX, cellY) != European && changedCells.ContainsKey(cellX | (cellY << 16)))
+            { changedCells.TryRemove(cellX | (cellY << 16), out _); TagFeature(cellX, cellY, frame.Group); }
             if (state.Ground(cellX, cellY) != European) return;
             if (location.z == 0 && frame != null) imported = art.For(frame.Group, frame.Image) ?? art.For(output.sprite);
             else if (location.z == 1) imported = art.For(tile.lastChevronFile, tile.lastChevronImage) ?? art.For(output.sprite);
@@ -775,6 +782,7 @@ internal sealed class WorldPlacement
     // stone frame (groups 12, 56), so a rock never brings a patch of ground with it. Marsh
     // and oil are ground, so their changed cells are tagged whatever they draw.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<int, (string Landscape, bool AnyFrame, long Until)> featureCandidates = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, byte> changedCells = new();
     private readonly List<FeatureWatch> watches = new(); // engine thread only
     private bool watchBig, watchGround;
     private delegate void PreDllOrig(EditorDirector self, ref int x, ref int y);
@@ -794,6 +802,14 @@ internal sealed class WorldPlacement
         var watch = new FeatureWatch { X0 = Math.Max(0, x - radius), Y0 = Math.Max(0, y - radius),
             X1 = Math.Min(PlacementState.Extent - 1, x + radius), Y1 = Math.Min(PlacementState.Extent - 1, y + radius), Ticks = 4, Landscape = landscape, AnyFrame = !watchBig && watchGround };
         watch.Values = new int[(watch.X1 - watch.X0 + 1) * (watch.Y1 - watch.Y0 + 1) * 4];
+        // Arm every brush cell: big rocks are rock objects whose tile layers need not change,
+        // so a cell is also tagged when its drawn frame changes to a rock frame (RememberFrame).
+        long until = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
+        if (changedCells.Count > 4096) changedCells.Clear();
+        if (featureCandidates.Count > 16384) featureCandidates.Clear();
+        for (int cy = watch.Y0; cy <= watch.Y1; cy++)
+            for (int cx = watch.X0; cx <= watch.X1; cx++)
+                featureCandidates[cx | (cy << 16)] = (landscape, watch.AnyFrame, until);
         Sample(watch, compare: false);
         watches.Add(watch);
     }
@@ -822,7 +838,7 @@ internal sealed class WorldPlacement
                 {
                     if (state.Ground(x, y) != watch.Landscape)
                     {
-                        featureCandidates[x | (y << 16)] = (watch.Landscape, watch.AnyFrame, Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5);
+                        changedCells[x | (y << 16)] = 0;
                         dirty.Add(x | (y << 16));
                     }
                 }
