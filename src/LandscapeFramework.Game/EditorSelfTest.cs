@@ -230,28 +230,78 @@ internal sealed class EditorSelfTest
                     Check("European trees drawn with SH1 frames", world.RoutedObjects > 0, "routed objects=" + world.RoutedObjects);
                     Next(34, 60, 300); return true;
                 }
+                // ---- 0.3.8: rocks, bushes, animals, buildings and walls ----
                 case 34:
-                    // A building with European selected: must place natively.
                     Check("dropdown selects European again", ui.SelectForTest(1) && ui.SelectedId == WorldPlacement.European, ui.SelectedId);
+                    if (vm.MEMode != 0) vm.MEMode = 0;
+                    vm.HUDmain.SetupNewMEScreen(3);
+                    Next(35, 60, 800); return true;
+                // European ground for one tower and for walls B and C.
+                case 35: Paint("MAPPER_GRASS", -18, 2, 5, WorldPlacement.European); Next(36, 60, 300); return true;
+                case 36: Paint("MAPPER_GRASS", 23, -8, 4, WorldPlacement.European); Next(37, 60, 300); return true;
+                case 37: Paint("MAPPER_GRASS", 23, -16, 4, WorldPlacement.European); Next(38, 60, 300); return true;
+                case 38: Feature("MAPPER_BIGROCK2", -10, -14, 1); Next(39, 60, 400); return true;
+                case 39: Feature("MAPPER_ROCKY", -4, -14, 2); Next(40, 60, 400); return true;
+                case 40: Feature("MAPPER_BOULDERS", 2, -14, 2); Next(41, 60, 400); return true;
+                case 41: Feature("MAPPER_IRON", 8, -14, 2); Next(42, 60, 400); return true;
+                case 42: Vegetation("MAPPER_SHRUB1A", 4, -22); Next(43, 60, 400); return true;
+                case 43: Vegetation("MAPPER_SHRUB2A", 8, -22); Next(44, 60, 400); return true;
+                case 44: Paint("MAPPER_DEER", 12, -24, 1, ""); Next(45, 60, 400); return true;
+                case 45: Paint("MAPPER_RABBIT", 16, -20, 1, ""); Next(46, 60, 400); return true;
+                case 46: Paint("MAPPER_CROW", 12, -18, 1, ""); Next(47, 60, 1500); return true;
+                case 47:
+                    // Castle, building, rock and animal frames load after ground and trees.
+                    if (!world.NamedReady) return true;
+                    Note("named families " + world.NamedSummary);
                     vm.MEMode = 1;
-                    Next(35, 60, 1000); return true;
-                case 35:
+                    buildingsBefore = buildings;
+                    Next(48, 60, 1000); return true;
+                case 48: Structure(Enums.eMappers.MAPPER_TOWER2, -18, 2); Next(49, 60, 1500); return true;
+                case 49: Structure(Enums.eMappers.MAPPER_TOWER2, -14, 12); Next(50, 60, 1500); return true;
+                // Wall A on Crusader ground; it must render (and decide) before B joins it.
+                case 50: Wall(14, -8, 18, -8); Next(51, 60, 2500); return true;
+                case 51: Wall(19, -8, 25, -8); Next(52, 60, 1500); return true;
+                case 52: Wall(21, -16, 25, -16); Next(53, 60, 3000); return true;
+                case 53: Shot("11-structures-features-animals"); Next(54, 60, 1500); return true;
+                case 54:
                 {
-                    Shot("11-european-buildings-menu");
-                    EditorDirector.instance.placeBuilding(Enums.eMappers.MAPPER_HOVEL);
-                    int before = buildings, x = centreX - 6, y = centreY + 16;
-                    Check("hovel tool selected under European", MainControls.instance.CurrentAction == 5, "action=" + MainControls.instance.CurrentAction);
-                    engineQueue.Enqueue(() => EngineInterface.PlaceMapperItem(MainControls.instance.CurrentSubAction, x, y, 0, EditorDirector.instance.ActivePlayerID,
-                        !global::CrusaderDE.MainViewModel.Instance.IsMapEditorMode, constructingOnly: false, 1));
-                    engineQueued++;
-                    buildingsBefore = before;
-                    Next(36, 60, 2000); return true;
+                    Note("counters feature_cells=" + world.FeatureCells + " units=" + world.UnitsAccepted + " unit_records=" + world.UnitRecords
+                        + " routed_units=" + world.RoutedUnits + " routed_structures=" + world.RoutedStructures + " unmapped_structures=" + world.UnmappedStructures
+                        + " unmapped_objects=" + world.UnmappedObjects + " building_records=" + world.BuildingRecords + " wall_records=" + world.WallRecords
+                        + " routed_objects=" + world.RoutedObjects);
+                    foreach (var feature in features)
+                    {
+                        string found = "none";
+                        for (int dx = -2; dx <= 2 && found == "none"; dx++)
+                            for (int dy = -2; dy <= 2 && found == "none"; dy++)
+                                if (world.GroundAt(feature.X + dx, feature.Y + dy) == WorldPlacement.European) found = (feature.X + dx) + "," + (feature.Y + dy) + " frame " + world.TileFrameAt(feature.X + dx, feature.Y + dy);
+                        Check(feature.Name + " placed under European records European cells", found != "none", "first European cell " + found + "; click frame " + world.TileFrameAt(feature.X, feature.Y));
+                    }
+                    Check("rock tools tagged the cells they changed", world.FeatureCells > 0, "cells=" + world.FeatureCells);
+                    foreach (var bush in bushes)
+                        Check(bush.Name + " records European", world.VegetationAt(bush.X, bush.Y) == WorldPlacement.European, "recorded " + (world.VegetationAt(bush.X, bush.Y) ?? "none"));
+                    Check("deer and rabbit placed under European record European", world.UnitsAccepted >= 2, "units=" + world.UnitsAccepted);
+                    Check("European animals drawn with SH1 frames", world.RoutedUnits > 0, "routed units=" + world.RoutedUnits);
+                    Check("towers placed while European is selected", buildings - buildingsBefore >= 2, "spawned=" + (buildings - buildingsBefore));
+                    for (int i = 0; i < towers.Count; i++)
+                    {
+                        var tower = towers[i]; int id = 0; string cell = "none";
+                        for (int dx = -2; dx <= 2 && id == 0; dx++) for (int dy = -2; dy <= 2 && id == 0; dy++)
+                            if (world.StructureIdAt(tower.X + dx, tower.Y + dy) > 0) { id = world.StructureIdAt(tower.X + dx, tower.Y + dy); cell = (tower.X + dx) + "," + (tower.Y + dy) + " frame " + world.TileFrameAt(tower.X + dx, tower.Y + dy); }
+                        string? style = id > 0 ? world.BuildingLandscapeAt(id) : null;
+                        Check("tower " + (i + 1) + " on " + Short(tower.Expected) + " ground is " + Short(tower.Expected), style == tower.Expected,
+                            "building " + id + " at " + cell + " decided " + (style == null ? "none" : Short(style)));
+                    }
+                    Check("European tower drawn with SH1 frames", world.RoutedStructures > 0, "routed structure tiles=" + world.RoutedStructures + ", unmapped=" + world.UnmappedStructures);
+                    foreach (var wall in walls)
+                    {
+                        string? style = world.WallLandscapeAt(wall.X, wall.Y);
+                        Check(wall.Name + " is " + Short(wall.Expected), style == wall.Expected,
+                            "cell " + wall.X + "," + wall.Y + " recorded " + (style == null ? "none" : Short(style)) + " structure " + world.StructureIdAt(wall.X, wall.Y) + " frame " + world.TileFrameAt(wall.X, wall.Y));
+                    }
+                    Next(55, 60, 300); return true;
                 }
-                case 36:
-                    Check("a building places while European is selected", buildings > buildingsBefore, "spawned=" + (buildings - buildingsBefore));
-                    Shot("12-building-placed");
-                    Next(37, 60, 1500); return true;
-                case 37:
+                case 55:
                     Finish(); return false;
             }
             return true;
@@ -259,6 +309,39 @@ internal sealed class EditorSelfTest
         catch (Exception error) { Fail(error.ToString()); Finish(); return false; }
     }
     private int buildingsBefore;
+    private readonly List<(string Name, int X, int Y)> features = new();
+    private readonly List<(string Name, int X, int Y)> bushes = new();
+    private readonly List<(int X, int Y, string Expected)> towers = new();
+    private readonly List<(string Name, int X, int Y, string Expected)> walls = new();
+    private void Feature(string command, int dx, int dy, int size)
+    { Paint(command, dx, dy, size, ""); features.Add((command, centreX + dx, centreY + dy)); }
+    private void Vegetation(string command, int dx, int dy)
+    { Paint(command, dx, dy, 1, ""); bushes.Add((command, centreX + dx, centreY + dy)); }
+    private void Structure(Enums.eMappers mapper, int dx, int dy)
+    {
+        EditorDirector.instance.placeBuilding(mapper);
+        int x = centreX + dx, y = centreY + dy;
+        if (MainControls.instance.CurrentAction != 5) Fail(mapper + " did not select a building tool (action " + MainControls.instance.CurrentAction + ")");
+        engineQueue.Enqueue(() => EngineInterface.PlaceMapperItem(MainControls.instance.CurrentSubAction, x, y, 0, EditorDirector.instance.ActivePlayerID,
+            !global::CrusaderDE.MainViewModel.Instance.IsMapEditorMode, constructingOnly: false, 1));
+        engineQueued++;
+        towers.Add((x, y, towers.Count == 0 ? WorldPlacement.European : Core.Identity.NativeLandscape));
+        Note("place " + mapper + " at " + x + "," + y);
+    }
+    // Walls: the editor sends press, hold and release with constructingOnly (EditorDirector.preDLLCallActions).
+    private void Wall(int dx0, int dy0, int dx1, int dy1)
+    {
+        EditorDirector.instance.placeBuilding(Enums.eMappers.MAPPER_WALL);
+        int x0 = centreX + dx0, y0 = centreY + dy0, x1 = centreX + dx1, y1 = centreY + dy1;
+        foreach (var (x, y, state) in new[] { (x0, y0, 1), (x1, y1, 2), (x1, y1, 3) })
+            engineQueue.Enqueue(() => EngineInterface.PlaceMapperItem(MainControls.instance.CurrentSubAction, x, y, 0, EditorDirector.instance.ActivePlayerID,
+                !global::CrusaderDE.MainViewModel.Instance.IsMapEditorMode, constructingOnly: true, state));
+        engineQueued += 3;
+        string name = walls.Count == 0 ? "wall A on Crusader ground" : walls.Count == 1 ? "wall B extending wall A onto European ground" : "wall C alone on European ground";
+        string expected = walls.Count == 2 ? WorldPlacement.European : Core.Identity.NativeLandscape;
+        walls.Add((name, (x0 + x1) / 2, (y0 + y1) / 2, expected));
+        Note("wall from " + x0 + "," + y0 + " to " + x1 + "," + y1);
+    }
     private static string Short(string landscape) => landscape == WorldPlacement.European ? "European" : landscape == Core.Identity.NativeLandscape ? "Crusader" : landscape;
 
     private void Next(int next, int timeoutSeconds, int delayMs = 0)
@@ -283,7 +366,10 @@ internal sealed class EditorSelfTest
         File.WriteAllText(Path.Combine(output, "result.txt"), report.ToString());
         var json = new { schema = 1, success, passes, failures, shots, unity = Application.unityVersion, batchmode = Application.isBatchMode,
             screen = Screen.width + "x" + Screen.height, clicks = world.Clicks, brushes = world.Brushes, european_ground_cells = world.GroundAccepted,
-            european_trees = world.TreesAccepted, routed_tiles = world.RoutedTiles, routed_objects = world.RoutedObjects };
+            european_trees = world.TreesAccepted, routed_tiles = world.RoutedTiles, routed_objects = world.RoutedObjects,
+            feature_cells = world.FeatureCells, european_units = world.UnitsAccepted, routed_units = world.RoutedUnits,
+            routed_structures = world.RoutedStructures, unmapped_structures = world.UnmappedStructures, building_records = world.BuildingRecords,
+            wall_records = world.WallRecords, named = world.NamedSummary };
         File.WriteAllText(Path.Combine(output, "result.json"), JsonSerializer.Serialize(json, new JsonSerializerOptions { WriteIndented = true }) + "\n");
         log.LogInfo("LF_TEST stage=finished success=" + success + " passes=" + passes + " failures=" + failures);
         // Let pending screenshots finish, then quit.

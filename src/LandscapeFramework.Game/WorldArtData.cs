@@ -9,6 +9,9 @@ internal sealed class WorldFrameData
 {
     internal string Name = "";
     internal int Group, Frame;
+    /// <summary>Named-family rows (Group = NamedRow) carry their family; the PhaseEnd row marks the end of the world rows.</summary>
+    internal string Family = "";
+    internal const int NamedRow = -1, PhaseEnd = -2;
     internal ImportedResource Resource = null!;
     internal byte[] Bytes = null!;
 }
@@ -22,8 +25,9 @@ internal sealed class WorldArtData
     internal long Bytes { get; private set; }
     private volatile string reading = "";
     internal string Reading => reading;
+    internal int NamedTotal { get; private set; }
     internal IEnumerable<WorldFrameData> Read(string editor, string expectedHash, string gameHash,
-        Func<string, (ImportedResource Resource, byte[] Bytes)> read)
+        Func<string, (ImportedResource Resource, byte[] Bytes)> read, IReadOnlyList<(string Id, string Name)>? named = null)
     {
         string path = PackReader.Inside(editor, "world.json");
         if (new FileInfo(path).Length > 8 * 1024 * 1024 || PackReader.Hash(path) != expectedHash) throw new FormatException("European world definition changed.");
@@ -31,7 +35,8 @@ internal sealed class WorldArtData
         if (root.GetProperty("schema").GetInt32() != 1 || root.GetProperty("landscape").GetString() != "sh1de:european" ||
             root.GetProperty("native_assembly_sha256").GetString() != gameHash) throw new FormatException("Unsupported world bindings.");
         foreach (var command in root.GetProperty("commands").EnumerateArray()) Commands.Add(command.GetString()!);
-        var rows = root.GetProperty("resources"); Total = rows.GetArrayLength();
+        var rows = root.GetProperty("resources"); Total = rows.GetArrayLength() + (named?.Count ?? 0);
+        NamedTotal = named?.Count ?? 0;
         if (Total < 1 || Total > 10000) throw new FormatException("Invalid world resource count.");
         var names = new HashSet<string>(StringComparer.Ordinal); var frames = new HashSet<long>();
         foreach (var row in rows.EnumerateArray())
@@ -46,6 +51,20 @@ internal sealed class WorldArtData
             Bytes += loaded.Bytes.Length;
             yield return new WorldFrameData { Name = name, Group = group, Frame = frame, Resource = resource, Bytes = loaded.Bytes };
         }
+        yield return new WorldFrameData { Group = WorldFrameData.PhaseEnd };
+        // Second phase (0.3.8): SH1 frames drawn in place of same-named Crusader frames.
+        if (named != null)
+            foreach (var (id, name) in named)
+            {
+                string? family = NamedFamilies.Family(name);
+                if (family == null) continue;
+                reading = name;
+                var loaded = read(id); var resource = loaded.Resource;
+                if (resource.SourceType != "Sprite" || resource.SourceName != name || resource.Width > 2048 || resource.Height > 2048 || resource.Width < 1 || resource.Height < 1)
+                    throw new FormatException("Named source binding mismatch or excessive image dimensions: " + name);
+                Bytes += loaded.Bytes.Length;
+                yield return new WorldFrameData { Name = name, Group = WorldFrameData.NamedRow, Family = family, Resource = resource, Bytes = loaded.Bytes };
+            }
         reading = "";
     }
 }

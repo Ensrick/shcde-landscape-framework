@@ -37,6 +37,37 @@ internal sealed class EuropeanWorldArt : IDisposable
         sources.Add(native, sprite);
         nativeFrames.Add(((long)row.Group << 32) | (uint)row.Frame, sprite);
     }
+    /// <summary>Per named family: frames drawn European, size mismatches, names Crusader lacks.</summary>
+    internal readonly SortedDictionary<string, int[]> NamedStats = new(StringComparer.Ordinal);
+    internal int NamedFrames { get; private set; }
+    internal readonly List<string> NamedMismatchSamples = new();
+    internal void AddNamed(WorldFrameData row, string family)
+    {
+        if (!NamedStats.TryGetValue(family, out var stats)) NamedStats.Add(family, stats = new int[3]);
+        Sprite native = spriteLoader.instance.GetSprite(row.Name);
+        if (native == null) { stats[2]++; return; }
+        if (sources.ContainsKey(native)) return;
+        var resource = row.Resource;
+        int width = (int)Math.Round(native.rect.width), height = (int)Math.Round(native.rect.height);
+        if (width != resource.Width || height != resource.Height)
+        {
+            stats[1]++;
+            if (NamedMismatchSamples.Count < 12) NamedMismatchSamples.Add(row.Name + " native=" + width + "x" + height + " sh1=" + resource.Width + "x" + resource.Height);
+            return;
+        }
+        var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false); allocated.Add(texture);
+        texture.hideFlags = HideFlags.HideAndDontSave;
+        if (!ImageConversion.LoadImage(texture, row.Bytes, true) || texture.width != resource.Width || texture.height != resource.Height)
+            throw new FormatException("Named PNG decode/dimensions failed: " + row.Name);
+        texture.filterMode = native.texture.filterMode; texture.wrapMode = TextureWrapMode.Clamp;
+        // Same pixel size: keep the native pivot so the frame sits exactly where the game expects it.
+        var pivot = new Vector2(native.pivot.x / native.rect.width, native.pivot.y / native.rect.height);
+        var sprite = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), pivot, native.pixelsPerUnit, 0, SpriteMeshType.FullRect);
+        sprite.name = "LandscapeFramework/" + resource.Id; allocated.Add(sprite);
+        sprite.hideFlags = HideFlags.HideAndDontSave;
+        sources.Add(native, sprite);
+        stats[0]++; NamedFrames++;
+    }
     internal void Complete(IEnumerable<string> commands)
     {
         // Publish only with complete native coverage; birch remains excluded.
@@ -51,7 +82,7 @@ internal sealed class EuropeanWorldArt : IDisposable
     {
         if (disposed) return; disposed = true;
         foreach (var item in allocated) UnityEngine.Object.Destroy(item);
-        allocated.Clear(); sprites.Clear(); sources.Clear(); nativeFrames.Clear(); Commands.Clear();
+        allocated.Clear(); sprites.Clear(); sources.Clear(); nativeFrames.Clear(); Commands.Clear(); NamedStats.Clear();
     }
     internal Sprite? For(Sprite? native) => native != null && sources.TryGetValue(native, out var imported) ? imported : null;
     internal Sprite? For(int group, int frame) => nativeFrames.TryGetValue(((long)group << 32) | (uint)frame, out var sprite) ? sprite : null;

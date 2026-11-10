@@ -40,8 +40,8 @@ internal sealed class EditorUi : INoesisElementBindingAware
     private void PreparationChanged()
     {
         if (!editor || session.SelectedId != WorldPlacement.European) return;
-        if (world!.Loading) { if (status != null) status.Text = world.PreparationStatus; }
-        else SafeRefresh();
+        // Ground and trees publish before the named families finish loading.
+        if (world!.ArtReady || !world.Loading) SafeRefresh();
     }
     internal void Add(EditorPack pack)
     {
@@ -97,8 +97,10 @@ internal sealed class EditorUi : INoesisElementBindingAware
         foreach (var palette in session.Palettes) selector.Items.Add(new ComboBoxItem { Content = "Landscape: " + palette.Label });
         selector.SelectedIndex = 0;
         selector.SelectionChanged += Selected;
-        status = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
-        panel.Children.Add(selector); panel.Children.Add(status); root.Children.Add(panel);
+        // 0.3.8: the status line is no longer shown. It covered the landscape/buildings
+        // switch below the dropdown (author, 2026-11-09). It is kept detached for state only.
+        status = new TextBlock();
+        panel.Children.Add(selector); root.Children.Add(panel);
         root.Loaded += Loaded; root.Unloaded += Unloaded;
         session.Select(Identity.NativeLandscape);
         SafeRefresh();

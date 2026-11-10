@@ -47,7 +47,18 @@ internal sealed class PlacementIl : IDisposable
                     }
                     if (count == 0) throw new InvalidOperationException("Native world draw call sites changed: " + name);
                 });
-            foreach (var pair in new[] { ("deleteOrg", typeof(Org)), ("deletePixie", typeof(Pixie)), ("deleteFly", typeof(Fly)) })
+            // 0.3.8: unit bodies (animals) and world features drawn by units.
+            Add(typeof(GameMap).GetMethod(nameof(GameMap.addUpdateChimp))!, il => {
+                var cursor = new ILCursor(il); int count = 0;
+                while (cursor.TryGotoNext(MoveType.Before, instruction => instruction.MatchCall(typeof(SpriteMapping), nameof(SpriteMapping.SetBodySprite))))
+                {
+                    cursor.Remove(); cursor.Emit(OpCodes.Ldarg_0); cursor.Emit(OpCodes.Ldarg_1); cursor.Emit(OpCodes.Ldarg_2); cursor.Emit(OpCodes.Ldarg_3);
+                    cursor.EmitDelegate<Action<SpriteRenderer, int, int, int, bool, int, int, GameMap, int, int, int>>(runtime.DrawUnit);
+                    count++;
+                }
+                if (count == 0) throw new InvalidOperationException("Native unit draw call sites changed: addUpdateChimp");
+            });
+            foreach (var pair in new[] { ("deleteOrg", typeof(Org)), ("deletePixie", typeof(Pixie)), ("deleteFly", typeof(Fly)), ("deleteChimp", typeof(Chimp)) })
                 Add(typeof(GameMap).GetMethod(pair.Item1, new[] { pair.Item2, typeof(bool) })!, il => {
                     var cursor = new ILCursor(il); cursor.Emit(OpCodes.Ldarg_1);
                     cursor.EmitDelegate<Action<GameSprite>>(runtime.DetachObject);
@@ -68,8 +79,10 @@ internal sealed class PlacementIl : IDisposable
         var original = il.Body.Instructions.ToArray();
         var start = original[0];
         var cursor = new ILCursor(il);
-        cursor.Emit(OpCodes.Ldarg_0); cursor.Emit(OpCodes.Ldarg, 5); cursor.Emit(OpCodes.Ldarg, 6); cursor.Emit(OpCodes.Ldarg, 7);
-        cursor.EmitDelegate<Func<int, bool, bool, int, bool>>(runtime.Enter);
+        // PlaceMapperItem(mapper, x, y, size, player, inGame, constructingOnly, mouseState)
+        cursor.Emit(OpCodes.Ldarg_0); cursor.Emit(OpCodes.Ldarg_1); cursor.Emit(OpCodes.Ldarg_2); cursor.Emit(OpCodes.Ldarg_3);
+        cursor.Emit(OpCodes.Ldarg, 5); cursor.Emit(OpCodes.Ldarg, 6); cursor.Emit(OpCodes.Ldarg, 7);
+        cursor.EmitDelegate<Func<int, int, int, int, bool, bool, int, bool>>(runtime.Enter);
         cursor.Emit(OpCodes.Brtrue, start);
         cursor.EmitDelegate<Action>(runtime.Exit); cursor.Emit(OpCodes.Ret);
         // Wrap the existing Monitor finally in an outer finally. A skipped native

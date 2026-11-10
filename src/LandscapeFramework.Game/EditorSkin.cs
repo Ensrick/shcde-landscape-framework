@@ -32,14 +32,15 @@ public static class EditorSkin
     /// <summary>
     /// Tools that still place Crusader art under European keep their Crusader icon,
     /// so the icon always shows what the click places (owner rule, decision 0006).
-    /// Crusader's birch is a palm, its deer a gazelle, its bear a camel; these
-    /// families and the bushes have no European renderer yet.
+    /// 0.3.8: deer (SH1 deer art), and the shrubs SH1 shares, now draw European.
+    /// Still Crusader: birch (Cherry Palm; SH1 has 73 of its 148 frames), lion and
+    /// camel (SH1 puts wolf and bear in these slots, whose animations differ), the
+    /// Crusader-only goat, hyena, condor and crocodile, and the cactus bushes.
     /// </summary>
     private static readonly HashSet<string> keepCrusader = new(StringComparer.Ordinal)
     {
-        "MAPPER_BIRCH", "MAPPER_DEER", "MAPPER_BEAR", "MAPPER_LION", "MAPPER_WOLF", "MAPPER_GOAT", "MAPPER_HYENA",
-        "MAPPER_CONDOR", "MAPPER_CROCODILE", "MAPPER_SHRUB1A", "MAPPER_SHRUB2A", "MAPPER_SHRUB3A",
-        "MAPPER_SHRUB3B", "MAPPER_SHRUB3C", "MAPPER_SHRUB3D",
+        "MAPPER_BIRCH", "MAPPER_BEAR", "MAPPER_LION", "MAPPER_WOLF", "MAPPER_GOAT", "MAPPER_HYENA",
+        "MAPPER_CONDOR", "MAPPER_CROCODILE", "MAPPER_SHRUB3A", "MAPPER_SHRUB3B", "MAPPER_SHRUB3C", "MAPPER_SHRUB3D",
     };
     public static bool KeepsCrusaderIcon(string command) => keepCrusader.Contains(command);
 

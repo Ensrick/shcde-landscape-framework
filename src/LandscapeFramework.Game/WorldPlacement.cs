@@ -8,11 +8,13 @@ using System.Threading;
 using BepInEx;
 using BepInEx.Logging;
 using LandscapeFramework.Core;
+using MonoMod.RuntimeDetour;
 using R3;
 using SHCDESE.API;
 using SHCDESE.API.LowLevel;
 using SHCDESE.EventAPI;
 using SHCDESE.EventAPI.MapEditor;
+using SHCDESE.EventAPI.Units;
 using SHCDESE.Interop;
 using SHCDESE.Interop.Enums;
 using UnityEngine;
@@ -26,7 +28,7 @@ internal sealed class WorldPlacement
     internal const string ManagedHash = "bc8b6a395f01d48557db413600c8dd8d1fdfd3abdf97bfbbb68a3c56b04fd789";
     private sealed class Frame { internal int Group, Image; }
     private sealed class Scope { internal string? Landscape; internal string Command = ""; internal int Kind; }
-    private const int ClickScope = 0, BrushScope = 1, VegetationScope = 2;
+    private const int ClickScope = 0, BrushScope = 1, VegetationScope = 2, AnimalScope = 3;
     // The last editor click, recorded where the game issues it: EditorDirector.preDLLCallActions
     // runs inside EngineInterface.run on the engine thread ("Stronghold1Engine"), not on
     // Unity's thread. Native brushes paint later in that engine tick, outside PlaceMapperItem.
@@ -98,9 +100,10 @@ internal sealed class WorldPlacement
                 string? landscape = scope?.Landscape;
                 if (scope == null && outsideTreeLines < 5)
                 { outsideTreeLines++; log.LogInfo("LF_PLACE tree-created outside placement scope kind=" + e.VegetationType + " at=" + e.TileX + "," + e.TileY); }
-                if (landscape != null && IsTreeCommand(scope!.Command))
+                if (landscape != null && EuropeanTools.IsVegetation(scope!.Command))
                 {
                     state.AcceptObject(e.TileX, e.TileY, (ushort)e.VegetationType, vegetation.r_GlobalId, landscape);
+                    Interlocked.Increment(ref identityEpoch);
                     if (landscape == European) Interlocked.Increment(ref treesAccepted);
                     if (landscape == European && !treeReported)
                     { treeReported = true; log.LogInfo("Landscape first European tree recorded: slot=" + e.ReturnValue + " global=" + vegetation.r_GlobalId + " kind=" + e.VegetationType); }
@@ -137,6 +140,13 @@ internal sealed class WorldPlacement
             subscriptions.Add(MapEditorR3EventHooks.OnSetTileType.Observable.Subscribe(e => Brush(e.Phase, "set-" + (int)e.TileType)));
             subscriptions.Add(MapEditorR3EventHooks.OnSetTileTypeToNone.Observable.Subscribe(e => Brush(e.Phase, "none")));
             subscriptions.Add(MapEditorR3EventHooks.OnVegetationPlace.Observable.Subscribe(e => Vegetation(e.Phase, (int)e.Mappers)));
+            // 0.3.8: animals keep the landscape chosen when placed, for life.
+            subscriptions.Add(MapEditorR3EventHooks.OnAnimalPlace.Observable.Subscribe(e => Animal(e.Phase, (int)e.MappersValue)));
+            subscriptions.Add(UnitR3EventHooks.OnUnitCreate.Observable.Subscribe(UnitCreated));
+            subscriptions.Add(UnitR3EventHooks.OnUnitDelete.Observable.Subscribe(UnitDeleted));
+            // Feature tools (rocks, boulders, iron, marsh, oil) write cells during the
+            // engine tick; compare the watched cells at each later editor tick.
+            engineTick = new Hook(typeof(EditorDirector).GetMethod(nameof(EditorDirector.preDLLCallActions))!, new PreDllHook(EngineTick));
             CrusaderLibrary.Instance.LibraryLoaded += NativeLoaded;
         }
         catch { managed.Dispose(); managed = null; throw; }
@@ -152,7 +162,7 @@ internal sealed class WorldPlacement
         catch (Exception error) { Warn(error); }
     }
     private static Scope? Current => scopes != null && scopes.Count > 0 ? scopes.Peek() : null;
-    internal bool Enter(int mapper, bool inGame, bool constructingOnly, int mouseState)
+    internal bool Enter(int mapper, int x, int y, int size, bool inGame, bool constructingOnly, int mouseState)
     {
         var scope = new Scope(); (scopes ??= new Stack<Scope>()).Push(scope);
         try
@@ -164,6 +174,7 @@ internal sealed class WorldPlacement
             scope.Command = ((Enums.eMappers)mapper).ToString();
             bool allow = Decide(scope.Command, out scope.Landscape, out string result);
             lastAction = new EditorAction { Command = scope.Command, Landscape = scope.Landscape, Stamp = Stopwatch.GetTimestamp(), Thread = Thread.CurrentThread.ManagedThreadId };
+            if (allow && scope.Landscape != null && EuropeanTools.IsFeature(scope.Command)) StartWatch(x, y, size, scope.Landscape);
             Decision(scope.Command, selected(), result);
             Interlocked.Increment(ref clicks);
             return allow;
@@ -179,6 +190,9 @@ internal sealed class WorldPlacement
         if (choice != European) { result = "native-unknown-choice"; return true; }
         var loaded = art;
         if (Ready && loaded != null && loaded.Commands.Contains(command)) { landscape = European; result = "european"; return true; }
+        // 0.3.8: rocks, animals and every vegetation tool record European even where
+        // no European art exists yet; the art follows from installed content.
+        if (Ready && EuropeanTools.IsTracked(command)) { landscape = European; result = "european-tracked"; return true; }
         // A European tool used before its art finishes loading waits rather
         // than painting Crusader cells the author did not ask for.
         if (loaded == null && loading != null && EuropeanCandidates.Contains(command)) { result = "blocked-loading"; return false; }
@@ -272,7 +286,11 @@ internal sealed class WorldPlacement
         lastObserved = key; observedLines++;
         log.LogInfo("LF_PLACE observed-cell scope_command=" + (scope?.Command ?? "none") + " landscape=" + (scope?.Landscape ?? "none") + " cleanup=" + cleanup);
     }
-    internal void Exit() { if (scopes != null && scopes.Count > 0 && scopes.Peek().Kind == ClickScope) scopes.Pop(); try { Flush(); } catch (Exception error) { Warn(error); } }
+    internal void Exit()
+    {
+        if (scopes != null && scopes.Count > 0 && scopes.Peek().Kind == ClickScope) scopes.Pop();
+        try { if (watches.Count > 0) DiffWatches(); Flush(); } catch (Exception error) { Warn(error); }
+    }
     internal void SetMission(bool active, bool editorMode)
     {
         missionActive = active; editor = active && editorMode;
@@ -291,7 +309,8 @@ internal sealed class WorldPlacement
         if (loading == null)
         {
             var content = FrameworkPlugin.Content!;
-            loading = new WorldArtLoad(content.EditorPackDirectory, content.WorldDefinitionHash, ManagedHash, content.CreateImageReader(), message => log.LogInfo(message));
+            var named = content.SpritesNamed(name => NamedFamilies.Family(name) != null);
+            loading = new WorldArtLoad(content.EditorPackDirectory, content.WorldDefinitionHash, ManagedHash, content.CreateImageReader(), message => log.LogInfo(message), named);
             try { LandscapeLoadDriver.Begin(PumpArt, StopArt); }
             catch { StopArt(); throw; }
         }
@@ -301,15 +320,25 @@ internal sealed class WorldPlacement
     {
         var job = loading; if (job == null) return false;
         bool keep = job.Pump();
-        if (!keep)
+        bool changed = false;
+        if (art == null && job.Result != null)
         {
-            art = job.Result; loadFailure = job.Failure; loading = null;
+            // Ground and trees publish first; named families keep loading into the same art.
+            art = job.Result; changed = true;
             PreparedFrames = job.Count; PreparationSlices = job.Slices; PreparationMaximumSlice = job.MaximumSliceMilliseconds;
-            if (art != null && missionActive && refreshAfterLoad == sceneEpoch)
+            if (missionActive && refreshAfterLoad == sceneEpoch)
                 try { TilemapManager.instance?.triggerTMFullRefresh(); } catch (Exception error) { Warn(error); }
             refreshAfterLoad = -1;
         }
-        try { PreparationChanged?.Invoke(); } catch (Exception error) { Warn(error); }
+        if (!keep)
+        {
+            loadFailure = job.Failure; loading = null; NamedReady = job.NamedComplete;
+            if (art == null) changed = true;
+            // Structures, rocks and features now have their SH1 frames: redraw once.
+            else if (missionActive) try { TilemapManager.instance?.triggerTMFullRefresh(); } catch (Exception error) { Warn(error); }
+            refreshAfterLoad = -1;
+        }
+        if (changed) try { PreparationChanged?.Invoke(); } catch (Exception error) { Warn(error); }
         return keep;
     }
     private void StopArt()
@@ -355,9 +384,24 @@ internal sealed class WorldPlacement
         try
         {
             var tile = GameMap.instance.getMapTile(location.x, location.y);
-            if (tile == null || tile.debugTileImage != null || state.Ground(tile.gameMapX, tile.gameMapY) != European) return;
+            if (tile == null || tile.debugTileImage != null) return;
+            int cellX = tile.gameMapX, cellY = tile.gameMapY;
             Sprite? imported = null;
-            if (location.z == 0 && frames.TryGetValue(tile, out var frame)) imported = art.For(frame.Group, frame.Image);
+            if (location.z == 0 && frames.TryGetValue(tile, out var frame) && NamedFamilies.IsStructureGroup(frame.Group))
+            {
+                // Buildings follow the ground bordering their footprint; walls follow
+                // the wall they connect to (0.3.8). Decided once, then remembered.
+                if (StructureLandscape(cellX, cellY) != European) return;
+                imported = art.For(output.sprite);
+                if (imported == null) { unmappedStructures++; return; }
+                output.sprite = imported; tile.mirrorTileImage = imported;
+                routedStructures++;
+                return;
+            }
+            if (location.z == 0 && wallsSeen && frames.TryGetValue(tile, out var plain) && !NamedFamilies.IsStructureGroup(plain.Group) && state.WallAt(cellX, cellY) != null)
+                state.RemoveWall(cellX, cellY); // the wall at this cell is gone
+            if (state.Ground(cellX, cellY) != European) return;
+            if (location.z == 0 && frames.TryGetValue(tile, out frame)) imported = art.For(frame.Group, frame.Image) ?? art.For(output.sprite);
             else if (location.z == 1) imported = art.For(tile.lastChevronFile, tile.lastChevronImage) ?? art.For(output.sprite);
             if (imported != null)
             {
@@ -375,14 +419,27 @@ internal sealed class WorldPlacement
     internal void DrawObject(SpriteRenderer renderer, int file, int image, int colour, bool alternate, int chopFeet, int transparency, GameMap map, int drawId, int x, int y)
     {
         SpriteMapping.SetBodySprite(renderer, file, image, colour, alternate, chopFeet, transparency);
-        var binding = renderer.GetComponent<LandscapeWorldSprite>();
-        if (file != 70 && file != 30 && file != 31) { if (binding != null) binding.Owner = null; return; }
+        Bind(renderer, file, image, map, drawId, x, y, NamedFamilies.IsVegetationFile(file) ? LandscapeWorldSprite.Vegetation
+            : NamedFamilies.IsFeatureFile(file) ? LandscapeWorldSprite.Feature : -1);
+    }
+    /// <summary>Unit body sprites (addUpdateChimp): animals keep the landscape recorded at placement.</summary>
+    internal void DrawUnit(SpriteRenderer renderer, int file, int image, int colour, bool alternate, int chopFeet, int transparency, GameMap map, int drawId, int x, int y)
+    {
+        SpriteMapping.SetBodySprite(renderer, file, image, colour, alternate, chopFeet, transparency);
+        Bind(renderer, file, image, map, drawId, x, y, NamedFamilies.IsAnimalFile(file) ? LandscapeWorldSprite.Unit
+            : NamedFamilies.IsFeatureFile(file) ? LandscapeWorldSprite.Feature : -1);
+    }
+    private void Bind(SpriteRenderer renderer, int file, int image, GameMap map, int drawId, int x, int y, int kind)
+    {
+        renderer.TryGetComponent<LandscapeWorldSprite>(out var binding);
+        if (kind < 0) { if (binding != null) binding.Owner = null; return; }
         binding ??= renderer.gameObject.AddComponent<LandscapeWorldSprite>();
+        binding.Kind = kind;
         bool newLifetime = !ReferenceEquals(binding.Owner, this) || binding.SceneEpoch != sceneEpoch || binding.DrawId != drawId || binding.File != file;
         binding.Owner = this; binding.Renderer = renderer; binding.Map = map;
         binding.X = x; binding.Y = y; binding.File = file; binding.Frame = image; binding.DrawId = drawId;
         binding.SceneEpoch = sceneEpoch;
-        if (newLifetime || binding.MetadataEpoch != metadataEpoch) CaptureObjectStyle(binding);
+        if (newLifetime || binding.MetadataEpoch != metadataEpoch || binding.IdentityEpoch != identityEpoch) CaptureObjectStyle(binding);
         binding.AppliedSprite = null;
     }
     internal void DetachObject(GameSprite value)
@@ -392,10 +449,16 @@ internal sealed class WorldPlacement
     }
     private void CaptureObjectStyle(LandscapeWorldSprite binding)
     {
-        binding.MetadataEpoch = metadataEpoch; binding.Landscape = Identity.NativeLandscape;
+        binding.MetadataEpoch = metadataEpoch; binding.IdentityEpoch = identityEpoch; binding.Landscape = Identity.NativeLandscape;
+        if (binding.Kind == LandscapeWorldSprite.Unit)
+        {
+            // The draw list object id of a unit is its native unit id (checked by the self-test).
+            if (TryUnit(binding.DrawId, out var unit)) binding.Landscape = state.UnitLandscape(binding.DrawId, unit.r_GlobalId) ?? Identity.NativeLandscape;
+            return;
+        }
         var tile = binding.Map?.getMapTile(binding.X, binding.Y); if (tile == null) return;
-        ushort kind = binding.File == 70 ? (ushort)2 : binding.File == 30 ? (ushort)3 : (ushort)1;
-        binding.Landscape = state.ObjectAt(tile.gameMapX, tile.gameMapY, kind)?.Landscape ?? Identity.NativeLandscape;
+        if (binding.Kind == LandscapeWorldSprite.Feature) { binding.Landscape = GroundAround(tile.gameMapX, tile.gameMapY); return; }
+        binding.Landscape = state.ObjectAtCell(tile.gameMapX, tile.gameMapY)?.Landscape ?? Identity.NativeLandscape;
     }
     internal void DrawGhost(SpriteRenderer renderer, int file, int image, int colour, bool alternate, int chopFeet, int transparency)
     {
@@ -411,24 +474,290 @@ internal sealed class WorldPlacement
         try
         {
             if (binding.SceneEpoch != sceneEpoch) return;
-            if (binding.MetadataEpoch != metadataEpoch) CaptureObjectStyle(binding);
+            if (binding.MetadataEpoch != metadataEpoch || binding.IdentityEpoch != identityEpoch) CaptureObjectStyle(binding);
             if (binding.Landscape != European)
             {
                 if (binding.AppliedSprite != null && binding.Renderer.sprite == binding.AppliedSprite)
                 { binding.Renderer.sprite = binding.PreviousSprite; binding.Renderer.sharedMaterial = binding.PreviousMaterial; binding.Renderer.color = binding.PreviousColor; }
                 binding.AppliedSprite = null; return;
             }
-            Sprite? sprite = art.For(binding.File, EuropeanTools.ObjectFrame(binding.File, binding.Frame));
-            if (sprite == null) { Warn(new InvalidOperationException("European object frame unavailable; identity retained: " + binding.File + "/" + binding.Frame)); return; }
             var renderer = binding.Renderer;
-            if (renderer.sprite != binding.AppliedSprite)
+            if (renderer.sprite != binding.AppliedSprite || binding.AppliedSprite == null)
             { binding.PreviousSprite = renderer.sprite; binding.PreviousMaterial = renderer.sharedMaterial; binding.PreviousColor = renderer.color; }
+            bool tree = binding.File == 70 || binding.File == 30 || binding.File == 31;
+            // Trees use the frame-keyed world art; other families map the native sprite by name.
+            Sprite? sprite = tree ? art.For(binding.File, EuropeanTools.ObjectFrame(binding.File, binding.Frame)) : art.For(binding.PreviousSprite);
+            if (sprite == null)
+            {
+                if (tree) Warn(new InvalidOperationException("European object frame unavailable; identity retained: " + binding.File + "/" + binding.Frame));
+                else unmappedObjects++;
+                return;
+            }
             renderer.sprite = sprite; renderer.sharedMaterial = art.Material;
             renderer.color = new Color(1, 1, 1, binding.PreviousColor.a); binding.AppliedSprite = sprite;
             routedObjects++;
+            if (binding.Kind == LandscapeWorldSprite.Unit) routedUnits++;
+            else if (binding.Kind == LandscapeWorldSprite.Feature) routedFeatures++;
             if (!spriteReported) { spriteReported = true; log.LogInfo("Landscape first stored European object sprite routed before camera draw."); }
         }
         catch (Exception error) { Warn(error); }
+    }
+    // ---- 0.3.8: animals ----------------------------------------------------------
+    private volatile int identityEpoch;
+    private int unitsAccepted, routedUnits, routedFeatures, routedStructures, unmappedStructures, unmappedObjects, featureCells, unitLines;
+    internal int UnitsAccepted => unitsAccepted;
+    internal int RoutedUnits => routedUnits;
+    internal int RoutedFeatures => routedFeatures;
+    internal int RoutedStructures => routedStructures;
+    internal int UnmappedStructures => unmappedStructures;
+    internal int UnmappedObjects => unmappedObjects;
+    internal int FeatureCells => featureCells;
+    internal bool NamedReady { get; private set; }
+    internal string NamedSummary
+    {
+        get
+        {
+            var current = art; if (current == null) return "art not loaded";
+            var text = new System.Text.StringBuilder("named_frames=" + current.NamedFrames);
+            foreach (var pair in current.NamedStats) text.Append(' ').Append(pair.Key).Append('=').Append(pair.Value[0]).Append('/').Append(pair.Value[1]).Append('/').Append(pair.Value[2]);
+            return text.ToString();
+        }
+    }
+    internal string? UnitLandscapeAt(int id) => TryUnit(id, out var unit) ? state.UnitLandscape(id, unit.r_GlobalId) : null;
+    internal string? BuildingLandscapeAt(int id) => TryBuilding(id, out var building) ? state.BuildingLandscape(id, building.r_GlobalId) : null;
+    internal string? WallLandscapeAt(int x, int y) => state.WallAt(x, y);
+    internal string? VegetationAt(int x, int y) => state.ObjectAtCell(x, y)?.Landscape;
+    internal int StructureIdAt(int x, int y) => StructureId(x, y);
+    internal int UnitRecords => state.UnitCount;
+    internal int BuildingRecords => state.BuildingCount;
+    internal int WallRecords => state.WallCount;
+    /// <summary>Self-test: the drawn tile frame (group/image) and whether it is a structure frame, at a game cell.</summary>
+    internal string TileFrameAt(int x, int y)
+    {
+        var tile = MapTile(x, y);
+        return tile != null && frames.TryGetValue(tile, out var frame) ? frame.Group + "/" + frame.Image : "none";
+    }
+    private static readonly HashSet<int> AnimalTypes = BuildAnimalTypes();
+    private static HashSet<int> BuildAnimalTypes()
+    {
+        var result = new HashSet<int>();
+        foreach (string name in new[] { "DEER", "LION", "RABBIT", "CAMEL", "CROW", "SEAGULL", "GOAT", "HYENA", "CROCODILE", "CONDOR" })
+            if (Enum.TryParse<eChimps>("CHIMP_TYPE_" + name, out var value)) result.Add((int)value);
+        return result;
+    }
+    private void Animal(EventHookPhase phase, int mapper)
+    {
+        try
+        {
+            if (phase == EventHookPhase.Pre)
+            {
+                var scope = new Scope { Kind = AnimalScope, Command = ((Enums.eMappers)mapper).ToString() };
+                if (editor) Decide(scope.Command, out scope.Landscape, out _);
+                (scopes ??= new Stack<Scope>()).Push(scope);
+            }
+            else if (scopes != null && scopes.Count > 0 && scopes.Peek().Kind == AnimalScope) scopes.Pop();
+        }
+        catch (Exception error) { Warn(error); }
+    }
+    private void UnitCreated(UnitCreateEventArgs e)
+    {
+        try
+        {
+            if (e.Phase != EventHookPhase.Post || e.ReturnValue <= 0 || e.ReturnValue > int.MaxValue || invalidMetadata != null || !AnimalTypes.Contains((int)e.UnitType)) return;
+            int id = (int)e.ReturnValue;
+            if (!TryUnit(id, out var unit)) return;
+            Scope? scope = Current;
+            string? landscape = scope != null && (scope.Kind == AnimalScope || EuropeanTools.IsAnimal(scope.Command)) ? scope.Landscape : null;
+            bool born = false;
+            // Animals born on the map take their parent's landscape: the nearest
+            // recorded animal of the same kind within three tiles.
+            if (landscape == null) { landscape = Offspring(unit); born = landscape != null; }
+            if (landscape == null) return;
+            state.AcceptUnit(id, unit.r_GlobalId, (ushort)unit.r_UnitChimp, landscape);
+            Interlocked.Increment(ref identityEpoch);
+            if (landscape == European) Interlocked.Increment(ref unitsAccepted);
+            if (unitLines < 20)
+            {
+                unitLines++;
+                log.LogInfo("LF_PLACE unit id=" + id + " global=" + unit.r_GlobalId + " type=" + unit.r_UnitChimp + " at=" + e.WorldTileX + "," + e.WorldTileY
+                    + " landscape=" + landscape + (born ? " inherited=true" : "") + " command=" + (scope?.Command ?? "none"));
+            }
+        }
+        catch (Exception error) { Warn(error); }
+    }
+    private readonly Dictionary<uint, uint> deletingUnits = new();
+    private void UnitDeleted(UnitDeleteEventArgs e)
+    {
+        try
+        {
+            if (e.UnitId == 0 || e.UnitId > int.MaxValue) return;
+            if (e.Phase == EventHookPhase.Pre) { if (TryUnit((int)e.UnitId, out var unit)) deletingUnits[e.UnitId] = unit.r_GlobalId; }
+            else if (deletingUnits.TryGetValue(e.UnitId, out uint global)) { deletingUnits.Remove(e.UnitId); state.RemoveUnit((int)e.UnitId, global); }
+        }
+        catch (Exception error) { Warn(error); }
+    }
+    private string? Offspring(GameUnit unit)
+    {
+        if (state.UnitCount == 0) return null;
+        foreach (var record in state.SnapshotUnits())
+        {
+            if (record.Kind != (ushort)unit.r_UnitChimp || !TryUnit(record.Id, out var parent) || parent.r_GlobalId != record.GlobalId) continue;
+            if (Math.Abs(parent.r_CurrentTilePositionX - unit.r_CurrentTilePositionX) <= 3 && Math.Abs(parent.r_CurrentTilePositionY - unit.r_CurrentTilePositionY) <= 3)
+                return record.Landscape;
+        }
+        return null;
+    }
+    private static bool TryUnit(int id, out GameUnit unit)
+    {
+        unit = default;
+        var span = GameUnitManagerAPI.Instance.GetUnitsAsSpan();
+        if (id < 1 || id > span.Length) return false;
+        unit = span[id - 1]; // native ids are one-based (GameUnitManagerAPI.TryGetUnitById)
+        return unit.r_GlobalId != 0 && unit.r_AliveState != AliveState.None && unit.r_AliveState != AliveState.MarkedForDeletion;
+    }
+
+    // ---- 0.3.8: buildings and walls -------------------------------------------------
+    private bool wallsSeen;
+    private int structureLines;
+    private static bool TryBuilding(int id, out GameBuilding building)
+    {
+        building = default;
+        var span = GameBuildingManagerAPI.Instance.GetBuildingsAsSpan();
+        if (id < 1 || id > span.Length) return false;
+        building = span[id - 1]; // one-based (GameBuildingManagerAPI.TryGetBuildingById)
+        return building.r_GlobalId != 0 && building.r_AliveState != AliveState.None && building.r_AliveState != AliveState.MarkedForDeletion;
+    }
+    private static int StructureId(int x, int y)
+    {
+        if (x < 0 || y < 0 || x >= PlacementState.Extent || y >= PlacementState.Extent) return 0;
+        var tiles = GameTileManagerAPI.Instance;
+        int tileId = tiles.GetTileId(x, y);
+        var layer = tiles.GetStructureLayer();
+        return tileId >= 0 && tileId < layer.Length ? layer[tileId] : 0;
+    }
+    private static GameMapTile? MapTile(int x, int y)
+    {
+        var map = GameMap.instance; if (map == null) return null;
+        map.mapGameTileToTilemapCoord(x, y, out int tx, out int ty);
+        var tile = map.getMapTile(tx, ty);
+        return tile != null && tile.gameMapX == x && tile.gameMapY == y ? tile : null;
+    }
+    private bool IsWallCell(int x, int y)
+    {
+        var tile = MapTile(x, y);
+        return tile != null && frames.TryGetValue(tile, out var frame) && NamedFamilies.IsStructureGroup(frame.Group) && StructureId(x, y) == 0;
+    }
+    /// <summary>Landscape of the building or wall drawn at a cell (Unity thread).</summary>
+    private string StructureLandscape(int x, int y)
+    {
+        int id = StructureId(x, y);
+        if (id > 0 && TryBuilding(id, out var building))
+        {
+            string? known = state.BuildingLandscape(id, building.r_GlobalId);
+            if (known != null) return known;
+            int size = (int)building.r_OccupyTileGridSize; if (size < 1 || size > 32) size = 1;
+            string decided = EuropeanTools.RingMajority(state.Ground, building.r_TilePositionXBegin, building.r_TilePositionYBegin, size, size, Identity.NativeLandscape);
+            state.AcceptBuilding(id, building.r_GlobalId, (ushort)building.r_BuildingType, decided);
+            if (structureLines < 30)
+            {
+                structureLines++;
+                log.LogInfo("LF_PLACE building id=" + id + " type=" + building.r_BuildingType + " begin=" + building.r_TilePositionXBegin + "," + building.r_TilePositionYBegin
+                    + " size=" + size + " cell=" + x + "," + y + " landscape=" + decided);
+            }
+            return decided;
+        }
+        string? wall = state.WallAt(x, y);
+        if (wall != null) return wall;
+        // A newly seen wall: take the whole connected group of undecided wall cells
+        // at once, so a long new segment decides together (EuropeanTools.WallGroup).
+        var group = new List<(int X, int Y)>(); var seen = new HashSet<int>(); var queue = new Queue<(int X, int Y)>();
+        queue.Enqueue((x, y)); seen.Add(x | (y << 16));
+        while (queue.Count > 0 && group.Count < 4096)
+        {
+            var cell = queue.Dequeue(); group.Add(cell);
+            for (int dx = -1; dx <= 1; dx++)
+                for (int dy = -1; dy <= 1; dy++)
+                {
+                    int nx = cell.X + dx, ny = cell.Y + dy;
+                    if ((dx == 0 && dy == 0) || nx < 0 || ny < 0 || nx >= PlacementState.Extent || ny >= PlacementState.Extent || !seen.Add(nx | (ny << 16))) continue;
+                    if (state.WallAt(nx, ny) == null && IsWallCell(nx, ny)) queue.Enqueue((nx, ny));
+                }
+        }
+        string style = EuropeanTools.WallGroup(group, state.WallAt, state.Ground, Identity.NativeLandscape);
+        foreach (var cell in group) state.AcceptWall(cell.X, cell.Y, style);
+        wallsSeen = true;
+        if (structureLines < 30)
+        { structureLines++; log.LogInfo("LF_PLACE wall cells=" + group.Count + " first=" + x + "," + y + " landscape=" + style); }
+        return style;
+    }
+    /// <summary>Ground rule for one-tile features: the 3x3 block around the cell votes, majority wins.</summary>
+    private string GroundAround(int x, int y)
+    {
+        int european = 0, total = 0;
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+            {
+                int nx = x + dx, ny = y + dy;
+                if (nx < 0 || ny < 0 || nx >= PlacementState.Extent || ny >= PlacementState.Extent) continue;
+                total++; if (state.Ground(nx, ny) == European) european++;
+            }
+        return european * 2 > total ? European : Identity.NativeLandscape;
+    }
+
+    // ---- 0.3.8: feature tools (rocks, boulders, iron, marsh, oil) ------------------
+    private sealed class FeatureWatch { internal int X0, Y0, X1, Y1, Ticks; internal string Landscape = ""; internal int[] Values = null!; }
+    private readonly List<FeatureWatch> watches = new(); // engine thread only
+    private delegate void PreDllOrig(EditorDirector self, ref int x, ref int y);
+    private delegate void PreDllHook(PreDllOrig orig, EditorDirector self, ref int x, ref int y);
+    private Hook? engineTick;
+    private void EngineTick(PreDllOrig orig, EditorDirector self, ref int x, ref int y)
+    {
+        if (watches.Count > 0) { try { DiffWatches(); Flush(); } catch (Exception error) { Warn(error); } }
+        orig(self, ref x, ref y);
+    }
+    private void StartWatch(int x, int y, int size, string landscape)
+    {
+        if (watches.Count >= 64) return;
+        int radius = Math.Max(1, size) + 5;
+        var watch = new FeatureWatch { X0 = Math.Max(0, x - radius), Y0 = Math.Max(0, y - radius),
+            X1 = Math.Min(PlacementState.Extent - 1, x + radius), Y1 = Math.Min(PlacementState.Extent - 1, y + radius), Ticks = 4, Landscape = landscape };
+        watch.Values = new int[(watch.X1 - watch.X0 + 1) * (watch.Y1 - watch.Y0 + 1) * 4];
+        Sample(watch, compare: false);
+        watches.Add(watch);
+    }
+    private void DiffWatches()
+    {
+        for (int i = watches.Count - 1; i >= 0; i--)
+        {
+            var watch = watches[i];
+            Sample(watch, compare: true);
+            if (--watch.Ticks <= 0) watches.RemoveAt(i);
+        }
+    }
+    /// <summary>Graphic, logic, macro and height layers of the watched cells; a changed cell takes the tool's landscape.</summary>
+    private void Sample(FeatureWatch watch, bool compare)
+    {
+        var tiles = GameTileManagerAPI.Instance;
+        var gfx = tiles.GetGfxLayer(); var logic = tiles.GetLogicLayer(); var macro = tiles.GetMacroLayer(); var height = tiles.GetHeightLayer();
+        int index = 0;
+        for (int y = watch.Y0; y <= watch.Y1; y++)
+            for (int x = watch.X0; x <= watch.X1; x++, index += 4)
+            {
+                int id = tiles.GetTileId(x, y);
+                bool valid = id >= 0 && id < gfx.Length && id < logic.Length && id < macro.Length && id < height.Length;
+                int a = valid ? gfx[id] : 0, b = valid ? logic[id] : 0, c = valid ? macro[id] : 0, d = valid ? height[id] : 0;
+                if (compare && valid && (watch.Values[index] != a || watch.Values[index + 1] != b || watch.Values[index + 2] != c || watch.Values[index + 3] != d))
+                {
+                    if (state.Ground(x, y) != watch.Landscape)
+                    {
+                        state.AcceptGround(x, y, watch.Landscape);
+                        Interlocked.Increment(ref featureCells);
+                        for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++)
+                            if (x + dx >= 0 && y + dy >= 0 && x + dx < PlacementState.Extent && y + dy < PlacementState.Extent) dirty.Add((x + dx) | ((y + dy) << 16));
+                    }
+                }
+                watch.Values[index] = a; watch.Values[index + 1] = b; watch.Values[index + 2] = c; watch.Values[index + 3] = d;
+            }
     }
     private static bool IsTreeCommand(string command) => command == "MAPPER_OAK" || command == "MAPPER_PINE" || command == "MAPPER_CHESTNUT";
     private void RebindLoadedObjects()
@@ -449,6 +778,14 @@ internal sealed class WorldPlacement
         foreach (var value in state.SnapshotObjects())
             if (live.TryGetValue((value.X, value.Y, value.Kind), out uint global) && global != 0)
                 state.RebindObject(value.X, value.Y, value.Kind, value.GlobalId, global);
+        // Units and buildings: same native id and type after load keeps the record.
+        foreach (var value in state.SnapshotUnits())
+            if (TryUnit(value.Id, out var unit) && (ushort)unit.r_UnitChimp == value.Kind && unit.r_GlobalId != value.GlobalId)
+                state.RebindUnit(value.Id, value.GlobalId, unit.r_GlobalId);
+        foreach (var value in state.SnapshotBuildings())
+            if (TryBuilding(value.Id, out var building) && (ushort)building.r_BuildingType == value.Kind && building.r_GlobalId != value.GlobalId)
+                state.RebindBuilding(value.Id, value.GlobalId, building.r_GlobalId);
+        Interlocked.Increment(ref identityEpoch);
     }
     private static unsafe bool TrySlot(long nativeSlot, out GameVegetation result)
     {

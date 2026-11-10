@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 
@@ -19,7 +20,9 @@ internal sealed class WorldArtLoad : IDisposable
     private int stallReports;
     private long nextReport;
     private bool disposed;
+    /// <summary>Published after the world rows (ground, trees); named families keep loading into it.</summary>
     internal EuropeanWorldArt? Result { get; private set; }
+    internal bool NamedComplete { get; private set; }
     internal Exception? Failure { get; private set; }
     internal int Count => files.Consumed;
     internal int Total => data.Total;
@@ -27,11 +30,12 @@ internal sealed class WorldArtLoad : IDisposable
     internal double MaximumSliceMilliseconds { get; private set; }
     internal string Status => "Loading European resources: " + Count + "/" + (Total == 0 ? "?" : Total.ToString()) + ". You can switch back to Crusader.";
     internal WorldArtLoad(string editor, string hash, string gameHash,
-        Func<string, (ImportedResource Resource, byte[] Bytes)> reader, Action<string> report)
+        Func<string, (ImportedResource Resource, byte[] Bytes)> reader, Action<string> report,
+        IReadOnlyList<(string Id, string Name)>? named = null)
     {
         this.report = report;
-        report("LF_LOAD stage=world-start queue_capacity=8 max_images_per_frame=4 target_slice_ms=3");
-        files = new BackgroundLoad<WorldFrameData>(() => data.Read(editor, hash, gameHash, reader));
+        report("LF_LOAD stage=world-start queue_capacity=16 max_images_per_frame=8 target_slice_ms=3 named=" + (named?.Count ?? 0));
+        files = new BackgroundLoad<WorldFrameData>(() => data.Read(editor, hash, gameHash, reader, named), 16);
         watchdog = new Timer(_ => {
             long since = Interlocked.Read(ref busySince);
             if (since == 0 || Interlocked.CompareExchange(ref stallReports, 0, 0) >= 30) return;
@@ -51,12 +55,20 @@ internal sealed class WorldArtLoad : IDisposable
         var slice = Stopwatch.StartNew();
         try
         {
-            if (clock.ElapsedMilliseconds > 120000) throw new TimeoutException("European resource preparation exceeded two minutes.");
+            if (clock.ElapsedMilliseconds > 300000) throw new TimeoutException("European resource preparation exceeded five minutes.");
             files.Pump(row => {
+                if (row.Group == WorldFrameData.PhaseEnd)
+                {
+                    // Ground and trees are complete: publish them now; named families follow.
+                    candidate.Complete(data.Commands);
+                    Result = candidate;
+                    report("LF_LOAD stage=world-ready frames=" + Count + " bytes=" + data.Bytes + " slices=" + Slices + " elapsed_ms=" + clock.ElapsedMilliseconds + " max_slice_ms=" + MaximumSliceMilliseconds.ToString("F2", System.Globalization.CultureInfo.InvariantCulture));
+                    return;
+                }
                 currentFrame = row.Name; Interlocked.Exchange(ref busySince, Stopwatch.GetTimestamp());
-                try { candidate.Add(row); }
+                try { if (row.Group == WorldFrameData.NamedRow) candidate.AddNamed(row, row.Family); else candidate.Add(row); }
                 finally { Interlocked.Exchange(ref busySince, 0); }
-            });
+            }, 8);
             Slices++; MaximumSliceMilliseconds = Math.Max(MaximumSliceMilliseconds, slice.Elapsed.TotalMilliseconds);
             if (clock.ElapsedMilliseconds >= nextReport)
             {
@@ -65,9 +77,12 @@ internal sealed class WorldArtLoad : IDisposable
             }
             if (!files.Complete) return true;
             if (files.Failure != null) throw new InvalidOperationException("World resource reader failed.", files.Failure);
-            candidate.Complete(data.Commands);
-            Result = candidate;
-            report("LF_LOAD stage=world-ready frames=" + Count + " bytes=" + data.Bytes + " slices=" + Slices + " elapsed_ms=" + clock.ElapsedMilliseconds + " max_slice_ms=" + MaximumSliceMilliseconds.ToString("F2", System.Globalization.CultureInfo.InvariantCulture));
+            if (Result == null) throw new InvalidOperationException("World resource reader ended before the world rows completed.");
+            NamedComplete = true;
+            var families = new System.Text.StringBuilder();
+            foreach (var pair in candidate.NamedStats) families.Append(' ').Append(pair.Key).Append('=').Append(pair.Value[0]).Append('/').Append(pair.Value[1]).Append('/').Append(pair.Value[2]);
+            report("LF_LOAD stage=named-ready frames=" + candidate.NamedFrames + " of=" + data.NamedTotal + " elapsed_ms=" + clock.ElapsedMilliseconds + " families(drawn/size-mismatch/no-native):" + families);
+            foreach (string sample in candidate.NamedMismatchSamples) report("LF_LOAD stage=named-size-mismatch " + sample);
             Dispose(); return false;
         }
         catch (Exception error)

@@ -87,6 +87,7 @@ static class Program
         Console.WriteLine($"Core contracts passed: {count} assertions.");
         EditorChecks.Run();
         SkinChecks.Run();
+        RuleChecks.Run();
         ContentChecks.Run();
         ContentDiagnostics();
         PlacementChecks.Run();
