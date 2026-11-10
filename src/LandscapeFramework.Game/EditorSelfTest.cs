@@ -161,48 +161,57 @@ internal sealed class EditorSelfTest
                     Note("screen centre tile " + centreX + "," + centreY);
                     if (vm.MEMode != 0) vm.MEMode = 0;
                     vm.HUDmain.SetupNewMEScreen(3);
-                    Next(3, 60, 1500); return true;
-                case 3:
-                    Shot("01-crusader-texture-menu"); vm.HUDmain.SetupNewMEScreen(5); Next(4, 60, 1000); return true;
-                case 4:
-                    Shot("02-crusader-vegetation-menu");
+                    Next(3, 60, 3000); return true;
+                // Screens: switch in one tick, capture in a later one (a capture
+                // runs at the end of the frame it was requested in).
+                case 3: Shot("01-crusader-texture-menu"); Next(4, 60, 400); return true;
+                case 4: vm.HUDmain.SetupNewMEScreen(5); Next(5, 60, 1000); return true;
+                case 5: Shot("02-crusader-vegetation-menu"); Next(6, 60, 400); return true;
+                case 6:
                     Check("dropdown selects European through its handler", ui.SelectForTest(1) && ui.SelectedId == WorldPlacement.European, ui.SelectedId);
-                    vm.HUDmain.SetupNewMEScreen(3); Next(5, 60, 1500); return true;
-                case 5:
+                    vm.HUDmain.SetupNewMEScreen(3); Next(7, 60, 1500); return true;
+                case 7:
                 {
                     var skin = ui.DescribeSkin();
                     int shown = skin.Count(line => line.EndsWith("sh1_icon=True", StringComparison.Ordinal));
                     Check("European editor buttons show SH1 icons", skin.Count > 0 && shown == skin.Count, shown + "/" + skin.Count + " (skinned " + ui.SkinnedSlots + ", missing " + ui.SkinMissing + ")");
                     foreach (string line in skin) Note("  skin " + line);
-                    Shot("03-european-texture-menu"); vm.HUDmain.SetupNewMEScreen(5); Next(6, 60, 1000); return true;
+                    Shot("03-european-texture-menu"); Next(8, 60, 400); return true;
                 }
-                case 6: Shot("04-european-vegetation-menu"); vm.HUDmain.SetupNewMEScreen(1); Next(7, 60, 1000); return true;
-                case 7: Shot("05-european-terrain-menu"); vm.HUDmain.SetupNewMEScreen(4); Next(8, 60, 1000); return true;
-                case 8: Shot("06-european-water-menu"); vm.HUDmain.SetupNewMEScreen(6); Next(9, 60, 1000); return true;
-                case 9: Shot("07-european-rocks-menu"); vm.HUDmain.SetupNewMEScreen(2); Next(10, 60, 1000); return true;
-                case 10:
-                    Shot("08-european-animals-menu");
+                case 8: vm.HUDmain.SetupNewMEScreen(5); Next(9, 60, 1000); return true;
+                case 9: Shot("04-european-vegetation-menu"); Next(10, 60, 400); return true;
+                case 10: vm.HUDmain.SetupNewMEScreen(1); Next(11, 60, 1000); return true;
+                case 11: Shot("05-european-terrain-menu"); Next(12, 60, 400); return true;
+                case 12: vm.HUDmain.SetupNewMEScreen(4); Next(13, 60, 1000); return true;
+                case 13: Shot("06-european-water-menu"); Next(14, 60, 400); return true;
+                case 14: vm.HUDmain.SetupNewMEScreen(6); Next(15, 60, 1000); return true;
+                case 15: Shot("07-european-rocks-menu"); Next(16, 60, 400); return true;
+                case 16: vm.HUDmain.SetupNewMEScreen(2); Next(17, 60, 1000); return true;
+                case 17: Shot("08-european-animals-menu"); Next(18, 60, 400); return true;
+                case 18:
                     vm.HUDmain.SetupNewMEScreen(3);
                     // European paint, one tool per spot around the screen centre.
                     Paint("MAPPER_GRASS", -9, -6, 3, WorldPlacement.European);
-                    Next(11, 60, 300); return true;
-                case 11: Paint("MAPPER_LAND", -3, -6, 3, WorldPlacement.European); Next(12, 60, 300); return true;
-                case 12: Paint("MAPPER_DIRT", 3, -6, 3, WorldPlacement.European); Next(13, 60, 300); return true;
-                case 13: Paint("MAPPER_SCRUB", 9, -6, 3, WorldPlacement.European); Next(14, 60, 300); return true;
-                case 14: Paint("MAPPER_SCRUBGRASS", -9, 2, 3, WorldPlacement.European); Next(15, 60, 300); return true;
-                case 15: Paint("MAPPER_DUNES", -3, 2, 3, WorldPlacement.European); Next(16, 60, 300); return true;
-                case 16: Paint("MAPPER_BEACH", 3, 2, 3, WorldPlacement.European); Next(17, 60, 300); return true;
-                case 17: Paint("MAPPER_GRASS", 0, 10, 4, WorldPlacement.European); Next(18, 60, 300); return true;
-                case 18: Paint("MAPPER_OAK", -2, 10, 1, ""); Next(19, 60, 300); return true;
-                case 19: Paint("MAPPER_PINE", 0, 10, 1, ""); Next(20, 60, 300); return true;
-                case 20: Paint("MAPPER_CHESTNUT", 2, 10, 1, ""); Next(21, 60, 300); return true;
-                case 21:
-                    // The same grass tool with Crusader selected, for comparison.
+                    Next(19, 60, 300); return true;
+                case 19: Paint("MAPPER_LAND", -3, -6, 3, WorldPlacement.European); Next(20, 60, 300); return true;
+                case 20: Paint("MAPPER_DIRT", 3, -6, 3, WorldPlacement.European); Next(21, 60, 300); return true;
+                case 21: Paint("MAPPER_SCRUB", 9, -6, 3, WorldPlacement.European); Next(22, 60, 300); return true;
+                case 22: Paint("MAPPER_SCRUBGRASS", -9, 2, 3, WorldPlacement.European); Next(23, 60, 300); return true;
+                case 23: Paint("MAPPER_DUNES", -3, 2, 3, WorldPlacement.European); Next(24, 60, 300); return true;
+                case 24: Paint("MAPPER_BEACH", 3, 2, 3, WorldPlacement.European); Next(25, 60, 300); return true;
+                case 25: Paint("MAPPER_GRASS", 0, 12, 4, WorldPlacement.European); Next(26, 60, 300); return true;
+                // Trees need free tiles around them; keep them four tiles apart.
+                case 26: Paint("MAPPER_OAK", -4, 12, 1, ""); Next(27, 60, 300); return true;
+                case 27: Paint("MAPPER_PINE", 0, 12, 1, ""); Next(28, 60, 300); return true;
+                case 28: Paint("MAPPER_CHESTNUT", 4, 12, 1, ""); Next(29, 60, 300); return true;
+                case 29:
+                    // The same tools with Crusader selected, for comparison.
                     Check("dropdown returns to Crusader", ui.SelectForTest(0) && ui.SelectedId == Core.Identity.NativeLandscape, ui.SelectedId);
-                    Next(22, 60, 500); return true;
-                case 22: Paint("MAPPER_GRASS", 9, 2, 3, Core.Identity.NativeLandscape); Next(23, 60, 300); return true;
-                case 23: Paint("MAPPER_OAK", 6, 10, 1, ""); Next(24, 60, 2500); return true;
-                case 24:
+                    Next(30, 60, 500); return true;
+                case 30: Paint("MAPPER_GRASS", 9, 2, 3, Core.Identity.NativeLandscape); Next(31, 60, 300); return true;
+                case 31: Paint("MAPPER_OAK", 8, 12, 1, ""); Next(32, 60, 2500); return true;
+                case 32: Shot("10-map-painted"); Next(33, 60, 600); return true;
+                case 33:
                 {
                     Note("counters clicks=" + world.Clicks + " brushes=" + world.Brushes + " european_ground_cells=" + world.GroundAccepted
                         + " european_trees=" + world.TreesAccepted + " routed_tiles=" + world.RoutedTiles + " routed_objects=" + world.RoutedObjects
@@ -210,20 +219,21 @@ internal sealed class EditorSelfTest
                     foreach (var check in groundChecks)
                     {
                         string actual = world.GroundAt(check.X, check.Y);
-                        Check(check.Name + " at " + check.X + "," + check.Y + " records " + Short(check.Expected), actual == check.Expected, "recorded " + Short(actual));
+                        Check(check.Name + " at " + check.X + "," + check.Y + " records " + Short(check.Expected), actual == check.Expected,
+                            "recorded " + Short(actual) + "; drawn frame " + world.FrameAt(check.X, check.Y));
                     }
                     Check("European trees recorded (oak, pine, chestnut)", world.TreesAccepted >= 3, "trees=" + world.TreesAccepted);
                     Check("European ground drawn with SH1 frames", world.RoutedTiles > 0, "routed tiles=" + world.RoutedTiles);
+                    // Objects route when a camera draws them; the shot above drew one frame.
                     Check("European trees drawn with SH1 frames", world.RoutedObjects > 0, "routed objects=" + world.RoutedObjects);
-                    Shot("10-map-painted");
-                    Next(25, 60, 500); return true;
+                    Next(34, 60, 300); return true;
                 }
-                case 25:
+                case 34:
                     // A building with European selected: must place natively.
                     Check("dropdown selects European again", ui.SelectForTest(1) && ui.SelectedId == WorldPlacement.European, ui.SelectedId);
                     vm.MEMode = 1;
-                    Next(26, 60, 1000); return true;
-                case 26:
+                    Next(35, 60, 1000); return true;
+                case 35:
                 {
                     Shot("11-european-buildings-menu");
                     EditorDirector.instance.placeBuilding(Enums.eMappers.MAPPER_HOVEL);
@@ -233,13 +243,13 @@ internal sealed class EditorSelfTest
                         !global::CrusaderDE.MainViewModel.Instance.IsMapEditorMode, constructingOnly: false, 1));
                     engineQueued++;
                     buildingsBefore = before;
-                    Next(27, 60, 2000); return true;
+                    Next(36, 60, 2000); return true;
                 }
-                case 27:
+                case 36:
                     Check("a building places while European is selected", buildings > buildingsBefore, "spawned=" + (buildings - buildingsBefore));
                     Shot("12-building-placed");
-                    Next(28, 60, 1500); return true;
-                case 28:
+                    Next(37, 60, 1500); return true;
+                case 37:
                     Finish(); return false;
             }
             return true;
@@ -257,7 +267,7 @@ internal sealed class EditorSelfTest
     private void Fail(string detail) { failures++; Note("FAIL " + detail); }
     private void Shot(string name)
     {
-        string path = Path.Combine(output, name + ".png");
+        string path = Path.Combine(output, name + ".jpg");
         shots.Add(name);
         driver?.Capture(path, message => Note("shot " + name + " " + message));
     }
@@ -299,16 +309,8 @@ internal sealed class SelfTestDriver : MonoBehaviour
         string message;
         try
         {
-            var shot = ScreenCapture.CaptureScreenshotAsTexture();
-            File.WriteAllBytes(path, shot.EncodeToPNG());
-            message = "screen " + shot.width + "x" + shot.height;
-            Destroy(shot);
-        }
-        catch (Exception error) { message = "screen-capture-failed " + error.Message; }
-        try
-        {
-            // Fallback that does not depend on a presented frame: render every
-            // camera into one texture in depth order.
+            // Batch mode presents no frame (ScreenCapture returns null), so render
+            // every camera, Noesis HUD included, into one texture in depth order.
             int width = Math.Max(Screen.width, 640), height = Math.Max(Screen.height, 480);
             var target = RenderTexture.GetTemporary(width, height, 24, RenderTextureFormat.ARGB32);
             foreach (var camera in Camera.allCameras.OrderBy(c => c.depth))
@@ -319,11 +321,11 @@ internal sealed class SelfTestDriver : MonoBehaviour
             var texture = new Texture2D(width, height, TextureFormat.RGB24, false);
             texture.ReadPixels(new Rect(0, 0, width, height), 0, 0); texture.Apply();
             RenderTexture.active = active; RenderTexture.ReleaseTemporary(target);
-            File.WriteAllBytes(Path.ChangeExtension(path, null) + "-cameras.png", texture.EncodeToPNG());
+            File.WriteAllBytes(path, texture.EncodeToJPG(88));
             Destroy(texture);
-            message += "; cameras " + Camera.allCameras.Length + " " + width + "x" + height;
+            message = "cameras " + Camera.allCameras.Length + " " + width + "x" + height;
         }
-        catch (Exception error) { message += "; camera-render-failed " + error.Message; }
+        catch (Exception error) { message = "camera-render-failed " + error.Message; }
         pending--;
         done(message);
     }

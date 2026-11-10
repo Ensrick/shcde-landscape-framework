@@ -201,6 +201,8 @@ internal sealed class EditorUi : INoesisElementBindingAware
         int count = 0;
         foreach (var entry in palette.Objects)
         {
+            // Birch still plants Crusader's tree under European; keep its Crusader icon.
+            if (EditorSkin.KeepsCrusaderIcon(entry.NativeCommand)) continue;
             var control = GameXAMLManagerAPI.Instance.FindGlobalElement(entry.NativeElement);
             if (control == null) throw new InvalidOperationException("Editor slot missing: " + entry.NativeElement);
             if (!(control is Noesis.Button) && !(control is RadioButton)) throw new InvalidOperationException("Editor slot is not a placement button.");

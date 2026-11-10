@@ -19,10 +19,38 @@ chestnut. 0.3.5 adds scrub, thick scrub, driven sand and beach (art already
 covered by the loaded groups) and keeps height tools, the eraser and Back usable
 under European without recording an identity; see the 0.3.5 changelog entry.
 Supported tools retain native placement/occupancy/gameplay rules.
-Unsupported European tools are disabled, and commands invoked by keyboard or
-another UI path are rejected before native placement. Crusader restores native
-controls/bindings. Native accepted painting can overwrite a previously European
-cell without changing its neighbours' identities.
+Since 0.3.6 no tool or menu is disabled: under European, structures and tools
+without European art place natively and record no identity. Crusader restores
+native controls/bindings. Native accepted painting can overwrite a previously
+European cell without changing its neighbours' identities.
+
+**Where clicks happen (0.3.7).** The editor issues every click on the engine
+thread: `EngineInterface.run` takes the engine lock, calls
+`EditorDirector.preDLLCallActions` (press/held/release switch, which calls
+`PlaceMapperItem`), then `DLL_RunTick`, where the native brush writes cells.
+The tool decision is therefore made on the engine thread, and native writes are
+scoped by the Script Extender's `MapEditorR3EventHooks` (`OnSetTileType`,
+`OnSetTileTypeToNone`, `OnVegetationPlace`, Pre/Post on the same thread) with
+the tool and landscape of the click that requested them. 0.3.5/0.3.6 required
+Unity's thread and recorded nothing.
+
+**Editor icons (0.3.7).** At HUD load the framework reads the installed Crusader
+`HUD_Main` and the player's imported SH1:DE `HUD_Main`, and under European every
+editor button whose click places European or identical art shows SH1:DE's four
+icon states for the same command (`EditorSkin`). Tools that still place Crusader
+art (birch, animals, bushes, cactus) keep Crusader icons so an icon never shows
+something the click does not place. Nothing derived from either HUD is stored in
+the repository.
+
+**Windowless self-test (0.3.7).** `tools/verify_editor_ingame.ps1` runs the
+installed build with `-batchmode --landscape-verify-editor <folder>` on a private
+desktop (`tools/HiddenDesktopProcess.cs`, kill-on-close job, window watchdog,
+RAM floor) under the shared install lock. `EditorSelfTest` opens a disposable
+editor map, uses the real dropdown handler and tool buttons, issues clicks at the
+engine's own click point, checks recorded identities and draw routing, places a
+building under European, and saves screenshots to
+`local/ingame-tests/<stamp>/out`. Run it and inspect the screenshots before any
+build goes to the owner.
 
 Birch is deliberately unavailable: SH1 has 73 birch frames, Crusader has 148.
 The other three tree families each have 148 names in both installed catalogs.

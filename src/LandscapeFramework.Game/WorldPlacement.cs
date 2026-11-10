@@ -245,6 +245,9 @@ internal sealed class WorldPlacement
     internal int TerrainRecords => state.TerrainCount;
     internal int ObjectRecords => state.ObjectCount;
     internal bool ArtReady => art != null;
+    // Diagnostics: the last European ground frame drawn per cell (Unity thread only).
+    private readonly Dictionary<int, string> routedFrames = new();
+    internal string FrameAt(int x, int y) => routedFrames.TryGetValue(x | (y << 16), out var frame) ? frame : "none";
     private static readonly HashSet<string> EuropeanCandidates = new(StringComparer.Ordinal)
     {
         "MAPPER_LAND", "MAPPER_DIRT", "MAPPER_GRASS", "MAPPER_OAK", "MAPPER_PINE", "MAPPER_CHESTNUT",
@@ -359,6 +362,8 @@ internal sealed class WorldPlacement
             {
                 output.sprite = imported; if (location.z == 0) tile.mirrorTileImage = imported;
                 routedTiles++;
+                if (location.z == 0 && frames.TryGetValue(tile, out var drawn) && (routedFrames.Count < 4096 || routedFrames.ContainsKey(tile.gameMapX | (tile.gameMapY << 16))))
+                    routedFrames[tile.gameMapX | (tile.gameMapY << 16)] = drawn.Group + "/" + drawn.Image;
                 if (!tileReported) { tileReported = true; log.LogInfo("Landscape first stored European terrain sprite routed."); }
             }
             else if (location.z == 0 && frames.TryGetValue(tile, out var missing) && (missing.Group == 2 || missing.Group == 12 || missing.Group == 55 || missing.Group == 60))
