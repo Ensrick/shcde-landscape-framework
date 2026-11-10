@@ -101,9 +101,14 @@ internal sealed class EditorSelfTest
         // case 3 (release) for CurrentAction 3, the action every MAPPER tool sets.
         engineQueue.Enqueue(() => EngineInterface.PlaceMapperItem(MainControls.instance.CurrentSubAction, x, y, size, EditorDirector.instance.ActivePlayerID,
             !global::CrusaderDE.MainViewModel.Instance.IsMapEditorMode, constructingOnly: false, 1));
+        // A held button (state 2, EditorDirector.performEditorConstantAction) is what
+        // places animals; a real click on an animal tool lasts at least one held tick.
+        bool hold = Core.EuropeanTools.IsAnimal(tool);
+        if (hold) engineQueue.Enqueue(() => EngineInterface.PlaceMapperItem(MainControls.instance.CurrentSubAction, x, y, size, EditorDirector.instance.ActivePlayerID,
+            !global::CrusaderDE.MainViewModel.Instance.IsMapEditorMode, constructingOnly: false, 2));
         engineQueue.Enqueue(() => EngineInterface.PlaceMapperItem(MainControls.instance.CurrentSubAction, x, y, size, EditorDirector.instance.ActivePlayerID,
             !global::CrusaderDE.MainViewModel.Instance.IsMapEditorMode, constructingOnly: false, 3));
-        engineQueued += 2;
+        engineQueued += hold ? 3 : 2;
         Note("click tool=" + tool + " at=" + x + "," + y + " size=" + size);
     }
 
