@@ -37,7 +37,8 @@ internal sealed class WorldArtData
         foreach (var command in root.GetProperty("commands").EnumerateArray()) Commands.Add(command.GetString()!);
         var rows = root.GetProperty("resources"); Total = rows.GetArrayLength() + (named?.Count ?? 0);
         NamedTotal = named?.Count ?? 0;
-        if (Total < 1 || Total > 10000) throw new FormatException("Invalid world resource count.");
+        int worldRows = rows.GetArrayLength();
+        if (worldRows < 1 || worldRows > 10000 || NamedTotal > 20000) throw new FormatException("Invalid world resource count.");
         var names = new HashSet<string>(StringComparer.Ordinal); var frames = new HashSet<long>();
         foreach (var row in rows.EnumerateArray())
         {
