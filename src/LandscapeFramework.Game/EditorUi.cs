@@ -283,7 +283,10 @@ internal sealed class EditorUi : INoesisElementBindingAware
             for (int x = 0; x < drawnWidth; x++)
             {
                 UnityEngine.Color c = tile.GetPixelBilinear((x + 0.5f) / drawnWidth, (y + 0.5f) / drawnHeight);
-                c.r = Math.Min(1f, c.r * brightness); c.g = Math.Min(1f, c.g * brightness); c.b = Math.Min(1f, c.b * brightness);
+                // Noesis blends premultiplied alpha; imported frames keep colour in
+                // transparent texels, which would otherwise add a bright box.
+                float a = c.a < 0.02f ? 0f : c.a;
+                c.r = Math.Min(1f, c.r * brightness) * a; c.g = Math.Min(1f, c.g * brightness) * a; c.b = Math.Min(1f, c.b * brightness) * a; c.a = a;
                 pixels[(bottom + y) * width + left + x] = c;
             }
         if (outline)
