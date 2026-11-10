@@ -174,7 +174,11 @@ internal sealed class WorldPlacement
             bool allow = Decide(scope.Command, out scope.Landscape, out string result);
             lastAction = new EditorAction { Command = scope.Command, Landscape = scope.Landscape, Stamp = Stopwatch.GetTimestamp(), Thread = Thread.CurrentThread.ManagedThreadId };
             if (allow && scope.Landscape != null && EuropeanTools.IsFeature(scope.Command))
-            { watchBig = scope.Command.StartsWith("MAPPER_BIGROCK", StringComparison.Ordinal); StartWatch(x, y, size, scope.Landscape); }
+            {
+                watchBig = scope.Command.StartsWith("MAPPER_BIGROCK", StringComparison.Ordinal);
+                watchGround = scope.Command == "MAPPER_MARSH" || scope.Command == "MAPPER_OIL";
+                StartWatch(x, y, size, scope.Landscape);
+            }
             Decision(scope.Command, selected(), result);
             Interlocked.Increment(ref clicks);
             return allow;
@@ -410,6 +414,16 @@ internal sealed class WorldPlacement
                     output.sprite = imported; if (location.z == 0) tile.mirrorTileImage = imported;
                     routedStructures++;
                     return;
+                }
+            }
+            if (location.z == 0 && !featureCandidates.IsEmpty && featureCandidates.TryGetValue(cellX | (cellY << 16), out var candidate))
+            {
+                if (Stopwatch.GetTimestamp() > candidate.Until) featureCandidates.TryRemove(cellX | (cellY << 16), out _);
+                else if (frame != null && (candidate.AnyFrame || frame.Group == 12 || frame.Group == 56))
+                {
+                    featureCandidates.TryRemove(cellX | (cellY << 16), out _);
+                    state.AcceptGround(cellX, cellY, candidate.Landscape);
+                    featureCells++;
                 }
             }
             if (state.Ground(cellX, cellY) != European) return;
@@ -756,9 +770,13 @@ internal sealed class WorldPlacement
     }
 
     // ---- 0.3.8: feature tools (rocks, boulders, iron, marsh, oil) ------------------
-    private sealed class FeatureWatch { internal int X0, Y0, X1, Y1, Ticks; internal string Landscape = ""; internal int[] Values = null!; }
+    private sealed class FeatureWatch { internal int X0, Y0, X1, Y1, Ticks; internal bool AnyFrame; internal string Landscape = ""; internal int[] Values = null!; }
+    // Engine thread finds changed cells; Unity thread tags only those that now draw a rock or
+    // stone frame (groups 12, 56), so a rock never brings a patch of ground with it. Marsh
+    // and oil are ground, so their changed cells are tagged whatever they draw.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, (string Landscape, bool AnyFrame, long Until)> featureCandidates = new();
     private readonly List<FeatureWatch> watches = new(); // engine thread only
-    private bool watchBig;
+    private bool watchBig, watchGround;
     private delegate void PreDllOrig(EditorDirector self, ref int x, ref int y);
     private delegate void PreDllHook(PreDllOrig orig, EditorDirector self, ref int x, ref int y);
     private Hook? engineTick;
@@ -774,7 +792,7 @@ internal sealed class WorldPlacement
         // three tiles around the click). Edge blending outside it keeps its own landscape.
         int radius = Math.Max(0, size - 1) + (watchBig ? 2 : 1);
         var watch = new FeatureWatch { X0 = Math.Max(0, x - radius), Y0 = Math.Max(0, y - radius),
-            X1 = Math.Min(PlacementState.Extent - 1, x + radius), Y1 = Math.Min(PlacementState.Extent - 1, y + radius), Ticks = 4, Landscape = landscape };
+            X1 = Math.Min(PlacementState.Extent - 1, x + radius), Y1 = Math.Min(PlacementState.Extent - 1, y + radius), Ticks = 4, Landscape = landscape, AnyFrame = !watchBig && watchGround };
         watch.Values = new int[(watch.X1 - watch.X0 + 1) * (watch.Y1 - watch.Y0 + 1) * 4];
         Sample(watch, compare: false);
         watches.Add(watch);
@@ -804,10 +822,8 @@ internal sealed class WorldPlacement
                 {
                     if (state.Ground(x, y) != watch.Landscape)
                     {
-                        state.AcceptGround(x, y, watch.Landscape);
-                        Interlocked.Increment(ref featureCells);
-                        for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++)
-                            if (x + dx >= 0 && y + dy >= 0 && x + dx < PlacementState.Extent && y + dy < PlacementState.Extent) dirty.Add((x + dx) | ((y + dy) << 16));
+                        featureCandidates[x | (y << 16)] = (watch.Landscape, watch.AnyFrame, Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5);
+                        dirty.Add(x | (y << 16));
                     }
                 }
                 watch.Values[index] = a; watch.Values[index + 1] = b; watch.Values[index + 2] = c; watch.Values[index + 3] = d;
