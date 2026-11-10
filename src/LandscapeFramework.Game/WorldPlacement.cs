@@ -245,6 +245,7 @@ internal sealed class WorldPlacement
     internal int TerrainRecords => state.TerrainCount;
     internal int ObjectRecords => state.ObjectCount;
     internal bool ArtReady => art != null;
+    internal Sprite? FrameSprite(int group, int frame) => art?.For(group, frame);
     // Diagnostics: the last European ground frame drawn per cell (Unity thread only).
     private readonly Dictionary<int, string> routedFrames = new();
     internal string FrameAt(int x, int y) => routedFrames.TryGetValue(x | (y << 16), out var frame) ? frame : "none";

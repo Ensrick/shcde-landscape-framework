@@ -42,7 +42,8 @@ static class SkinChecks
         Check(grass.Element == "NativeGrass" && grass.IconKeys.SequenceEqual(new[] { "S-G 1", "S-G 2", "S-G 3", "S-G 4" }), "native button gets SH1's icons for the same command");
         Check(slots.Any(s => s.Command == "MAPPER_RAISE"), "identity-neutral tools take SH1 icons");
         Check(!slots.Any(s => s.Command == "MAPPER_BEAR"), "a tool that still places Crusader art keeps its Crusader icon");
-        Check(!slots.Any(s => s.Command == "MAPPER_SCRUB"), "a Crusader-only command has no SH1 icon to take");
+        var scrub = slots.Single(s => s.Command == "MAPPER_SCRUB");
+        Check(scrub.IconKeys.Count == 0 && scrub.TileGroup == 55 && scrub.TileFrame == 790 && scrub.Element == "NativeScrub", "a Crusader-only ground tool gets an icon drawn from the European tile it paints");
         Check(!slots.Any(s => s.Command == "MAPPER_PEBBLES"), "SH1-only commands have no native button");
         Check(EditorSkin.Bind(native, sh1, key => key != "S-G 3").All(s => s.Command != "MAPPER_GRASS"), "a missing atlas crop skips the button instead of half-skinning it");
         Check(EditorSkin.KeepsCrusaderIcon("MAPPER_BIRCH") && !EditorSkin.KeepsCrusaderIcon("MAPPER_OAK"), "birch keeps Crusader, oak takes SH1");

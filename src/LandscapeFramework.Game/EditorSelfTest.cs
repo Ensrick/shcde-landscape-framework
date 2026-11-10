@@ -161,6 +161,8 @@ internal sealed class EditorSelfTest
                     Note("screen centre tile " + centreX + "," + centreY);
                     if (vm.MEMode != 0) vm.MEMode = 0;
                     vm.HUDmain.SetupNewMEScreen(3);
+                    // The first camera capture of a run returns a stale front-end frame.
+                    Shot("00-warmup");
                     Next(3, 60, 3000); return true;
                 // Screens: switch in one tick, capture in a later one (a capture
                 // runs at the end of the frame it was requested in).

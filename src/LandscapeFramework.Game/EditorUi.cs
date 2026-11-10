@@ -68,7 +68,8 @@ internal sealed class EditorUi : INoesisElementBindingAware
         {
             var control = GameXAMLManagerAPI.Instance.FindGlobalElement(slot.Element);
             object? value = control?.GetValue(CrusaderDE.PropEx.Sprite1Property);
-            bool shown = value != null && ReferenceEquals(value, Icon(pack, slot.IconKeys[0]));
+            var expected = SlotIcons(pack, slot);
+            bool shown = value != null && expected != null && ReferenceEquals(value, expected[0]);
             lines.Add(slot.Element + " " + slot.Command + " sh1_icon=" + shown);
         }
         return lines;
@@ -227,8 +228,10 @@ internal sealed class EditorUi : INoesisElementBindingAware
                 if ((!(control is Noesis.Button) && !(control is RadioButton))
                     || !string.Equals(control!.GetValue(Noesis.Button.CommandParameterProperty) as string, slot.Command, StringComparison.Ordinal))
                 { missing++; continue; }
+                var icons = SlotIcons(pack, slot);
+                if (icons == null) { missing++; continue; }
                 var state = new SlotState(control); changedSlots.Add(state);
-                for (int i = 0; i < 4; i++) state.Set(SpriteProperties[i], Icon(pack, slot.IconKeys[i]));
+                for (int i = 0; i < 4; i++) state.Set(SpriteProperties[i], icons[i]);
                 skinned++;
             }
         SkinnedSlots = count + skinned; SkinMissing = missing;
@@ -236,6 +239,68 @@ internal sealed class EditorUi : INoesisElementBindingAware
             ? palette.Label + ": earth, earth and stones, grass, scrub, thick scrub, driven sand, beach, oak, pine and chestnut paint European. Tools with Crusader icons and all buildings still place Crusader style. Existing placements keep their landscapes."
             : palette.Label + " GUI preview (" + SkinnedSlots + " tools). Enable the mixed placement prototype to paint.";
         log.LogInfo("LF_UI stage=palette-gui-ready tools=" + count + " skinned=" + skinned + " skin_missing=" + missing + " elapsed_ms=" + presentationClock.ElapsedMilliseconds);
+    }
+    private readonly Dictionary<string, ImageSource[]> tileIcons = new(StringComparer.Ordinal);
+    /// <summary>Four icon states for a skin slot: SH1 atlas crops, or a European tile drawn as the icon.</summary>
+    private ImageSource[]? SlotIcons(EditorPack pack, EditorSkinSlot slot)
+    {
+        if (slot.IconKeys.Count == 4) return slot.IconKeys.Select(key => (ImageSource)Icon(pack, key)).ToArray();
+        if (slot.TileFrame == 0) return null;
+        string key = slot.TileGroup + "-" + slot.TileFrame;
+        if (tileIcons.TryGetValue(key, out var cached)) return cached;
+        var sprite = world?.FrameSprite(slot.TileGroup, slot.TileFrame);
+        if (sprite == null) return null; // European art not loaded yet
+        var tile = Readable(sprite.texture);
+        try
+        {
+            // Normal, hover (brighter), selected (warm outline); disabled = normal.
+            var normal = TileCanvas(tile, 1f, false, key + "-1");
+            var states = new ImageSource[] { normal, TileCanvas(tile, 1.18f, false, key + "-2"), TileCanvas(tile, 1.05f, true, key + "-3"), normal };
+            tileIcons.Add(key, states);
+            return states;
+        }
+        finally { UnityEngine.Object.Destroy(tile); }
+    }
+    private static Texture2D Readable(UnityEngine.Texture source)
+    {
+        // Imported frames are GPU-only; copy one through a render target to read it.
+        var target = RenderTexture.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGB32);
+        Graphics.Blit(source, target);
+        var active = RenderTexture.active; RenderTexture.active = target;
+        var copy = new Texture2D(source.width, source.height, UnityEngine.TextureFormat.RGBA32, false);
+        copy.ReadPixels(new UnityEngine.Rect(0, 0, source.width, source.height), 0, 0); copy.Apply();
+        RenderTexture.active = active; RenderTexture.ReleaseTemporary(target);
+        return copy;
+    }
+    private ImageSource TileCanvas(Texture2D tile, float brightness, bool outline, string name)
+    {
+        const int width = 160, height = 90;
+        float scale = Math.Min((width - 12f) / tile.width, (height - 8f) / tile.height);
+        int drawnWidth = (int)(tile.width * scale), drawnHeight = (int)(tile.height * scale);
+        int left = (width - drawnWidth) / 2, bottom = (height - drawnHeight) / 2;
+        var pixels = new Color32[width * height];
+        for (int y = 0; y < drawnHeight; y++)
+            for (int x = 0; x < drawnWidth; x++)
+            {
+                UnityEngine.Color c = tile.GetPixelBilinear((x + 0.5f) / drawnWidth, (y + 0.5f) / drawnHeight);
+                c.r = Math.Min(1f, c.r * brightness); c.g = Math.Min(1f, c.g * brightness); c.b = Math.Min(1f, c.b * brightness);
+                pixels[(bottom + y) * width + left + x] = c;
+            }
+        if (outline)
+        {
+            var glow = new Color32(255, 226, 150, 255);
+            var source = (Color32[])pixels.Clone();
+            for (int y = 1; y < height - 1; y++)
+                for (int x = 1; x < width - 1; x++)
+                    if (source[y * width + x].a < 40 && (source[y * width + x - 1].a > 120 || source[y * width + x + 1].a > 120
+                        || source[(y - 1) * width + x].a > 120 || source[(y + 1) * width + x].a > 120))
+                        pixels[y * width + x] = glow;
+        }
+        var texture = new Texture2D(width, height, UnityEngine.TextureFormat.RGBA32, false) { name = "LandscapeFramework/icon-" + name };
+        texture.SetPixels32(pixels); texture.Apply(false, true);
+        textures.Add("icon-" + name, texture);
+        NoesisTextureProvider.instance.Register("LandscapeFramework/icon-" + name + ".png", texture);
+        return new BitmapImage(new Uri("LandscapeFramework/icon-" + name + ".png", UriKind.Relative));
     }
     private CroppedBitmap Icon(EditorPack pack, string key)
     {

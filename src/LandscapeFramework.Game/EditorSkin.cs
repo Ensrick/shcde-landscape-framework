@@ -14,7 +14,11 @@ public sealed class EditorSkinSlot
     public string Element { get; }
     public string Command { get; }
     public IReadOnlyList<string> IconKeys { get; }
-    internal EditorSkinSlot(string element, string command, IReadOnlyList<string> keys) { Element = element; Command = command; IconKeys = keys; }
+    /// <summary>Native ground frame (group 55) shown as the icon when SH1 has no button for this command; 0 when unused.</summary>
+    public int TileGroup { get; }
+    public int TileFrame { get; }
+    internal EditorSkinSlot(string element, string command, IReadOnlyList<string> keys, int tileGroup = 0, int tileFrame = 0)
+    { Element = element; Command = command; IconKeys = keys; TileGroup = tileGroup; TileFrame = tileFrame; }
 }
 
 /// <summary>
@@ -38,6 +42,17 @@ public static class EditorSkin
         "MAPPER_SHRUB3B", "MAPPER_SHRUB3C", "MAPPER_SHRUB3D",
     };
     public static bool KeepsCrusaderIcon(string command) => keepCrusader.Contains(command);
+
+    /// <summary>
+    /// Crusader-only ground tools paint European art SH1:DE has no editor button for.
+    /// Their icon is drawn at run time from the European tile the tool paints
+    /// (native group 55 frame the self-test recorded under each tool, 2026-11-09):
+    /// scrub = dry grass, thick scrub = olive grass with stones, driven sand = golden grass.
+    /// </summary>
+    private static readonly Dictionary<string, (int Group, int Frame)> tileIcons = new(StringComparer.Ordinal)
+    {
+        ["MAPPER_SCRUB"] = (55, 790), ["MAPPER_SCRUBGRASS"] = (55, 1225), ["MAPPER_DUNES"] = (55, 643),
+    };
 
     public sealed class Button
     {
@@ -92,7 +107,10 @@ public static class EditorSkin
         var slots = new List<EditorSkinSlot>();
         foreach (var pair in native.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
-            if (keepCrusader.Contains(pair.Key) || !source.TryGetValue(pair.Key, out var sh1)) continue;
+            if (keepCrusader.Contains(pair.Key)) continue;
+            if (tileIcons.TryGetValue(pair.Key, out var tile) && !source.ContainsKey(pair.Key))
+            { slots.Add(new EditorSkinSlot(pair.Value.Name, pair.Key, Array.Empty<string>(), tile.Group, tile.Frame)); continue; }
+            if (!source.TryGetValue(pair.Key, out var sh1)) continue;
             if (sh1.Sprites.Any(key => key == null || !cropExists(key))) continue;
             slots.Add(new EditorSkinSlot(pair.Value.Name, pair.Key, sh1.Sprites.Select(key => key!).ToArray()));
         }
