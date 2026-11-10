@@ -291,6 +291,8 @@ internal sealed class EditorSelfTest
                         string? style = id > 0 ? world.BuildingLandscapeAt(id) : null;
                         Check("tower " + (i + 1) + " on " + Short(tower.Expected) + " ground is " + Short(tower.Expected), style == tower.Expected,
                             "building " + id + " at " + cell + " decided " + (style == null ? "none" : Short(style)));
+                        if (tower.Expected == WorldPlacement.European)
+                            Check("European tower draws only SH1 pieces (no patchwork)", id > 0 && world.BuildingDrawsEuropean(id), "building " + id);
                     }
                     Check("European tower drawn with SH1 frames", world.RoutedStructures > 0, "routed structure tiles=" + world.RoutedStructures + ", unmapped=" + world.UnmappedStructures);
                     foreach (var wall in walls)
@@ -298,6 +300,7 @@ internal sealed class EditorSelfTest
                         string? style = world.WallLandscapeAt(wall.X, wall.Y);
                         Check(wall.Name + " is " + Short(wall.Expected), style == wall.Expected,
                             "cell " + wall.X + "," + wall.Y + " recorded " + (style == null ? "none" : Short(style)) + " structure " + world.StructureIdAt(wall.X, wall.Y) + " frame " + world.TileFrameAt(wall.X, wall.Y));
+                        for (int dx = -3; dx <= 3; dx++) Note("  wall row " + (wall.X + dx) + "," + wall.Y + " frame " + world.TileFrameAt(wall.X + dx, wall.Y) + " recorded " + (world.WallLandscapeAt(wall.X + dx, wall.Y) ?? "none"));
                     }
                     Next(55, 60, 300); return true;
                 }

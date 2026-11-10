@@ -81,7 +81,7 @@ internal sealed class WorldArtLoad : IDisposable
             NamedComplete = true;
             var families = new System.Text.StringBuilder();
             foreach (var pair in candidate.NamedStats) families.Append(' ').Append(pair.Key).Append('=').Append(pair.Value[0]).Append('/').Append(pair.Value[1]).Append('/').Append(pair.Value[2]);
-            report("LF_LOAD stage=named-ready frames=" + candidate.NamedFrames + " of=" + data.NamedTotal + " elapsed_ms=" + clock.ElapsedMilliseconds + " families(drawn/size-mismatch/no-native):" + families);
+            report("LF_LOAD stage=named-ready frames=" + candidate.NamedFrames + " of=" + data.NamedTotal + " elapsed_ms=" + clock.ElapsedMilliseconds + " families(drawn/of-which-resized/no-native):" + families);
             foreach (string sample in candidate.NamedMismatchSamples) report("LF_LOAD stage=named-size-mismatch " + sample);
             Dispose(); return false;
         }

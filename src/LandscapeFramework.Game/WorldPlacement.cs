@@ -142,7 +142,7 @@ internal sealed class WorldPlacement
             subscriptions.Add(MapEditorR3EventHooks.OnSetTileTypeToNone.Observable.Subscribe(e => Brush(e.Phase, "none")));
             subscriptions.Add(MapEditorR3EventHooks.OnVegetationPlace.Observable.Subscribe(e => Vegetation(e.Phase, (int)e.Mappers)));
             // 0.3.8: animals keep the landscape chosen when placed, for life.
-            subscriptions.Add(MapEditorR3EventHooks.OnAnimalPlace.Observable.Subscribe(e => Animal(e.Phase, (int)e.MappersValue)));
+            subscriptions.Add(MapEditorR3EventHooks.OnAnimalPlace.Observable.Subscribe(e => Animal(e.Phase, (int)e.MappersValue, e.ReturnValue, e.WorldTileX, e.WorldTileY)));
             subscriptions.Add(UnitR3EventHooks.OnUnitCreate.Observable.Subscribe(UnitCreated));
             // The engine-tick detour for feature tools is installed at editor entry
             // (SetMission), not here: the engine calls preDLLCallActions from the front end on.
@@ -173,7 +173,8 @@ internal sealed class WorldPlacement
             scope.Command = ((Enums.eMappers)mapper).ToString();
             bool allow = Decide(scope.Command, out scope.Landscape, out string result);
             lastAction = new EditorAction { Command = scope.Command, Landscape = scope.Landscape, Stamp = Stopwatch.GetTimestamp(), Thread = Thread.CurrentThread.ManagedThreadId };
-            if (allow && scope.Landscape != null && EuropeanTools.IsFeature(scope.Command)) StartWatch(x, y, size, scope.Landscape);
+            if (allow && scope.Landscape != null && EuropeanTools.IsFeature(scope.Command))
+            { watchBig = scope.Command.StartsWith("MAPPER_BIGROCK", StringComparison.Ordinal); StartWatch(x, y, size, scope.Landscape); }
             Decision(scope.Command, selected(), result);
             Interlocked.Increment(ref clicks);
             return allow;
@@ -390,21 +391,29 @@ internal sealed class WorldPlacement
             if (tile == null || tile.debugTileImage != null) return;
             int cellX = tile.gameMapX, cellY = tile.gameMapY;
             Sprite? imported = null;
-            if (location.z == 0 && frames.TryGetValue(tile, out var frame) && NamedFamilies.IsStructureGroup(frame.Group))
+            frames.TryGetValue(tile, out var frame);
+            if (location.z <= 1 && missionActive)
             {
-                // Buildings follow the ground bordering their footprint; walls follow
-                // the wall they connect to (0.3.8). Decided once, then remembered.
-                if (!missionActive || StructureLandscape(cellX, cellY) != European) return;
-                imported = art.For(output.sprite);
-                if (imported == null) { unmappedStructures++; return; }
-                output.sprite = imported; tile.mirrorTileImage = imported;
-                routedStructures++;
-                return;
+                // 0.3.8: a building's cells (every frame and chevron on its footprint)
+                // follow the building; a wall's cells (its tile_walls sides and walkway)
+                // follow the wall. Decided once, then remembered in the map.
+                string? style = null;
+                int building = StructureId(cellX, cellY);
+                if (building > 0) style = BuildingStyle(building);
+                else if (IsWallCell(tile, cellX, cellY)) style = StructureLandscape(cellX, cellY);
+                else if (location.z == 0 && wallsSeen && state.WallAt(cellX, cellY) != null) state.RemoveWall(cellX, cellY); // that wall is gone
+                if (style != null)
+                {
+                    if (style != European) return;
+                    imported = location.z == 0 ? (frame != null ? art.For(frame.Group, frame.Image) : null) ?? art.For(output.sprite) : art.For(output.sprite);
+                    if (imported == null) { unmappedStructures++; return; }
+                    output.sprite = imported; if (location.z == 0) tile.mirrorTileImage = imported;
+                    routedStructures++;
+                    return;
+                }
             }
-            if (location.z == 0 && wallsSeen && frames.TryGetValue(tile, out var plain) && !NamedFamilies.IsStructureGroup(plain.Group) && state.WallAt(cellX, cellY) != null)
-                state.RemoveWall(cellX, cellY); // the wall at this cell is gone
             if (state.Ground(cellX, cellY) != European) return;
-            if (location.z == 0 && frames.TryGetValue(tile, out frame)) imported = art.For(frame.Group, frame.Image) ?? art.For(output.sprite);
+            if (location.z == 0 && frame != null) imported = art.For(frame.Group, frame.Image) ?? art.For(output.sprite);
             else if (location.z == 1) imported = art.For(tile.lastChevronFile, tile.lastChevronImage) ?? art.For(output.sprite);
             if (imported != null)
             {
@@ -538,7 +547,8 @@ internal sealed class WorldPlacement
     internal string TileFrameAt(int x, int y)
     {
         var tile = MapTile(x, y);
-        return tile != null && frames.TryGetValue(tile, out var frame) ? frame.Group + "/" + frame.Image : "none";
+        if (tile == null) return "none";
+        return (frames.TryGetValue(tile, out var frame) ? frame.Group + "/" + frame.Image : "none") + (tile.lastChevronFile > 0 ? " chevron " + tile.lastChevronFile + "/" + tile.lastChevronImage : "");
     }
     private static readonly HashSet<int> AnimalTypes = BuildAnimalTypes();
     private static HashSet<int> BuildAnimalTypes()
@@ -548,10 +558,13 @@ internal sealed class WorldPlacement
             if (Enum.TryParse<eChimps>("CHIMP_TYPE_" + name, out var value)) result.Add((int)value);
         return result;
     }
-    private void Animal(EventHookPhase phase, int mapper)
+    private int animalLines;
+    private void Animal(EventHookPhase phase, int mapper, long result, int x, int y)
     {
         try
         {
+            if (animalLines < 20)
+            { animalLines++; log.LogInfo("LF_PLACE animal-place phase=" + phase + " mapper=" + (Enums.eMappers)mapper + " at=" + x + "," + y + " result=" + result + " scope=" + (Current?.Landscape ?? "none")); }
             if (phase == EventHookPhase.Pre)
             {
                 var scope = new Scope { Kind = AnimalScope, Command = ((Enums.eMappers)mapper).ToString() };
@@ -567,6 +580,8 @@ internal sealed class WorldPlacement
         try
         {
             // Native unit memory is read only while a map runs.
+            if (e.Phase == EventHookPhase.Post && editor && unitLines < 20 && (Current?.Kind == AnimalScope || AnimalTypes.Contains((int)e.UnitType)))
+            { unitLines++; log.LogInfo("LF_PLACE unit-create type=" + e.UnitType + " result=" + e.ReturnValue + " at=" + e.WorldTileX + "," + e.WorldTileY + " scope=" + (Current?.Command ?? "none")); }
             if (e.Phase != EventHookPhase.Post || !missionActive || e.ReturnValue <= 0 || e.ReturnValue > int.MaxValue || invalidMetadata != null) return;
             int id = (int)e.ReturnValue;
             if (!TryUnit(id, out var unit)) return;
@@ -638,16 +653,53 @@ internal sealed class WorldPlacement
         var tile = map.getMapTile(tx, ty);
         return tile != null && tile.gameMapX == x && tile.gameMapY == y ? tile : null;
     }
-    private bool IsWallCell(int x, int y)
+    /// <summary>A wall cell: no building, and tile_walls sides (chevron file 10) or a castle/wall frame.</summary>
+    private bool IsWallCell(GameMapTile tile, int x, int y) =>
+        (tile.lastChevronFile == 10 || (frames.TryGetValue(tile, out var frame) && NamedFamilies.IsStructureGroup(frame.Group))) && StructureId(x, y) == 0;
+    private bool IsWallCell(int x, int y) { var tile = MapTile(x, y); return tile != null && IsWallCell(tile, x, y); }
+    // Runtime only: a European building with any piece SH1 lacks draws wholly Crusader.
+    private readonly Dictionary<int, (uint Global, bool Complete)> buildingArt = new();
+    private int incompleteLines;
+    /// <summary>Landscape a building's cells draw with (Unity thread), or null when no live building.</summary>
+    private string? BuildingStyle(int id)
     {
-        var tile = MapTile(x, y);
-        return tile != null && frames.TryGetValue(tile, out var frame) && NamedFamilies.IsStructureGroup(frame.Group) && StructureId(x, y) == 0;
+        if (!TryBuilding(id, out var building)) return null;
+        string style = StructureLandscape(building.r_TilePositionXBegin, building.r_TilePositionYBegin, id, building);
+        if (style != European) return style;
+        if (buildingArt.TryGetValue(id, out var known) && known.Global == building.r_GlobalId) return known.Complete ? style : Identity.NativeLandscape;
+        int size = (int)building.r_OccupyTileGridSize; if (size < 1 || size > 32) size = 1;
+        string? missing = null;
+        for (int dx = 0; dx < size && missing == null; dx++)
+            for (int dy = 0; dy < size && missing == null; dy++)
+            {
+                int x = building.r_TilePositionXBegin + dx, y = building.r_TilePositionYBegin + dy;
+                var tile = MapTile(x, y); if (tile == null) continue;
+                if (frames.TryGetValue(tile, out var frame) && art!.For(frame.Group, frame.Image) == null && art.For(NativeTileSprite(frame.Group, frame.Image)) == null
+                    && NamedFamilies.IsStructureGroup(frame.Group)) missing = frame.Group + "/" + frame.Image;
+                else if (tile.lastChevronFile == 10 && art!.For(spriteLoader.instance.GetGMSprite((Enums.GM)10, tile.lastChevronImage)) == null) missing = "10/" + tile.lastChevronImage + " (chevron)";
+            }
+        buildingArt[id] = (building.r_GlobalId, missing == null);
+        if (missing != null && incompleteLines < 20)
+        { incompleteLines++; log.LogInfo("LF_PLACE building id=" + id + " type=" + building.r_BuildingType + " is European but SH1 lacks frame " + missing + "; drawn Crusader"); }
+        return missing == null ? style : Identity.NativeLandscape;
     }
+    /// <summary>The native tile sprite setGenericBuildingTileGraphic shows for a structure frame.</summary>
+    private static Sprite? NativeTileSprite(int group, int image)
+    {
+        if (group == 6) { if (image >= 3 && image <= 4) image = 1; if (image >= 7 && image <= 8) image = 5; }
+        return group is 6 or 7 or 10 or 12 or 52 or 56 ? spriteLoader.instance.GetGMSprite((Enums.GM)group, image) : null;
+    }
+    internal bool BuildingDrawsEuropean(int id) => TryBuilding(id, out var b) && buildingArt.TryGetValue(id, out var known) && known.Global == b.r_GlobalId && known.Complete
+        && state.BuildingLandscape(id, b.r_GlobalId) == European;
     /// <summary>Landscape of the building or wall drawn at a cell (Unity thread).</summary>
     private string StructureLandscape(int x, int y)
     {
         int id = StructureId(x, y);
-        if (id > 0 && TryBuilding(id, out var building))
+        if (id > 0 && TryBuilding(id, out var building)) return StructureLandscape(x, y, id, building);
+        return WallLandscape(x, y);
+    }
+    private string StructureLandscape(int x, int y, int id, GameBuilding building)
+    {
         {
             string? known = state.BuildingLandscape(id, building.r_GlobalId);
             if (known != null) return known;
@@ -662,6 +714,9 @@ internal sealed class WorldPlacement
             }
             return decided;
         }
+    }
+    private string WallLandscape(int x, int y)
+    {
         string? wall = state.WallAt(x, y);
         if (wall != null) return wall;
         // A newly seen wall: take the whole connected group of undecided wall cells
@@ -703,6 +758,7 @@ internal sealed class WorldPlacement
     // ---- 0.3.8: feature tools (rocks, boulders, iron, marsh, oil) ------------------
     private sealed class FeatureWatch { internal int X0, Y0, X1, Y1, Ticks; internal string Landscape = ""; internal int[] Values = null!; }
     private readonly List<FeatureWatch> watches = new(); // engine thread only
+    private bool watchBig;
     private delegate void PreDllOrig(EditorDirector self, ref int x, ref int y);
     private delegate void PreDllHook(PreDllOrig orig, EditorDirector self, ref int x, ref int y);
     private Hook? engineTick;
@@ -714,7 +770,9 @@ internal sealed class WorldPlacement
     private void StartWatch(int x, int y, int size, string landscape)
     {
         if (watches.Count >= 64) return;
-        int radius = Math.Max(1, size) + 5;
+        // Only the brush area (size n paints a (2n-1)-wide square; big rocks span up to
+        // three tiles around the click). Edge blending outside it keeps its own landscape.
+        int radius = Math.Max(0, size - 1) + (watchBig ? 2 : 1);
         var watch = new FeatureWatch { X0 = Math.Max(0, x - radius), Y0 = Math.Max(0, y - radius),
             X1 = Math.Min(PlacementState.Extent - 1, x + radius), Y1 = Math.Min(PlacementState.Extent - 1, y + radius), Ticks = 4, Landscape = landscape };
         watch.Values = new int[(watch.X1 - watch.X0 + 1) * (watch.Y1 - watch.Y0 + 1) * 4];
