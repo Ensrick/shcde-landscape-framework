@@ -1,5 +1,18 @@
 # Landscape Framework game adapter
 
+## 0.3.8 (2026-11-09)
+
+**Owner test of 0.3.7 (2026-11-09):** ground and trees work. Open: the status text under the dropdown covers the landscape/buildings switch; animals still spawn Crusader; many rocks are still desert; a tower on European ground stays Crusader. Owner additions: special buildings such as tunneller holes must follow the landscape rule, with coverage tracked; walls take the style of the wall they join. The session log confirms the cause: `MAPPER_TOWER2`, `MAPPER_BIGROCK2`, the shrubs and every animal tool decided `result=native` (no identity).
+
+Changes:
+- The status text is no longer shown under the dropdown.
+- Rock tools (big rocks 1-5, rocks, boulders, iron, marsh, oil) record the selected landscape for every cell they change. The cells are found by comparing the graphic, logic, macro and height layers around the click for four engine ticks; changed cells take the tool's landscape and draw that landscape's ground and rock frames.
+- Every animal and vegetation tool records the selected landscape for life: animals by native unit id and lifetime, offspring from a recorded parent of the same kind within three tiles. Deer, rabbit, crow, seagull and the two shrubs SH1 shares draw SH1 frames. Lion, camel, goat, hyena, condor, crocodile, birch and the cactus bushes are recorded but keep Crusader art: SH1 has no counterpart (goat, hyena, condor, crocodile, cacti), or its counterpart uses another animation layout (lion slot = wolf, camel slot = bear, birch 73 of 148 frames). Their icons stay Crusader.
+- Buildings take a landscape from the tiles bordering their footprint (majority; a tie stays Crusader). This exact rule is the adapter's proposal; the owner asked for "the landscape rule" without fixing the details. Walls take the style of the wall they join; a new wall group that joins no wall follows the ground under and around it (owner rule). Tunnel holes and the tunnellers' guild animation follow the ground around them. Decisions are stored, so repainting ground later does not restyle a standing building or wall.
+- SH1 frames for castle pieces, buildings, walls, rocks, killing pits, pitch ditches, tunnels, deer, rabbit, crow, seagull and shrubs load from the local library by exact name, and only where the Crusader frame of that name has the same pixel size (about 7,600 frames, 162 MiB). Ground and trees publish first; these follow.
+- Save metadata version 2 adds units, buildings and walls; version 1 still loads.
+- The engine-tick detour is installed at editor entry from Unity's thread. The first 0.3.8 self-test, which installed it at plugin load, ended without a report right after the main menu.
+
 ## 0.3.7 (2026-11-09)
 
 **0.3.6 failed in the owner's test (2026-11-09):** painted grass and the editor GUI were still Crusader. Cause, from the log and the decompiled game: the editor issues every click on the engine thread (`EngineInterface.run` -> `EditorDirector.preDLLCallActions` -> `PlaceMapperItem`), and the native brush paints later in that engine tick. `WorldPlacement.Enter` required Unity's thread, so it ignored every real click (no `LF_PLACE decision` line in the log), and the paint observer saw no scope (`scope_command=none`).

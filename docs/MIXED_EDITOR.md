@@ -52,6 +52,35 @@ building under European, and saves screenshots to
 `local/ingame-tests/<stamp>/out`. Run it and inspect the screenshots before any
 build goes to the owner.
 
+## Structures and special buildings (0.3.8)
+
+Every object a European placement can produce is either drawn European or
+listed here as a tracked gap. Identity and art are separate: a placement records
+the landscape chosen (or decided by rule) even where no European art exists yet,
+so a later content pack (for example Smokelot's) applies without re-placing.
+
+| Object | How its landscape is decided | European art today |
+| --- | --- | --- |
+| Ground tools (grass, earth, earth and stones, scrub, thick scrub, driven sand, beach) | Dropdown at paint time, per cell | SH1 `tile_land_macros` etc. (complete) |
+| Rock tools (big rocks 1-5, rocks, boulders, iron, marsh, oil) | Dropdown at placement; the cells the tool changes (graphic/logic/macro/height layers, four engine ticks) | `tile_land3` (complete), `tile_rocks8` 1-544 (545-740 Crusader-only) |
+| Trees: oak, pine, chestnut | Dropdown, per tree | SH1 trees (complete) |
+| Shrubs 1A, 2A | Dropdown, per bush | SH1 `tree_shrub1/2` (identical sets) |
+| Birch, cactus bushes 3A-3D | Dropdown, recorded | None yet (LF-027) |
+| Deer, rabbit, crow, seagull | Dropdown, per animal for life; offspring inherit from a recorded parent within three tiles | SH1 bodies (identical sets) |
+| Lion, camel slots | Recorded | SH1 puts wolf and bear here; animation mapping open (LF-025) |
+| Goat, hyena, condor, crocodile | Recorded | No SH1 counterpart (content packs) |
+| Buildings and towers (every structure with a building id) | Tiles bordering the footprint vote, tie = Crusader (adapter proposal) | `tile_castle`, `tile_buildings1/2` per frame where name and pixel size match (counts logged at `LF_LOAD stage=named-ready`) |
+| Walls | The style of the wall the new wall joins (majority of touching walls, tie = Crusader); an unconnected new wall group follows the ground under and around it (owner rule) | `tile_castle`/`tile_walls` per frame where name and size match |
+| Tunnel holes (`anim_tunnels`), tunnellers' guild animation | Ground in the 3x3 block around the object | SH1 frames (identical sets) |
+| Killing pits, pitch ditches | Ground of the cell | SH1 frames (identical sets) |
+| Building overlays (flags, castle/drawbridge/goods/workshop animations) | Not routed yet | Crusader (LF-028) |
+
+Decisions for buildings and walls are stored in the map (save metadata version 2),
+so repainting ground later never restyles a standing building or wall. The
+self-test places a tower on European and one on Crusader ground, a wall on
+Crusader ground, a second wall extending it onto European ground (stays
+Crusader) and a third wall alone on European ground (European).
+
 Birch is deliberately unavailable: SH1 has 73 birch frames, Crusader has 148.
 The other three tree families each have 148 names in both installed catalogs.
 Guessing a pose correspondence would make wind/fall/rotation change appearance
