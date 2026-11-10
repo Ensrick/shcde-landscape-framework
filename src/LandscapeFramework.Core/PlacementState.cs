@@ -65,6 +65,9 @@ public sealed class PlacementState
     /// <summary>Recorded landscape of a live unit, or null when the id now holds another lifetime.</summary>
     public string? UnitLandscape(int id, uint globalId)
     { lock (gate) return units.TryGetValue(id, out var value) && value.GlobalId == globalId ? value.Landscape : null; }
+    /// <summary>Drops a record whose unit id now holds a different lifetime.</summary>
+    public void ForgetStaleUnit(int id, uint liveGlobalId)
+    { lock (gate) if (units.TryGetValue(id, out var value) && value.GlobalId != liveGlobalId) units.Remove(id); }
     public void RemoveUnit(int id, uint globalId)
     { lock (gate) if (units.TryGetValue(id, out var value) && value.GlobalId == globalId) units.Remove(id); }
     public IReadOnlyList<PlacedRecord> SnapshotUnits()

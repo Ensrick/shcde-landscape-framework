@@ -116,7 +116,7 @@ finally {
 }
 
 $savesSame = (Get-SavesListing) -eq $savesBefore
-$driver = if (Test-Path -LiteralPath (Join-Path $out 'result.txt')) { Get-Content -LiteralPath (Join-Path $out 'result.txt') } else { @('FAIL the self-test wrote no result') }
+$driver = @(if (Test-Path -LiteralPath (Join-Path $out 'result.txt')) { Get-Content -LiteralPath (Join-Path $out 'result.txt') } else { 'FAIL the self-test wrote no result' })
 $ok = $driver[0].StartsWith('PASS') -and $windowHits -eq 0 -and $savesSame -and -not $incomplete
 $verdict = if ($incomplete) { "INCOMPLETE ($incomplete)" } elseif ($ok) { 'PASS' } else { 'FAIL' }
 $overall = @("OVERALL $verdict", "window hits on the owner's desktop: $windowHits; private-desktop windows: $(($privateWindows.Keys | Sort-Object) -join '; ')",

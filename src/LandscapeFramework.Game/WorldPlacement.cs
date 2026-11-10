@@ -58,7 +58,8 @@ internal sealed class WorldPlacement
     internal int PreparationSlices { get; private set; }
     internal double PreparationMaximumSlice { get; private set; }
     internal byte[] DiagnosticIdentities() => invalidMetadata ?? state.Save();
-    private bool editor, missionActive, warned;
+    private volatile bool editor, missionActive;
+    private bool warned;
     private bool groundReported, treeReported, tileReported, spriteReported;
     private int sceneEpoch, metadataEpoch;
     internal bool Ready => managed != null && native != null && invalidMetadata == null;
@@ -143,10 +144,8 @@ internal sealed class WorldPlacement
             // 0.3.8: animals keep the landscape chosen when placed, for life.
             subscriptions.Add(MapEditorR3EventHooks.OnAnimalPlace.Observable.Subscribe(e => Animal(e.Phase, (int)e.MappersValue)));
             subscriptions.Add(UnitR3EventHooks.OnUnitCreate.Observable.Subscribe(UnitCreated));
-            subscriptions.Add(UnitR3EventHooks.OnUnitDelete.Observable.Subscribe(UnitDeleted));
-            // Feature tools (rocks, boulders, iron, marsh, oil) write cells during the
-            // engine tick; compare the watched cells at each later editor tick.
-            engineTick = new Hook(typeof(EditorDirector).GetMethod(nameof(EditorDirector.preDLLCallActions))!, new PreDllHook(EngineTick));
+            // The engine-tick detour for feature tools is installed at editor entry
+            // (SetMission), not here: the engine calls preDLLCallActions from the front end on.
             CrusaderLibrary.Instance.LibraryLoaded += NativeLoaded;
         }
         catch { managed.Dispose(); managed = null; throw; }
@@ -294,6 +293,10 @@ internal sealed class WorldPlacement
     internal void SetMission(bool active, bool editorMode)
     {
         missionActive = active; editor = active && editorMode;
+        // Unity thread, editor map open: the same point the in-game self-test detours this method.
+        if (editor && engineTick == null)
+            try { engineTick = new Hook(typeof(EditorDirector).GetMethod(nameof(EditorDirector.preDLLCallActions))!, new PreDllHook(EngineTick)); }
+            catch (Exception error) { Warn(error); }
         if (active && (state.TerrainCount > 0 || state.ObjectCount > 0))
             try { RebindLoadedObjects(); Prepare(true); } catch (Exception error) { Warn(error); }
     }
@@ -391,7 +394,7 @@ internal sealed class WorldPlacement
             {
                 // Buildings follow the ground bordering their footprint; walls follow
                 // the wall they connect to (0.3.8). Decided once, then remembered.
-                if (StructureLandscape(cellX, cellY) != European) return;
+                if (!missionActive || StructureLandscape(cellX, cellY) != European) return;
                 imported = art.For(output.sprite);
                 if (imported == null) { unmappedStructures++; return; }
                 output.sprite = imported; tile.mirrorTileImage = imported;
@@ -453,7 +456,7 @@ internal sealed class WorldPlacement
         if (binding.Kind == LandscapeWorldSprite.Unit)
         {
             // The draw list object id of a unit is its native unit id (checked by the self-test).
-            if (TryUnit(binding.DrawId, out var unit)) binding.Landscape = state.UnitLandscape(binding.DrawId, unit.r_GlobalId) ?? Identity.NativeLandscape;
+            if (missionActive && TryUnit(binding.DrawId, out var unit)) binding.Landscape = state.UnitLandscape(binding.DrawId, unit.r_GlobalId) ?? Identity.NativeLandscape;
             return;
         }
         var tile = binding.Map?.getMapTile(binding.X, binding.Y); if (tile == null) return;
@@ -563,9 +566,13 @@ internal sealed class WorldPlacement
     {
         try
         {
-            if (e.Phase != EventHookPhase.Post || e.ReturnValue <= 0 || e.ReturnValue > int.MaxValue || invalidMetadata != null || !AnimalTypes.Contains((int)e.UnitType)) return;
+            // Native unit memory is read only while a map runs.
+            if (e.Phase != EventHookPhase.Post || !missionActive || e.ReturnValue <= 0 || e.ReturnValue > int.MaxValue || invalidMetadata != null) return;
             int id = (int)e.ReturnValue;
             if (!TryUnit(id, out var unit)) return;
+            // Any new unit retires a record left by an earlier lifetime of this id.
+            state.ForgetStaleUnit(id, unit.r_GlobalId);
+            if (!AnimalTypes.Contains((int)e.UnitType)) return;
             Scope? scope = Current;
             string? landscape = scope != null && (scope.Kind == AnimalScope || EuropeanTools.IsAnimal(scope.Command)) ? scope.Landscape : null;
             bool born = false;
@@ -582,17 +589,6 @@ internal sealed class WorldPlacement
                 log.LogInfo("LF_PLACE unit id=" + id + " global=" + unit.r_GlobalId + " type=" + unit.r_UnitChimp + " at=" + e.WorldTileX + "," + e.WorldTileY
                     + " landscape=" + landscape + (born ? " inherited=true" : "") + " command=" + (scope?.Command ?? "none"));
             }
-        }
-        catch (Exception error) { Warn(error); }
-    }
-    private readonly Dictionary<uint, uint> deletingUnits = new();
-    private void UnitDeleted(UnitDeleteEventArgs e)
-    {
-        try
-        {
-            if (e.UnitId == 0 || e.UnitId > int.MaxValue) return;
-            if (e.Phase == EventHookPhase.Pre) { if (TryUnit((int)e.UnitId, out var unit)) deletingUnits[e.UnitId] = unit.r_GlobalId; }
-            else if (deletingUnits.TryGetValue(e.UnitId, out uint global)) { deletingUnits.Remove(e.UnitId); state.RemoveUnit((int)e.UnitId, global); }
         }
         catch (Exception error) { Warn(error); }
     }
