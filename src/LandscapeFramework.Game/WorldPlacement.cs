@@ -47,6 +47,9 @@ internal sealed class WorldPlacement
     private byte[]? invalidMetadata;
     private PlacementIl? managed;
     private AcceptedTerrainHook? native;
+    // 0.3.9: APIShared's shared accepted-cell observation (TerrainCellEditBroker, APIShared #203) when the
+    // installed APIShared provides it; otherwise the private hook below. Never both.
+    private IDisposable? sharedCells;
     private volatile EuropeanWorldArt? art;
     private volatile WorldArtLoad? loading;
     private Exception? loadFailure;
@@ -154,11 +157,36 @@ internal sealed class WorldPlacement
     {
         try
         {
+            if (TryUseSharedCells(out string sharedReason))
+            {
+                log.LogInfo("Landscape accepted-cell observation ready through APIShared TerrainCellEditBroker; no private patch.");
+                return;
+            }
+            if (sharedReason.Length != 0) log.LogInfo("Landscape accepted-cell observation: APIShared broker not used (" + sharedReason + "); private hook.");
             string path = Path.Combine(Paths.GameRootPath, "Stronghold Crusader Definitive Edition_Data/Plugins/x86_64/CrusaderDE.dll");
             native = new AcceptedTerrainHook(context, path, Accepted, Warn);
             log.LogInfo("Landscape accepted-cell observation ready; native brush and existing refresh hooks preserved.");
         }
         catch (Exception error) { Warn(error); }
+    }
+    // Separate, non-inlined: an APIShared build without the broker fails only this call's JIT.
+    private bool TryUseSharedCells(out string reason)
+    {
+        try { return RegisterSharedCells(out reason); }
+        catch (Exception error) when (error is TypeLoadException || error is MissingMethodException || error is MissingFieldException)
+        { reason = string.Empty; return false; } // Older APIShared: keep the private hook silently.
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool RegisterSharedCells(out string reason)
+    {
+        // Only the after-observed-write phase: Landscape records the accepted tile; it reads no terrain byte.
+        if (!APIShared.WorldMutations.TerrainCellEditBroker.TryRegister(FrameworkPlugin.Guid, "accepted-cells", 0, null,
+                (in APIShared.WorldMutations.TerrainCellEdit edit) => Accepted(edit.TileId, edit.Y,
+                    edit.Kind == APIShared.WorldMutations.TerrainCellEditKind.Clear),
+                out var registration, out reason)) return false;
+        registration.SetEnabled(true);
+        sharedCells = registration;
+        return true;
     }
     private static Scope? Current => scopes != null && scopes.Count > 0 ? scopes.Peek() : null;
     internal bool Enter(int mapper, int x, int y, int size, bool inGame, bool constructingOnly, int mouseState)

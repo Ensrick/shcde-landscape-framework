@@ -1,5 +1,18 @@
 # Landscape Framework game adapter
 
+## 0.3.9 candidate (2026-12-04; rig only, not installed)
+
+- When the installed APIShared provides `TerrainCellEditBroker` (APIShared draft PR #203), the
+  accepted-cell observation uses it instead of patching 0x7082E/0x7AFF0 itself. It registers one
+  `afterObservedWrite` observer that feeds the existing `Accepted(tileId, y, clear)` path; Landscape
+  records the accepted tile and reads no terrain byte in the callback. Bugfixes and QoL's moat
+  restoration can then share the paint site through the same broker.
+- With an APIShared build that lacks the broker, the private hook installs exactly as in 0.3.8. If the
+  broker refuses (for example, another owner holds a span), the reason is logged and the private hook
+  is tried, which refuses in the same case as before.
+- Not gameplay-tested. Acceptance: paint, clear, mirrored brushes and moat restoration with Bugfixes
+  and QoL on the same APIShared build.
+
 ## 0.3.8 (2026-11-09)
 
 **Owner test of 0.3.7 (2026-11-09):** ground and trees work. Open: the status text under the dropdown covers the landscape/buildings switch; animals still spawn Crusader; many rocks are still desert; a tower on European ground stays Crusader. Owner additions: special buildings such as tunneller holes must follow the landscape rule, with coverage tracked; walls take the style of the wall they join. The session log confirms the cause: `MAPPER_TOWER2`, `MAPPER_BIGROCK2`, the shrubs and every animal tool decided `result=native` (no identity).
