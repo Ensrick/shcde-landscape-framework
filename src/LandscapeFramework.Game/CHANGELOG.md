@@ -1,5 +1,13 @@
 # Landscape Framework game adapter
 
+## 0.3.10 candidate (2026-12-04; rig only, not installed)
+
+- Editor self-test under the Byzantine self-test runner: when the command line carries `-byz-selftest`,
+  the test writes result.txt/result.json and logs `LF_TEST stage=finished` but leaves the exit to the
+  runner's driver (it no longer calls `QuitAfterShots`/`Application.Quit`). Argument and output-folder
+  refusals log `LF_TEST stage=refused reason=...` and also leave the exit to the runner. The
+  `stage=scheduled` line now names the exit owner. Standalone runs quit as before.
+
 ## 0.3.9 candidate (2026-12-04; rig only, not installed)
 
 - When the installed APIShared provides `TerrainCellEditBroker` (APIShared draft PR #203), the

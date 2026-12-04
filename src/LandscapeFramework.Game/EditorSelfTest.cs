@@ -26,6 +26,9 @@ namespace LandscapeFramework.Game;
 internal sealed class EditorSelfTest
 {
     private const string Flag = "--landscape-verify-editor";
+    // Under the Byzantine self-test runner (tools/selftest/run_headless.ps1) the runner's driver
+    // writes END and quits the game; a self-quit before END is a runner failure.
+    private static readonly bool RunnerOwnsExit = Array.IndexOf(Environment.GetCommandLineArgs(), "-byz-selftest") >= 0;
     private delegate void PreDllOrig(EditorDirector self, ref int x, ref int y);
     private delegate void PreDllHook(PreDllOrig orig, EditorDirector self, ref int x, ref int y);
     private readonly WorldPlacement world;
@@ -55,12 +58,12 @@ internal sealed class EditorSelfTest
         int index = Array.IndexOf(args, Flag);
         if (index < 0) return;
         if (!Application.isBatchMode || index + 1 >= args.Length || !Path.IsPathRooted(args[index + 1]))
-        { log.LogError("LF_TEST " + Flag + " requires -batchmode and an absolute output folder; quitting."); Application.Quit(2); return; }
+        { Refuse(log, Flag + " requires -batchmode and an absolute output folder"); return; }
         string output = Path.GetFullPath(args[index + 1]);
         Directory.CreateDirectory(output);
-        if (Directory.EnumerateFileSystemEntries(output).Any()) { log.LogError("LF_TEST output folder must be empty; quitting."); Application.Quit(2); return; }
+        if (Directory.EnumerateFileSystemEntries(output).Any()) { Refuse(log, "output folder must be empty"); return; }
         var test = new EditorSelfTest(world, ui, log, output);
-        log.LogInfo("LF_TEST stage=scheduled output=" + output);
+        log.LogInfo("LF_TEST stage=scheduled output=" + output + " exit=" + (RunnerOwnsExit ? "runner" : "self"));
         var context = System.Threading.SynchronizationContext.Current ?? throw new InvalidOperationException("Unity synchronization context unavailable.");
         // The game's startup sweep destroys new scene objects; start after it.
         context.Post(_ => context.Post(__ => test.Begin(), null), null);
@@ -357,6 +360,11 @@ internal sealed class EditorSelfTest
     private void Note(string line) { report.AppendLine(line); log.LogInfo("LF_TEST " + line); }
     private void Check(string name, bool ok, string detail)
     { if (ok) passes++; else failures++; Note((ok ? "PASS " : "FAIL ") + name + (detail.Length > 0 ? " (" + detail + ")" : "")); }
+    private static void Refuse(ManualLogSource log, string reason)
+    {
+        log.LogError("LF_TEST stage=refused reason=" + reason);
+        if (!RunnerOwnsExit) Application.Quit(2);
+    }
     private void Fail(string detail) { failures++; Note("FAIL " + detail); }
     private void Shot(string name)
     {
@@ -380,6 +388,7 @@ internal sealed class EditorSelfTest
             wall_records = world.WallRecords, named = world.NamedSummary };
         File.WriteAllText(Path.Combine(output, "result.json"), JsonSerializer.Serialize(json, new JsonSerializerOptions { WriteIndented = true }) + "\n");
         log.LogInfo("LF_TEST stage=finished success=" + success + " passes=" + passes + " failures=" + failures);
+        if (RunnerOwnsExit) return; // results are written; the runner's driver quits
         // Let pending screenshots finish, then quit.
         driver?.QuitAfterShots(success ? 0 : 1);
         if (driver == null) Application.Quit(success ? 0 : 1);
