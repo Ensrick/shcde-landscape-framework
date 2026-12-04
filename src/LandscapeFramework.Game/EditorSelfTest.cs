@@ -80,7 +80,7 @@ internal sealed class EditorSelfTest
             UnityEngine.Object.DontDestroyOnLoad(owner);
             driver = owner.AddComponent<SelfTestDriver>();
             driver.Tick = Tick;
-            Note("START Landscape Framework editor self-test " + typeof(EditorSelfTest).Assembly.GetName().Version);
+            Note("START Landscape Framework editor self-test " + FrameworkPlugin.Version + " (assembly " + typeof(EditorSelfTest).Assembly.GetName().Version + ")");
             Next(0, 400);
         }
         catch (Exception error) { Fail("could not start: " + error); Finish(); }

@@ -1,5 +1,13 @@
 # Landscape Framework game adapter
 
+## 0.3.11 candidate (2026-12-04; rig only, not installed)
+
+- Fix (0.3.9/0.3.10 regression): with the APIShared TerrainCellEditBroker in use, placement readiness still
+  required the private accepted-cell hook, which is never created on that path. Every European tool therefore
+  ran natively as "native-hooks-not-ready" and the editor self-test stopped at "placement hooks not ready"
+  (rig run-20261204-092137). The broker registration now counts as the accepted-cell observer.
+- The editor self-test START line names the plugin version (the assembly version stays 0.3.3.0).
+
 ## 0.3.10 candidate (2026-12-04; rig only, not installed)
 
 - Editor self-test under the Byzantine self-test runner: when the command line carries `-byz-selftest`,

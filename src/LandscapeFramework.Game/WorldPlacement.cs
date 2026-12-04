@@ -65,7 +65,9 @@ internal sealed class WorldPlacement
     private bool warned;
     private bool groundReported, treeReported, tileReported, spriteReported;
     private int sceneEpoch, metadataEpoch;
-    internal bool Ready => managed != null && native != null && invalidMetadata == null;
+    // 0.3.11: the shared broker registration counts as the accepted-cell observer (0.3.9/0.3.10 required the
+    // private hook, so with the broker every European tool fell back to "native-hooks-not-ready").
+    internal bool Ready => managed != null && (native != null || sharedCells != null) && invalidMetadata == null;
     internal WorldPlacement(Func<string> selected, ManualLogSource log)
     { this.selected = selected; this.log = log; unityContext = SynchronizationContext.Current ?? throw new InvalidOperationException("Unity synchronization context unavailable."); }
     internal void Register()

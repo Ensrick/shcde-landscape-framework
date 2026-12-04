@@ -10,12 +10,13 @@ using SHCDESE.API;
 
 namespace LandscapeFramework.Game;
 
-[BepInPlugin(Guid, "Landscape Framework", "0.3.10")]
+[BepInPlugin(Guid, "Landscape Framework", Version)]
 [BepInDependency("000shcdese", "2.14.1")]
 [BepInDependency("APIShared_Serp", "0.9.2")]
 public sealed class FrameworkPlugin : BaseUnityPlugin
 {
     public const string Guid = "Ensrick.LandscapeFramework";
+    public const string Version = "0.3.11";
     // SHCDE can destroy the entry component during startup. Runtime state and
     // callback owners therefore remain rooted independently for the process.
     private static EditorRuntime? runtime;
