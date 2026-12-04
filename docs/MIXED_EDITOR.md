@@ -42,14 +42,16 @@ art (birch, animals, bushes, cactus) keep Crusader icons so an icon never shows
 something the click does not place. Nothing derived from either HUD is stored in
 the repository.
 
-**Windowless self-test (0.3.7).** `tools/verify_editor_ingame.ps1` runs the
-installed build with `-batchmode --landscape-verify-editor <folder>` on a private
-desktop (`tools/HiddenDesktopProcess.cs`, kill-on-close job, window watchdog,
-RAM floor) under the shared install lock. `EditorSelfTest` opens a disposable
+**Windowless self-test (0.3.7).** The installed build runs with
+`-batchmode --landscape-verify-editor <folder>` through the Byzantine self-test
+runner: `shcde-byzantine-mod/tools/selftest/run_headless.ps1 -Scenario L1`
+(private desktop, install lock, WORK_LOG claim, memory floors, restore; its
+CONVENTIONS.md section 10). `tools/verify_editor_ingame.ps1`, which launched the
+game itself, is retired and only refuses. `EditorSelfTest` opens a disposable
 editor map, uses the real dropdown handler and tool buttons, issues clicks at the
 engine's own click point, checks recorded identities and draw routing, places a
-building under European, and saves screenshots to
-`local/ingame-tests/<stamp>/out`. Run it and inspect the screenshots before any
+building under European, and saves result.txt, result.json and screenshots to
+the runner's run folder (`lf-out`). Run it and inspect the screenshots before any
 build goes to the owner.
 
 ## Structures and special buildings (0.3.8)
