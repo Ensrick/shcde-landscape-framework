@@ -1,5 +1,20 @@
 # Landscape Framework game adapter
 
+## 0.3.13 candidate (2026-12-07; rig only, not installed)
+
+- Editor self-test only; the runtime paths are unchanged from 0.3.11. Fixes from the first rig run of 0.3.12
+  (40 of 50 checks):
+  - The mirror and moat spots now lie inside the map, which is the diamond |x - 400| + |y - 400| <= size / 2
+    (Script Extender `IsTileInsideMapBounds`). 0.3.12 used corners of the bounding square, where the brushes
+    write nothing. A new check requires every brush cell of the spots inside the map, and the spots sit on the
+    side of the map centre away from the area the earlier checks paint.
+  - The moat tools are recognised by the sub-action the engine assigns: MAPPER_MOAT selects MAPPER_DUGMOAT (45),
+    MAPPER_ANTIMOAT selects MAPPER_UNDUGMOAT (44).
+  - The wall checks wait up to 15 s until the walls are decided. Walls decide when the tilemap draws their
+    cells, and in a slow batch-mode run wall C was still undrawn when 0.3.12 checked it.
+  - The clear-moat and Bugfixes and QoL checks can no longer pass vacuously: the moat must have existed, and the
+    soil byte must be non-zero before the moat and changed by it.
+
 ## 0.3.12 candidate (2026-12-07; rig only, not installed)
 
 - Editor self-test only; the runtime paths are unchanged from 0.3.11. New co-install checks for the shared

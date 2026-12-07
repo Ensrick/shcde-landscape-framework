@@ -140,6 +140,7 @@ internal sealed class EditorSelfTest
     // 0.3.12 co-install checks: mirror spots, moat spot and engine-thread cell reads.
     private readonly List<(string Command, int X, int Y, int MX, int MY)> mirrorSpots = new();
     private int moatX, moatY;
+    private long wallWaitStart;
     private readonly int[] soil = new int[3], moatTask = new int[3];
     private object? mirrorTool;
     private System.Reflection.FieldInfo? tileTypeMirror, verticalMirror;
@@ -176,13 +177,16 @@ internal sealed class EditorSelfTest
         catch (Exception error) { mirrorDetail = error.GetType().Name + ": " + error.Message; return false; }
     }
 
-    // Editor moat and clear-moat: action 5, sent the way EditorDirector.preDLLCallActions sends
-    // sub-actions 106/107 (brush size 0, constructingOnly) for a press, a held tick and the release.
+    // Editor moat and clear-moat: action 5, sent the way EditorDirector.preDLLCallActions sends the
+    // moat sub-actions (brush size 0, constructingOnly) for a press, a held tick and the release.
+    // placeBuilding stores the engine's answer to StartMapperItem as the sub-action: MAPPER_MOAT
+    // (106) selects MAPPER_DUGMOAT (45) and MAPPER_ANTIMOAT (107) selects MAPPER_UNDUGMOAT (44).
     private void Moat(Enums.eMappers mapper, int x, int y)
     {
         EditorDirector.instance.placeBuilding(mapper);
-        if (MainControls.instance.CurrentAction != 5 || MainControls.instance.CurrentSubAction != (int)mapper)
-        { Fail(mapper + " did not select the moat tool (action " + MainControls.instance.CurrentAction + ", sub " + MainControls.instance.CurrentSubAction + ")"); return; }
+        var expected = mapper == Enums.eMappers.MAPPER_MOAT ? Enums.eMappers.MAPPER_DUGMOAT : Enums.eMappers.MAPPER_UNDUGMOAT;
+        if (MainControls.instance.CurrentAction != 5 || MainControls.instance.CurrentSubAction != (int)expected)
+        { Fail(mapper + " did not select the moat tool (action " + MainControls.instance.CurrentAction + ", sub " + MainControls.instance.CurrentSubAction + ", expected " + (int)expected + ")"); return; }
         foreach (int state in new[] { 1, 2, 3 })
             engineQueue.Enqueue(() => EngineInterface.PlaceMapperItem(MainControls.instance.CurrentSubAction, x, y, 0, EditorDirector.instance.ActivePlayerID,
                 !global::CrusaderDE.MainViewModel.Instance.IsMapEditorMode, constructingOnly: true, state));
@@ -343,6 +347,12 @@ internal sealed class EditorSelfTest
                 case 53: Shot("11-structures-features-animals"); Next(54, 60, 1500); return true;
                 case 54:
                 {
+                    // 0.3.13: walls decide when the tilemap draws their cells (RouteTile), which a
+                    // slow batch-mode run can reach seconds after the placement; wait up to 15 s.
+                    if (wallWaitStart == 0) wallWaitStart = clock.ElapsedMilliseconds;
+                    long wallWait = clock.ElapsedMilliseconds - wallWaitStart;
+                    if (walls.Any(w => world.WallLandscapeAt(w.X, w.Y) == null) && wallWait < 15_000) return true;
+                    Note("walls decided " + walls.Count(w => world.WallLandscapeAt(w.X, w.Y) != null) + "/" + walls.Count + " after " + wallWait + " ms of waiting");
                     Note("counters feature_cells=" + world.FeatureCells + " units=" + world.UnitsAccepted + " unit_records=" + world.UnitRecords
                         + " routed_units=" + world.RoutedUnits + " routed_structures=" + world.RoutedStructures + " unmapped_structures=" + world.UnmappedStructures
                         + " unmapped_objects=" + world.UnmappedObjects + " building_records=" + world.BuildingRecords + " wall_records=" + world.WallRecords
@@ -385,16 +395,25 @@ internal sealed class EditorSelfTest
                 // ---- 0.3.12: shared terrain-cell broker co-install checks (APIShared #203) ----
                 // Mirrored brushes: the Script Extender's editor mirror tool calls the native
                 // tile-type and clear brushes again for the mirrored centre, so the broker reports
-                // the mirrored cells too. Spots lie right of everything painted above; the vertical
-                // mirror of a cell is origin + size - 1 - (y - origin) (SE MirrorTool.ExecuteMirrorAction).
+                // the mirrored cells too. The vertical mirror of a cell is origin + size - 1 - (y - origin)
+                // (SE MirrorTool.ExecuteMirrorAction). The map itself is the diamond |x - 400| + |y - 400|
+                // <= size / 2 (GameTileManagerAPI.IsTileInsideMapBounds); 0.3.12 picked spots outside it,
+                // where the brushes write nothing. Spots sit on the side of the map centre away from the
+                // screen centre the checks above painted around, every brush cell inside the diamond.
                 case 55:
                 {
                     var tiles = GameTileManagerAPI.Instance;
-                    int size = tiles.GetCurrentMapSize(), origin = 400 - size / 2;
-                    mirrorSpots.Add(("MAPPER_GRASS", origin + size - 25, origin + 30, origin + size - 25, origin + size - 1 - 30));
-                    mirrorSpots.Add(("MAPPER_LAND", origin + size - 15, origin + 30, origin + size - 15, origin + size - 1 - 30));
-                    moatX = origin + 30; moatY = origin + 30;
+                    int size = tiles.GetCurrentMapSize(), origin = 400 - size / 2, r = size / 2, side = centreX >= 400 ? -1 : 1;
+                    int Mirror(int y) => origin + size - 1 - (y - origin);
+                    int ax = 400 + side * (r * 38 / 80), ay = 400 - r * 38 / 80, bx = 400 + side * (r * 32 / 80), by = 400 - r * 44 / 80;
+                    mirrorSpots.Add(("MAPPER_GRASS", ax, ay, ax, Mirror(ay)));
+                    mirrorSpots.Add(("MAPPER_LAND", bx, by, bx, Mirror(by)));
+                    moatX = 400; moatY = 400 - r + 25;
                     Note("map size " + size + " origin " + origin + "; mirror spots " + string.Join(" ", mirrorSpots.Select(s => s.Command + "@" + s.X + "," + s.Y + "->" + s.MX + "," + s.MY)) + "; moat spot " + moatX + "," + moatY);
+                    bool inside = true;
+                    foreach (var (x, y) in mirrorSpots.SelectMany(s => new[] { (s.X, s.Y), (s.MX, s.MY) }).Append((moatX, moatY)))
+                        for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) if (!tiles.IsTileInsideMapBounds(x + dx, y + dy)) inside = false;
+                    Check("mirror and moat spots lie inside the map (brush cells included)", inside, "");
                     bool clean = true;
                     foreach (var spot in mirrorSpots)
                         if (world.GroundAt(spot.X, spot.Y) == WorldPlacement.European || world.GroundAt(spot.MX, spot.MY) == WorldPlacement.European) clean = false;
@@ -435,11 +454,11 @@ internal sealed class EditorSelfTest
                 case 63: ReadCell(moatX, moatY, 2); Next(64, 60, 300); return true;
                 case 64:
                 {
-                    Check("editor clear-moat tool removed the moat", moatTask[2] == 0, "soil=0x" + soil[2].ToString("X2") + " moat task " + moatTask[2]);
+                    Check("editor clear-moat tool removed the moat", moatTask[1] > 0 && moatTask[2] == 0, "soil=0x" + soil[2].ToString("X2") + " moat task " + moatTask[2] + " (with moat " + moatTask[1] + ")");
                     bool restorer = BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("BugfixesAndQoL_Serp");
                     Note("Bugfixes and QoL loaded: " + restorer + "; soil before moat 0x" + soil[0].ToString("X2") + ", with moat 0x" + soil[1].ToString("X2") + ", after removal 0x" + soil[2].ToString("X2"));
                     if (restorer)
-                        Check("co-install: Bugfixes and QoL restored the grass soil byte after the moat removal", soil[2] == soil[0],
+                        Check("co-install: Bugfixes and QoL restored the grass soil byte after the moat removal", soil[0] != 0 && soil[1] != soil[0] && soil[2] == soil[0],
                             "before 0x" + soil[0].ToString("X2") + " after 0x" + soil[2].ToString("X2"));
                     Next(65, 60, 300); return true;
                 }
