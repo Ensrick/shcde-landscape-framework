@@ -16,7 +16,7 @@ namespace LandscapeFramework.Game;
 public sealed class FrameworkPlugin : BaseUnityPlugin
 {
     public const string Guid = "Ensrick.LandscapeFramework";
-    public const string Version = "0.3.11";
+    public const string Version = "0.3.12";
     // SHCDE can destroy the entry component during startup. Runtime state and
     // callback owners therefore remain rooted independently for the process.
     private static EditorRuntime? runtime;

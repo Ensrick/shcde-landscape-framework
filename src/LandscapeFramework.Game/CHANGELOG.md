@@ -1,5 +1,17 @@
 # Landscape Framework game adapter
 
+## 0.3.12 candidate (2026-12-07; rig only, not installed)
+
+- Editor self-test only; the runtime paths are unchanged from 0.3.11. New co-install checks for the shared
+  APIShared TerrainCellEditBroker (APIShared PR #203):
+  - Mirrored brushes: the test switches the Script Extender's editor mirror tool to vertical tile-type
+    mirroring, paints European grass and European land (the clear brush), and checks that both the clicked
+    and the mirrored cells record European. The mirror tool is restored afterwards.
+  - Moat restoration: European grass, an editor moat over it (MAPPER_MOAT), then the clear-moat tool
+    (MAPPER_ANTIMOAT). The test reads the cell's soil byte and moat task on the engine thread before, with and
+    after the moat. With Bugfixes and QoL loaded it requires the grass soil byte back after the removal.
+- The class, files and exit rules of the self-test are unchanged; the checks run after the existing ones.
+
 ## 0.3.11 candidate (2026-12-04; rig only, not installed)
 
 - Fix (0.3.9/0.3.10 regression): with the APIShared TerrainCellEditBroker in use, placement readiness still

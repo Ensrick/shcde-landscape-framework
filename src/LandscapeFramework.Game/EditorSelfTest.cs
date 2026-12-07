@@ -10,6 +10,7 @@ using System.Text.Json;
 using BepInEx.Logging;
 using MonoMod.RuntimeDetour;
 using R3;
+using SHCDESE.API;
 using SHCDESE.EventAPI;
 using UnityEngine;
 
@@ -130,6 +131,75 @@ internal sealed class EditorSelfTest
         int x = centreX + dx, y = centreY + dy;
         Click(command, x, y, size);
         if (expected.Length > 0) groundChecks.Add((command, x, y, expected));
+    }
+    private void PaintAt(string command, int x, int y, int size)
+    {
+        if (SelectTool(command)) Click(command, x, y, size);
+    }
+
+    // 0.3.12 co-install checks: mirror spots, moat spot and engine-thread cell reads.
+    private readonly List<(string Command, int X, int Y, int MX, int MY)> mirrorSpots = new();
+    private int moatX, moatY;
+    private readonly int[] soil = new int[3], moatTask = new int[3];
+    private object? mirrorTool;
+    private System.Reflection.FieldInfo? tileTypeMirror, verticalMirror;
+    private bool oldTileTypeMirror, oldVerticalMirror;
+    private string mirrorDetail = "";
+
+    /// <summary>
+    /// Switches the Script Extender's editor mirror tool (DebugMenuManager._mirrorTool, the
+    /// object its Mirror window edits) to vertical tile-type mirroring and back. The members are
+    /// resolved by name and type-checked; a changed contract fails the check instead of guessing.
+    /// </summary>
+    private bool SetMirror(bool on)
+    {
+        try
+        {
+            if (mirrorTool == null)
+            {
+                var managerType = typeof(GameTileManagerAPI).Assembly.GetType("SHCDESE.DebugMenu.DebugMenuManager");
+                object? manager = managerType?.GetProperty("Instance", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)?.GetValue(null);
+                var field = managerType?.GetField("_mirrorTool", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                object? tool = manager == null ? null : field?.GetValue(manager);
+                tileTypeMirror = tool?.GetType().GetField("TileTypeMirrorEnabled");
+                verticalMirror = tool?.GetType().GetField("VerticalMirrorEnabled");
+                if (tool == null || tool.GetType().FullName != "SHCDESE.ImMenu.MapEditor.MirrorTool" || tileTypeMirror?.FieldType != typeof(bool) || verticalMirror?.FieldType != typeof(bool))
+                { mirrorDetail = "mirror tool contract not found (manager " + (manager != null) + ", tool " + (tool?.GetType().FullName ?? "none") + ")"; return false; }
+                mirrorTool = tool;
+                oldTileTypeMirror = (bool)tileTypeMirror.GetValue(tool); oldVerticalMirror = (bool)verticalMirror.GetValue(tool);
+            }
+            tileTypeMirror!.SetValue(mirrorTool, on ? true : oldTileTypeMirror);
+            verticalMirror!.SetValue(mirrorTool, on ? true : oldVerticalMirror);
+            mirrorDetail = "tile type " + tileTypeMirror.GetValue(mirrorTool) + ", vertical " + verticalMirror.GetValue(mirrorTool);
+            return (bool)tileTypeMirror.GetValue(mirrorTool) == (on || oldTileTypeMirror) && (bool)verticalMirror.GetValue(mirrorTool) == (on || oldVerticalMirror);
+        }
+        catch (Exception error) { mirrorDetail = error.GetType().Name + ": " + error.Message; return false; }
+    }
+
+    // Editor moat and clear-moat: action 5, sent the way EditorDirector.preDLLCallActions sends
+    // sub-actions 106/107 (brush size 0, constructingOnly) for a press, a held tick and the release.
+    private void Moat(Enums.eMappers mapper, int x, int y)
+    {
+        EditorDirector.instance.placeBuilding(mapper);
+        if (MainControls.instance.CurrentAction != 5 || MainControls.instance.CurrentSubAction != (int)mapper)
+        { Fail(mapper + " did not select the moat tool (action " + MainControls.instance.CurrentAction + ", sub " + MainControls.instance.CurrentSubAction + ")"); return; }
+        foreach (int state in new[] { 1, 2, 3 })
+            engineQueue.Enqueue(() => EngineInterface.PlaceMapperItem(MainControls.instance.CurrentSubAction, x, y, 0, EditorDirector.instance.ActivePlayerID,
+                !global::CrusaderDE.MainViewModel.Instance.IsMapEditorMode, constructingOnly: true, state));
+        engineQueued += 3;
+        Note("place " + mapper + " at " + x + "," + y);
+    }
+
+    // Soil byte (Logic2 layer) and moat task index of one cell, read on the engine thread.
+    private void ReadCell(int x, int y, int slot)
+    {
+        engineQueue.Enqueue(() =>
+        {
+            var tiles = GameTileManagerAPI.Instance;
+            soil[slot] = tiles.GetLogic2Layer()[tiles.GetTileId(x, y)];
+            moatTask[slot] = tiles.GetMoatWorkTaskIndexAtTile(x, y);
+        });
+        engineQueued++;
     }
 
     private bool Tick()
@@ -312,7 +382,68 @@ internal sealed class EditorSelfTest
                     }
                     Next(55, 60, 300); return true;
                 }
+                // ---- 0.3.12: shared terrain-cell broker co-install checks (APIShared #203) ----
+                // Mirrored brushes: the Script Extender's editor mirror tool calls the native
+                // tile-type and clear brushes again for the mirrored centre, so the broker reports
+                // the mirrored cells too. Spots lie right of everything painted above; the vertical
+                // mirror of a cell is origin + size - 1 - (y - origin) (SE MirrorTool.ExecuteMirrorAction).
                 case 55:
+                {
+                    var tiles = GameTileManagerAPI.Instance;
+                    int size = tiles.GetCurrentMapSize(), origin = 400 - size / 2;
+                    mirrorSpots.Add(("MAPPER_GRASS", origin + size - 25, origin + 30, origin + size - 25, origin + size - 1 - 30));
+                    mirrorSpots.Add(("MAPPER_LAND", origin + size - 15, origin + 30, origin + size - 15, origin + size - 1 - 30));
+                    moatX = origin + 30; moatY = origin + 30;
+                    Note("map size " + size + " origin " + origin + "; mirror spots " + string.Join(" ", mirrorSpots.Select(s => s.Command + "@" + s.X + "," + s.Y + "->" + s.MX + "," + s.MY)) + "; moat spot " + moatX + "," + moatY);
+                    bool clean = true;
+                    foreach (var spot in mirrorSpots)
+                        if (world.GroundAt(spot.X, spot.Y) == WorldPlacement.European || world.GroundAt(spot.MX, spot.MY) == WorldPlacement.European) clean = false;
+                    Check("mirror spots carry no European record before the mirrored brushes", clean, "");
+                    Check("dropdown selects European for the mirrored brushes", ui.SelectForTest(1) && ui.SelectedId == WorldPlacement.European, ui.SelectedId);
+                    vm.MEMode = 0;
+                    vm.HUDmain.SetupNewMEScreen(3);
+                    Check("Script Extender mirror tool set to vertical tile-type mirroring", SetMirror(true), mirrorDetail);
+                    Next(56, 60, 800); return true;
+                }
+                case 56: PaintAt(mirrorSpots[0].Command, mirrorSpots[0].X, mirrorSpots[0].Y, 3); Next(57, 60, 400); return true;
+                case 57: PaintAt(mirrorSpots[1].Command, mirrorSpots[1].X, mirrorSpots[1].Y, 3); Next(58, 60, 1500); return true;
+                case 58:
+                    Check("Script Extender mirror tool restored", SetMirror(false), mirrorDetail);
+                    foreach (var spot in mirrorSpots)
+                    {
+                        Check(spot.Command + " at " + spot.X + "," + spot.Y + " (mirror on) records European", world.GroundAt(spot.X, spot.Y) == WorldPlacement.European,
+                            "recorded " + Short(world.GroundAt(spot.X, spot.Y) ?? "none"));
+                        Check("mirrored " + spot.Command + " cell " + spot.MX + "," + spot.MY + " records European", world.GroundAt(spot.MX, spot.MY) == WorldPlacement.European,
+                            "recorded " + Short(world.GroundAt(spot.MX, spot.MY) ?? "none"));
+                    }
+                    // Moat restoration: European grass, an editor moat over it, then the clear-moat tool.
+                    PaintAt("MAPPER_GRASS", moatX, moatY, 3);
+                    Next(59, 60, 800); return true;
+                case 59: ReadCell(moatX, moatY, 0); Next(60, 60, 300); return true;
+                case 60:
+                    Check("European grass at the moat spot records European", world.GroundAt(moatX, moatY) == WorldPlacement.European, "recorded " + Short(world.GroundAt(moatX, moatY) ?? "none"));
+                    Check("grass soil byte read before the moat", soil[0] > 0, "soil=0x" + soil[0].ToString("X2") + " moat task " + moatTask[0]);
+                    vm.MEMode = 1;
+                    Moat(Enums.eMappers.MAPPER_MOAT, moatX, moatY);
+                    Next(61, 60, 1500); return true;
+                case 61: ReadCell(moatX, moatY, 1); Next(62, 60, 300); return true;
+                case 62:
+                    Check("editor moat placed over the grass (moat task, soil changed)", moatTask[1] > 0 && soil[1] != soil[0],
+                        "soil=0x" + soil[1].ToString("X2") + " moat task " + moatTask[1]);
+                    Moat(Enums.eMappers.MAPPER_ANTIMOAT, moatX, moatY);
+                    Next(63, 60, 1500); return true;
+                case 63: ReadCell(moatX, moatY, 2); Next(64, 60, 300); return true;
+                case 64:
+                {
+                    Check("editor clear-moat tool removed the moat", moatTask[2] == 0, "soil=0x" + soil[2].ToString("X2") + " moat task " + moatTask[2]);
+                    bool restorer = BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("BugfixesAndQoL_Serp");
+                    Note("Bugfixes and QoL loaded: " + restorer + "; soil before moat 0x" + soil[0].ToString("X2") + ", with moat 0x" + soil[1].ToString("X2") + ", after removal 0x" + soil[2].ToString("X2"));
+                    if (restorer)
+                        Check("co-install: Bugfixes and QoL restored the grass soil byte after the moat removal", soil[2] == soil[0],
+                            "before 0x" + soil[0].ToString("X2") + " after 0x" + soil[2].ToString("X2"));
+                    Next(65, 60, 300); return true;
+                }
+                case 65:
                     Finish(); return false;
             }
             return true;
