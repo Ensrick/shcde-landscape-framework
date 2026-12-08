@@ -44,6 +44,15 @@ static class PlacementChecks
         Reject(() => PlacementState.Load(before.Take(before.Length - 1).ToArray()));
         Reject(() => PlacementState.Load(before.Concat(new byte[] { 0 }).ToArray()));
         var future = before.ToArray(); future[4] = 99; Reject(() => PlacementState.Load(future));
+        // Native trees draw gmSprites[file][image - 1]; imported frames are keyed by name suffix 0..147.
+        Check(EuropeanTools.ObjectFrame(70, 1) == 0 && EuropeanTools.ObjectFrame(30, 148) == 147 && EuropeanTools.ObjectFrame(31, 74) == 73);
+        Check(EuropeanTools.ObjectFrame(29, 1) == 0 && EuropeanTools.ObjectFrame(200, 5) == 4);
+        Check(EuropeanTools.ObjectFrame(55, 761) == 761 && EuropeanTools.ObjectFrame(2, 1) == 1); // Ground keeps its index.
+        // Painting brushes and identity-neutral tools never overlap; neutral tools never paint.
+        Check(!EuropeanTools.CoveredGround.Intersect(EuropeanTools.IdentityNeutral).Any());
+        Check(!EuropeanTools.IsIdentityNeutral("MAPPER_GRASS") && !EuropeanTools.IsIdentityNeutral("MAPPER_LAND") && !EuropeanTools.IsIdentityNeutral(null));
+        Check(EuropeanTools.IsCoveredGround("MAPPER_DUNES") && EuropeanTools.IsIdentityNeutral("MAPPER_RAISE") && !EuropeanTools.IsCoveredGround("mapper_dunes"));
+        Check(EuropeanTools.CoveredGround.Count == 4 && EuropeanTools.IdentityNeutral.Count == 10);
         Console.WriteLine($"Mixed placement contracts passed: {count} assertions.");
     }
 }

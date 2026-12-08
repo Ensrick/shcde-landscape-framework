@@ -20,6 +20,9 @@ internal sealed class EditorUi : INoesisElementBindingAware
     private readonly Dictionary<string, Texture2D> textures = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CroppedBitmap> images = new(StringComparer.Ordinal);
     private readonly List<SlotState> changedSlots = new();
+    private readonly Dictionary<string, IReadOnlyList<EditorSkinSlot>> skins = new(StringComparer.Ordinal);
+    private static readonly DependencyProperty[] SpriteProperties = { CrusaderDE.PropEx.Sprite1Property, CrusaderDE.PropEx.Sprite2Property,
+        CrusaderDE.PropEx.Sprite3Property, CrusaderDE.PropEx.Sprite4Property };
     private Grid? root;
     private ComboBox? selector;
     private TextBlock? status;
@@ -37,8 +40,8 @@ internal sealed class EditorUi : INoesisElementBindingAware
     private void PreparationChanged()
     {
         if (!editor || session.SelectedId != WorldPlacement.European) return;
-        if (world!.Loading) { if (status != null) status.Text = world.PreparationStatus; }
-        else SafeRefresh();
+        // Ground and trees publish before the named families finish loading.
+        if (world!.ArtReady || !world.Loading) SafeRefresh();
     }
     internal void Add(EditorPack pack)
     {
@@ -46,6 +49,31 @@ internal sealed class EditorUi : INoesisElementBindingAware
         session.Register(pack.Palette); packs.Add(pack.Palette.Id, pack);
     }
     internal string SelectedId => session.SelectedId;
+    /// <summary>Whole-editor SH1 icon skin for a palette, derived from the installed HUD files at HUD load.</summary>
+    internal void SetSkin(string paletteId, IReadOnlyList<EditorSkinSlot> slots) => skins[paletteId] = slots;
+    internal bool HasCrop(string paletteId, string key) => packs.TryGetValue(paletteId, out var pack) && pack.Crops.ContainsKey(key);
+    internal int SkinnedSlots { get; private set; }
+    internal int SkinMissing { get; private set; }
+    internal bool Editor => editor;
+    /// <summary>Self-test: select a landscape through the real dropdown handler.</summary>
+    internal bool SelectForTest(int index) { if (selector == null || index < 0 || index >= selector.Items.Count) return false; selector.SelectedIndex = index; return true; }
+    /// <summary>Self-test: element, command and whether each button now shows the expected SH1 icon.</summary>
+    internal List<string> DescribeSkin()
+    {
+        var lines = new List<string>();
+        var palette = session.SelectedPalette;
+        if (palette == null || !skins.TryGetValue(palette.Id, out var skin)) return lines;
+        var pack = packs[palette.Id];
+        foreach (var slot in skin)
+        {
+            var control = GameXAMLManagerAPI.Instance.FindGlobalElement(slot.Element);
+            object? value = control?.GetValue(CrusaderDE.PropEx.Sprite1Property);
+            var expected = SlotIcons(pack, slot);
+            bool shown = value != null && expected != null && ReferenceEquals(value, expected[0]);
+            lines.Add(slot.Element + " " + slot.Command + " sh1_icon=" + shown);
+        }
+        return lines;
+    }
     // Resource-only diagnostic; no selection changes or control mutations.
     internal int VerifyPaletteResources(string landscape)
     {
@@ -69,8 +97,10 @@ internal sealed class EditorUi : INoesisElementBindingAware
         foreach (var palette in session.Palettes) selector.Items.Add(new ComboBoxItem { Content = "Landscape: " + palette.Label });
         selector.SelectedIndex = 0;
         selector.SelectionChanged += Selected;
-        status = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
-        panel.Children.Add(selector); panel.Children.Add(status); root.Children.Add(panel);
+        // 0.3.8: the status line is no longer shown. It covered the landscape/buildings
+        // switch below the dropdown (author, 2026-11-09). It is kept detached for state only.
+        status = new TextBlock();
+        panel.Children.Add(selector); root.Children.Add(panel);
         root.Loaded += Loaded; root.Unloaded += Unloaded;
         session.Select(Identity.NativeLandscape);
         SafeRefresh();
@@ -99,6 +129,11 @@ internal sealed class EditorUi : INoesisElementBindingAware
         try { session.Select(Identity.NativeLandscape); if (selector != null) selector.SelectedIndex = 0; }
         finally { settingSelection = false; }
         SafeRefresh();
+        // Start loading European art as soon as the editor opens, so choosing
+        // European later does not wait (0.3.6). Failures are reported once.
+        if (active && world != null && world.Ready)
+            try { world.Prepare(); }
+            catch (Exception error) { log.LogWarning("LF_UI stage=prewarm-failed reason=" + error.Message); }
     }
     private void Loaded(object sender, RoutedEventArgs args) => SafeRefresh();
     private void Unloaded(object sender, RoutedEventArgs args) => RestoreSlots();
@@ -154,31 +189,23 @@ internal sealed class EditorUi : INoesisElementBindingAware
         {
             string? reason = SteamContentAccess.Denial();
             if (reason != null) throw new InvalidOperationException(reason);
+            // Never disable editor menus while art loads: structures and every
+            // tool without European art keep working natively (0.3.6).
             if (world != null && !world.Prepare())
             {
-                foreach (string container in new[] { "BuildMenuGrid", "MEMenuGrid" })
-                {
-                    var panel = GameXAMLManagerAPI.Instance.FindGlobalElement(container);
-                    if (panel == null) continue;
-                    var state = new SlotState(panel); changedSlots.Add(state); state.Set(UIElement.IsEnabledProperty, false);
-                }
                 status.Text = world.PreparationStatus;
                 return;
             }
         }
         var presentationClock = Stopwatch.StartNew();
         log.LogInfo("LF_UI stage=palette-gui-begin landscape=" + palette.Id);
-        foreach (string container in new[] { "BuildMenuGrid", "MEMenuGrid" })
-        {
-            var panel = GameXAMLManagerAPI.Instance.FindGlobalElement(container);
-            if (panel == null) throw new InvalidOperationException("Editor tool container missing: " + container);
-            var state = new SlotState(panel); changedSlots.Add(state);
-            if (world == null) state.Set(UIElement.IsEnabledProperty, false);
-            else GateTools(panel, palette.Id);
-        }
+        // 0.3.6: no tool or menu is disabled. Unsupported tools and all
+        // structures run natively (WorldPlacement.Enter), so menus stay usable.
         int count = 0;
         foreach (var entry in palette.Objects)
         {
+            // Birch still plants Crusader's tree under European; keep its Crusader icon.
+            if (EditorSkin.KeepsCrusaderIcon(entry.NativeCommand)) continue;
             var control = GameXAMLManagerAPI.Instance.FindGlobalElement(entry.NativeElement);
             if (control == null) throw new InvalidOperationException("Editor slot missing: " + entry.NativeElement);
             if (!(control is Noesis.Button) && !(control is RadioButton)) throw new InvalidOperationException("Editor slot is not a placement button.");
@@ -186,28 +213,99 @@ internal sealed class EditorUi : INoesisElementBindingAware
             if (!string.Equals(parameter as string, entry.NativeCommand, StringComparison.Ordinal))
                 throw new InvalidOperationException("Editor command changed: " + entry.NativeElement);
             var state = new SlotState(control); changedSlots.Add(state);
-            var properties = new[] { CrusaderDE.PropEx.Sprite1Property, CrusaderDE.PropEx.Sprite2Property,
-                CrusaderDE.PropEx.Sprite3Property, CrusaderDE.PropEx.Sprite4Property };
-            for (int i = 0; i < 4; i++) state.Set(properties[i], Icon(pack, entry.IconKeys[i]));
+            for (int i = 0; i < 4; i++) state.Set(SpriteProperties[i], Icon(pack, entry.IconKeys[i]));
             state.Set(FrameworkElement.TagProperty, entry.Label);
-            if (world?.Supports(palette.Id, entry.NativeCommand) != true) state.Set(UIElement.IsEnabledProperty, false);
             count++;
         }
+        // 0.3.7: every other editor tool whose click places European or identical
+        // art shows SH1's icon for the same command. Tools that still place
+        // Crusader art keep Crusader icons. A changed native slot is skipped, not fatal.
+        var done = new HashSet<string>(palette.Objects.Select(o => o.NativeElement), StringComparer.Ordinal);
+        int skinned = 0, missing = 0;
+        if (skins.TryGetValue(palette.Id, out var skin))
+            foreach (var slot in skin)
+            {
+                if (!done.Add(slot.Element)) continue;
+                var control = GameXAMLManagerAPI.Instance.FindGlobalElement(slot.Element);
+                if ((!(control is Noesis.Button) && !(control is RadioButton))
+                    || !string.Equals(control!.GetValue(Noesis.Button.CommandParameterProperty) as string, slot.Command, StringComparison.Ordinal))
+                { missing++; continue; }
+                var icons = SlotIcons(pack, slot);
+                if (icons == null) { missing++; continue; }
+                var state = new SlotState(control); changedSlots.Add(state);
+                for (int i = 0; i < 4; i++) state.Set(SpriteProperties[i], icons[i]);
+                skinned++;
+            }
+        SkinnedSlots = count + skinned; SkinMissing = missing;
         status.Text = world != null && world.Ready
-            ? palette.Label + ": earth, grass, oak, pine and chestnut. Existing placements keep their landscapes. Birch pose mapping pending."
-            : palette.Label + " GUI preview (" + count + " tools). Enable the mixed placement prototype to paint.";
-        log.LogInfo("LF_UI stage=palette-gui-ready tools=" + count + " elapsed_ms=" + presentationClock.ElapsedMilliseconds);
+            ? palette.Label + ": earth, earth and stones, grass, scrub, thick scrub, driven sand, beach, oak, pine and chestnut paint European. Tools with Crusader icons and all buildings still place Crusader style. Existing placements keep their landscapes."
+            : palette.Label + " GUI preview (" + SkinnedSlots + " tools). Enable the mixed placement prototype to paint.";
+        log.LogInfo("LF_UI stage=palette-gui-ready tools=" + count + " skinned=" + skinned + " skin_missing=" + missing + " elapsed_ms=" + presentationClock.ElapsedMilliseconds);
     }
-    private void GateTools(DependencyObject root, string landscape)
+    private readonly Dictionary<string, ImageSource[]> tileIcons = new(StringComparer.Ordinal);
+    /// <summary>Four icon states for a skin slot: SH1 atlas crops, or a European tile drawn as the icon.</summary>
+    private ImageSource[]? SlotIcons(EditorPack pack, EditorSkinSlot slot)
     {
-        if (root is Noesis.Button || root is RadioButton)
+        if (slot.IconKeys.Count == 4) return slot.IconKeys.Select(key => (ImageSource)Icon(pack, key)).ToArray();
+        if (slot.TileFrame == 0) return null;
+        string key = slot.TileGroup + "-" + slot.TileFrame;
+        if (tileIcons.TryGetValue(key, out var cached)) return cached;
+        var sprite = world?.FrameSprite(slot.TileGroup, slot.TileFrame);
+        if (sprite == null) return null; // European art not loaded yet
+        var tile = Readable(sprite.texture);
+        try
         {
-            var control = (FrameworkElement)root;
-            string? command = control.GetValue(Noesis.Button.CommandParameterProperty) as string;
-            if (command != null && (command.StartsWith("MAPPER_", StringComparison.Ordinal) || command.StartsWith("STRUCT_", StringComparison.Ordinal)) && world?.Supports(landscape, command) != true)
-            { var state = new SlotState(control); changedSlots.Add(state); state.Set(UIElement.IsEnabledProperty, false); }
+            // Normal, hover (brighter), selected (warm outline); disabled = normal.
+            var normal = TileCanvas(tile, 1f, false, key + "-1");
+            var states = new ImageSource[] { normal, TileCanvas(tile, 1.18f, false, key + "-2"), TileCanvas(tile, 1.05f, true, key + "-3"), normal };
+            tileIcons.Add(key, states);
+            return states;
         }
-        for (int index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++) GateTools(VisualTreeHelper.GetChild(root, index), landscape);
+        finally { UnityEngine.Object.Destroy(tile); }
+    }
+    private static Texture2D Readable(UnityEngine.Texture source)
+    {
+        // Imported frames are GPU-only; copy one through a render target to read it.
+        var target = RenderTexture.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGB32);
+        Graphics.Blit(source, target);
+        var active = RenderTexture.active; RenderTexture.active = target;
+        var copy = new Texture2D(source.width, source.height, UnityEngine.TextureFormat.RGBA32, false);
+        copy.ReadPixels(new UnityEngine.Rect(0, 0, source.width, source.height), 0, 0); copy.Apply();
+        RenderTexture.active = active; RenderTexture.ReleaseTemporary(target);
+        return copy;
+    }
+    private ImageSource TileCanvas(Texture2D tile, float brightness, bool outline, string name)
+    {
+        const int width = 160, height = 90;
+        float scale = Math.Min((width - 12f) / tile.width, (height - 8f) / tile.height);
+        int drawnWidth = (int)(tile.width * scale), drawnHeight = (int)(tile.height * scale);
+        int left = (width - drawnWidth) / 2, bottom = (height - drawnHeight) / 2;
+        var pixels = new Color32[width * height];
+        for (int y = 0; y < drawnHeight; y++)
+            for (int x = 0; x < drawnWidth; x++)
+            {
+                UnityEngine.Color c = tile.GetPixelBilinear((x + 0.5f) / drawnWidth, (y + 0.5f) / drawnHeight);
+                // Noesis blends premultiplied alpha; imported frames keep colour in
+                // transparent texels, which would otherwise add a bright box.
+                float a = c.a < 0.02f ? 0f : c.a;
+                c.r = Math.Min(1f, c.r * brightness) * a; c.g = Math.Min(1f, c.g * brightness) * a; c.b = Math.Min(1f, c.b * brightness) * a; c.a = a;
+                pixels[(bottom + y) * width + left + x] = c;
+            }
+        if (outline)
+        {
+            var glow = new Color32(255, 226, 150, 255);
+            var source = (Color32[])pixels.Clone();
+            for (int y = 1; y < height - 1; y++)
+                for (int x = 1; x < width - 1; x++)
+                    if (source[y * width + x].a < 40 && (source[y * width + x - 1].a > 120 || source[y * width + x + 1].a > 120
+                        || source[(y - 1) * width + x].a > 120 || source[(y + 1) * width + x].a > 120))
+                        pixels[y * width + x] = glow;
+        }
+        var texture = new Texture2D(width, height, UnityEngine.TextureFormat.RGBA32, false) { name = "LandscapeFramework/icon-" + name };
+        texture.SetPixels32(pixels); texture.Apply(false, true);
+        textures.Add("icon-" + name, texture);
+        NoesisTextureProvider.instance.Register("LandscapeFramework/icon-" + name + ".png", texture);
+        return new BitmapImage(new Uri("LandscapeFramework/icon-" + name + ".png", UriKind.Relative));
     }
     private CroppedBitmap Icon(EditorPack pack, string key)
     {
@@ -236,8 +334,9 @@ internal sealed class EditorUi : INoesisElementBindingAware
     }
     private void RestoreSlots()
     {
-        foreach (var slot in changedSlots)
-            try { slot.Restore(); }
+        // Reverse order: a control set twice gets its original value back last.
+        for (int index = changedSlots.Count - 1; index >= 0; index--)
+            try { changedSlots[index].Restore(); }
             catch (Exception error)
             {
                 if (restoreFailureReported) continue;

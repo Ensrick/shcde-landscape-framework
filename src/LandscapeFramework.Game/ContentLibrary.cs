@@ -257,6 +257,32 @@ internal sealed class ContentLibrary
             return (asset, bytes);
         };
     }
+    /// <summary>IDs of installed resources with this exact source type and name; no file access.</summary>
+    internal IReadOnlyList<string> FindIds(string sourceType, string sourceName)
+    {
+        CheckAccess();
+        var result = new List<string>();
+        foreach (var pair in assets)
+            if (pair.Value.SourceType == sourceType && pair.Value.SourceName == sourceName) result.Add(pair.Key);
+        result.Sort(StringComparer.Ordinal);
+        return result.AsReadOnly();
+    }
+    /// <summary>Installed sprites whose source name passes the filter, as (id, name), sorted by name.
+    /// A name that occurs twice is ambiguous and left out. No file access.</summary>
+    internal IReadOnlyList<(string Id, string Name)> SpritesNamed(Func<string, bool> accept)
+    {
+        CheckAccess();
+        var byName = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var pair in assets)
+        {
+            if (pair.Value.SourceType != "Sprite" || !accept(pair.Value.SourceName)) continue;
+            byName[pair.Value.SourceName] = byName.ContainsKey(pair.Value.SourceName) ? null : pair.Key;
+        }
+        var result = new List<(string Id, string Name)>();
+        foreach (var pair in byName) if (pair.Value != null) result.Add((pair.Value, pair.Key));
+        result.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+        return result.AsReadOnly();
+    }
     internal IReadOnlyList<string> ListIds(string? category)
     {
         CheckAccess();

@@ -15,11 +15,73 @@ calls. Selection itself does not change stored terrain/objects, replace a native
 sprite bank, or queue a world refresh.
 
 The first native adapter enables earth, earth/stones, grass, oak, pine and
-chestnut. Supported tools retain native placement/occupancy/gameplay rules.
-Unsupported European tools are disabled, and commands invoked by keyboard or
-another UI path are rejected before native placement. Crusader restores native
-controls/bindings. Native accepted painting can overwrite a previously European
-cell without changing its neighbours' identities.
+chestnut. 0.3.5 adds scrub, thick scrub, driven sand and beach (art already
+covered by the loaded groups) and keeps height tools, the eraser and Back usable
+under European without recording an identity; see the 0.3.5 changelog entry.
+Supported tools retain native placement/occupancy/gameplay rules.
+Since 0.3.6 no tool or menu is disabled: under European, structures and tools
+without European art place natively and record no identity. Crusader restores
+native controls/bindings. Native accepted painting can overwrite a previously
+European cell without changing its neighbours' identities.
+
+**Where clicks happen (0.3.7).** The editor issues every click on the engine
+thread: `EngineInterface.run` takes the engine lock, calls
+`EditorDirector.preDLLCallActions` (press/held/release switch, which calls
+`PlaceMapperItem`), then `DLL_RunTick`, where the native brush writes cells.
+The tool decision is therefore made on the engine thread, and native writes are
+scoped by the Script Extender's `MapEditorR3EventHooks` (`OnSetTileType`,
+`OnSetTileTypeToNone`, `OnVegetationPlace`, Pre/Post on the same thread) with
+the tool and landscape of the click that requested them. 0.3.5/0.3.6 required
+Unity's thread and recorded nothing.
+
+**Editor icons (0.3.7).** At HUD load the framework reads the installed Crusader
+`HUD_Main` and the player's imported SH1:DE `HUD_Main`, and under European every
+editor button whose click places European or identical art shows SH1:DE's four
+icon states for the same command (`EditorSkin`). Tools that still place Crusader
+art (birch, animals, bushes, cactus) keep Crusader icons so an icon never shows
+something the click does not place. Nothing derived from either HUD is stored in
+the repository.
+
+**Windowless self-test (0.3.7).** The installed build runs with
+`-batchmode --landscape-verify-editor <folder>` through the Byzantine self-test
+runner: `shcde-byzantine-mod/tools/selftest/run_headless.ps1 -Scenario L1`
+(private desktop, install lock, WORK_LOG claim, memory floors, restore; its
+CONVENTIONS.md section 10). `tools/verify_editor_ingame.ps1`, which launched the
+game itself, is retired and only refuses. `EditorSelfTest` opens a disposable
+editor map, uses the real dropdown handler and tool buttons, issues clicks at the
+engine's own click point, checks recorded identities and draw routing, places a
+building under European, and saves result.txt, result.json and screenshots to
+the runner's run folder (`lf-out`). Run it and inspect the screenshots before any
+build goes to the owner.
+
+## Structures and special buildings (0.3.8)
+
+Every object a European placement can produce is either drawn European or
+listed here as a tracked gap. Identity and art are separate: a placement records
+the landscape chosen (or decided by rule) even where no European art exists yet,
+so a later content pack (for example Smokelot's) applies without re-placing.
+
+| Object | How its landscape is decided | European art today |
+| --- | --- | --- |
+| Ground tools (grass, earth, earth and stones, scrub, thick scrub, driven sand, beach) | Dropdown at paint time, per cell | SH1 `tile_land_macros` etc. (complete) |
+| Rock tools (big rocks 1-5, rocks, boulders, iron, marsh, oil) | Dropdown at placement; brush cells that come to draw a rock/stone frame (marsh, oil: any frame), found by layer diff and frame watch | `tile_land3` (complete), `tile_rocks8` 1-544 (545-740 Crusader-only) |
+| Trees: oak, pine, chestnut | Dropdown, per tree | SH1 trees (complete) |
+| Shrubs 1A, 2A | Dropdown, per bush | SH1 `tree_shrub1/2` (identical sets) |
+| Birch, cactus bushes 3A-3D | Dropdown, recorded | None yet (LF-027) |
+| Deer, rabbit, crow, seagull | Dropdown, per animal for life; offspring inherit from a recorded parent within three tiles | SH1 bodies (identical sets) |
+| Lion, camel slots | Recorded | SH1 puts wolf and bear here; animation mapping open (LF-025) |
+| Goat, hyena, condor, crocodile | Recorded | No SH1 counterpart (content packs) |
+| Buildings and towers (every structure with a building id; all frames and chevrons on the footprint) | Tiles bordering the footprint vote, tie = Crusader (adapter proposal) | `tile_castle`, `tile_buildings1/2` by frame name; a building with any piece SH1 lacks draws wholly Crusader (`LF_PLACE building ... SH1 lacks frame`), e.g. Arabian-only buildings |
+| Walls (sides = `tile_walls` chevrons, walkway = ground frame) | The style of the wall the new wall joins (majority of touching walls, tie = Crusader); an unconnected new wall group follows the ground under and around it (owner rule) | `tile_walls` (all 35 Crusader frames), walkway via ground art |
+| Tunnel holes (`anim_tunnels`), tunnellers' guild animation | Ground in the 3x3 block around the object | SH1 frames (identical sets) |
+| Killing pits, pitch ditches | Ground of the cell | SH1 frames (identical sets) |
+| Building overlays (flags, castle/drawbridge/goods/workshop animations) | Not routed yet | Crusader (LF-028) |
+
+Decisions for buildings and walls are stored in the map (save metadata version 2),
+so repainting ground later never restyles a standing building or wall. The
+self-test places a tower on European and one on Crusader ground, a wall on
+Crusader ground, a second wall extending it onto European ground (stays
+Crusader) and a third wall alone on European ground (European).
 
 Birch is deliberately unavailable: SH1 has 73 birch frames, Crusader has 148.
 The other three tree families each have 148 names in both installed catalogs.

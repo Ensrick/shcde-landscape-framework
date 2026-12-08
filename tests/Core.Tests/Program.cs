@@ -86,6 +86,8 @@ static class Program
         Check(!map.Redo(), "new paint invalidates redo");
         Console.WriteLine($"Core contracts passed: {count} assertions.");
         EditorChecks.Run();
+        SkinChecks.Run();
+        RuleChecks.Run();
         ContentChecks.Run();
         ContentDiagnostics();
         PlacementChecks.Run();
