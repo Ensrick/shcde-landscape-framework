@@ -142,6 +142,7 @@ internal sealed class EditorSelfTest
     private int moatX, moatY;
     private long wallWaitStart;
     private readonly int[] soil = new int[3], moatTask = new int[3];
+    private readonly bool[] moatFlag = new bool[3];
     private object? mirrorTool;
     private System.Reflection.FieldInfo? tileTypeMirror, verticalMirror;
     private bool oldTileTypeMirror, oldVerticalMirror;
@@ -202,6 +203,7 @@ internal sealed class EditorSelfTest
             var tiles = GameTileManagerAPI.Instance;
             soil[slot] = tiles.GetLogic2Layer()[tiles.GetTileId(x, y)];
             moatTask[slot] = tiles.GetMoatWorkTaskIndexAtTile(x, y);
+            moatFlag[slot] = tiles.HasTilePropertyFlag(tiles.GetTileId(x, y), global::SHCDESE.Interop.Enums.TilePropertyFlag.IsMoat);
         });
         engineQueued++;
     }
@@ -447,14 +449,14 @@ internal sealed class EditorSelfTest
                     Next(61, 60, 1500); return true;
                 case 61: ReadCell(moatX, moatY, 1); Next(62, 60, 300); return true;
                 case 62:
-                    Check("editor moat placed over the grass (moat task, soil changed)", moatTask[1] > 0 && soil[1] != soil[0],
-                        "soil=0x" + soil[1].ToString("X2") + " moat task " + moatTask[1]);
+                    Check("editor moat placed over the grass (moat flag set, soil changed)", moatFlag[1] && !moatFlag[0] && soil[1] != soil[0],
+                        "moat flag " + moatFlag[0] + "/" + moatFlag[1] + ", soil=0x" + soil[1].ToString("X2") + ", moat work-task index " + moatTask[1]);
                     Moat(Enums.eMappers.MAPPER_ANTIMOAT, moatX, moatY);
                     Next(63, 60, 1500); return true;
                 case 63: ReadCell(moatX, moatY, 2); Next(64, 60, 300); return true;
                 case 64:
                 {
-                    Check("editor clear-moat tool removed the moat", moatTask[1] > 0 && moatTask[2] == 0, "soil=0x" + soil[2].ToString("X2") + " moat task " + moatTask[2] + " (with moat " + moatTask[1] + ")");
+                    Check("editor clear-moat tool removed the moat (moat flag cleared)", moatFlag[1] && !moatFlag[2], "moat flag " + moatFlag[0] + "/" + moatFlag[1] + "/" + moatFlag[2] + ", soil=0x" + soil[2].ToString("X2") + ", moat work-task index " + moatTask[1] + " -> " + moatTask[2]);
                     bool restorer = BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("BugfixesAndQoL_Serp");
                     Note("Bugfixes and QoL loaded: " + restorer + "; soil before moat 0x" + soil[0].ToString("X2") + ", with moat 0x" + soil[1].ToString("X2") + ", after removal 0x" + soil[2].ToString("X2"));
                     if (restorer)

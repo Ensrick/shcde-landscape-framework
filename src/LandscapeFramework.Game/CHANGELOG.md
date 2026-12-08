@@ -1,5 +1,16 @@
 # Landscape Framework game adapter
 
+## 0.3.14 candidate (2026-12-08; rig only, not installed)
+
+- Editor self-test only; the runtime paths are unchanged from 0.3.11. From the 0.3.13 rig run (47 of 49 checks):
+  - The moat checks read the tile's IsMoat property flag (`GameTileManagerAPI.HasTilePropertyFlag`), the state
+    Bugfixes and QoL also tests. 0.3.13 read the moat work-task index, which the editor's clear-moat tool leaves
+    in place (5 before and after the removal) while it clears the moat and the soil comes back. The index is
+    still reported.
+  - Open, not changed here: with Bugfixes and QoL loaded, wall C (a wall alone on European ground) stays
+    undecided, since the tilemap never draws its cells through `RouteTile` within 15 s. Walls A and B are decided.
+    Without Bugfixes and QoL the same check passed (0.3.11 rig run of 2026-12-04).
+
 ## 0.3.13 candidate (2026-12-07; rig only, not installed)
 
 - Editor self-test only; the runtime paths are unchanged from 0.3.11. Fixes from the first rig run of 0.3.12
