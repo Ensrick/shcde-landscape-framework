@@ -121,14 +121,19 @@ class NativeLinuxPackagingTests(unittest.TestCase):
             root = Path(directory)
             bundle = synthetic_bundle(root / packaging.PRODUCT)
             cpu = "_internal/archspec/cpu"
+            schema = "_internal/archspec/json/cpu/microarchitectures.json"
             self.assertFalse((bundle / cpu).exists())
             archive = packaging.stage_release(root, ROOT, {}, "test-commit", 1_700_000_000, ("glibc", "2.35"))
+            extracted = root / "extracted"
             with tarfile.open(archive) as package:
-                self.assertTrue(package.getmember(packaging.PRODUCT + "/" + cpu).isdir())
-                package.extractall(root / "extracted", filter="data")
-            staged_schema = bundle / "_internal/archspec/json/cpu/microarchitectures.json"
-            lookup = root / "extracted" / packaging.PRODUCT / cpu / "../json/cpu/microarchitectures.json"
-            self.assertEqual(lookup.read_bytes(), staged_schema.read_bytes())
+                cpu_entry = package.getmember(packaging.PRODUCT + "/" + cpu)
+                schema_entry = package.getmember(packaging.PRODUCT + "/" + schema)
+                self.assertTrue(cpu_entry.isdir())
+                self.assertTrue(schema_entry.isfile())
+                package.extract(cpu_entry, extracted)
+                package.extract(schema_entry, extracted)
+            lookup = extracted / packaging.PRODUCT / cpu / "../json/cpu/microarchitectures.json"
+            self.assertEqual(lookup.read_bytes(), (bundle / schema).read_bytes())
 
     def test_tarball_preserves_symlinks_and_mode_and_verifies_bytes_deterministically(self):
         with tempfile.TemporaryDirectory() as directory:
