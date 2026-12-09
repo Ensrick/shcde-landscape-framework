@@ -9,10 +9,12 @@ initial state and applicable mission rules.
 The six-block outer framing is shared by the local files inspected. The inner
 section families and record layouts differ.
 
-| Local examples | Directory magic | Directory bytes | Version |
+| Local examples | File magic | Directory bytes | Version |
 | --- | --- | --- | --- |
-| SH1:DE custom and campaign samples | `FFFFFFFF` | 2036 | 152, 154, 155, 158 |
+| SH1:DE custom and campaign samples | `FFFFFFFF` | 2036 | 152, 154, 155, 158, 201 |
 | Crusader:DE standalone examples | `FFFFFFFE` | 3036 or 4036 | 220, 224, 227, 236 |
+
+All 173 inventoried headers pass this directory family; version 201 has distinct later section IDs whose record layouts remain unverified.
 
 The version column records observed samples. It does not define the set of
 formats either game can load. Firefly documents old map imports within each

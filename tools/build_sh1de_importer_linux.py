@@ -28,6 +28,14 @@ EXECUTABLE = PRODUCT
 ARCHIVE = f"{PRODUCT}-{VERSION}-linux-x64.tar.gz"
 PYTHON_VERSION = (3, 13, 5)
 OMIT_PACKAGES = {"fmod_toolkit", "pefile", "pyfmodex", "pywin32-ctypes"}
+TPK_AR_VERSION = "0.2.4"
+# PyPI publishes this release only as a source distribution. The exact upstream
+# pyproject has no native extensions and uses the locked setuptools backend.
+TPK_AR_SDIST = (
+    "https://files.pythonhosted.org/packages/fa/02/"
+    "654a73cbd323970b5c1551881968dbadec1d697984fff5fdd33b66764dfc/tpk_ar-0.2.4.tar.gz"
+)
+TPK_AR_SHA256 = "d64897e5a0bcddd58e8a7d4dd922f372da984a0f98bc3b460ec869aab906ee78"
 WHEEL_LIBRARY_DIRS = {"astc_encoder_py.libs", "etcpak.libs", "pillow.libs", "texture2ddecoder.libs"}
 RUNTIME_DIRS = {
     "_tcl_data", "_tk_data", "archspec", "astc_encoder", "etcpak", "lz4", "pil",
@@ -81,6 +89,17 @@ def pinned_requirements(repo):
             if package not in OMIT_PACKAGES:
                 versions[package] = version
     return versions
+
+
+def installation_requirements(repo, kind):
+    """Keep the one verified source artifact separate from the wheel-only lock."""
+    versions = pinned_requirements(repo)
+    if kind == "all":
+        return [f"{package}=={version}" for package, version in versions.items()]
+    bridge.require(versions.pop("tpk_ar", None) == TPK_AR_VERSION, "Review the Linux tpk_ar source pin after upgrading it")
+    if kind == "source":
+        return [f"tpk_ar @ {TPK_AR_SDIST} --hash=sha256:{TPK_AR_SHA256}"]
+    return [f"{package}=={version}" for package, version in versions.items()]
 
 
 def _allowed_internal(path, packages):
@@ -336,14 +355,15 @@ def build(output, tcl_notice, tk_notice):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--print-requirements", action="store_true", help="Print the exact Linux build requirements")
+    parser.add_argument("--print-requirements", nargs="?", const="all", choices=("all", "wheels", "source"),
+                        help="Print the Linux dependency list or either isolated install input")
     parser.add_argument("--out", type=Path, help="Fresh output directory under this checkout's ignored local directory")
     parser.add_argument("--tcl-notice", type=Path, default=Path("/usr/share/doc/libtcl8.6/copyright"))
     parser.add_argument("--tk-notice", type=Path, default=Path("/usr/share/doc/libtk8.6/copyright"))
     args = parser.parse_args()
     if args.print_requirements:
-        for package, version in pinned_requirements(Path(__file__).resolve().parents[1]).items():
-            print(f"{package}=={version}")
+        for requirement in installation_requirements(Path(__file__).resolve().parents[1], args.print_requirements):
+            print(requirement)
     elif args.out is not None:
         print(build(args.out, args.tcl_notice, args.tk_notice))
     else:

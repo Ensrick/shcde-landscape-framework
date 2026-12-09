@@ -151,7 +151,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_reject_library_in_either_game(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             installations = {name: {"root": str(root / name)} for name in installer.APPS}
             for name in installer.APPS:
                 with self.assertRaises(ValueError):

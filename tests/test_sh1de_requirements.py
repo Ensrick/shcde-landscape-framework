@@ -21,7 +21,7 @@ class RequirementsTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.store = self.root / "store"
         self.revision = library(self.store / "revisions/fixture", self.root / "sh1")
         self.shc = self.root / "shc"

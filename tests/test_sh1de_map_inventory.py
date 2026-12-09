@@ -1,4 +1,8 @@
-"""Synthetic structural boundaries only; no proprietary map fixture is committed."""
+"""Synthetic structural boundaries only; no proprietary map fixture is committed.
+
+Canonicalize owned temporary roots (including Windows 8.3 aliases), never the
+deliberate symlink operands whose refusal the inventory must still exercise.
+"""
 import contextlib
 import io
 import json
@@ -68,6 +72,17 @@ class MapInventoryTests(unittest.TestCase):
                 self.assertEqual(result["sections"][1]["declared_crc32"], 0x12345678)
                 self.assertTrue(all(not row["contents_verified"] and row["semantic_mapping"] == "unknown"
                                     for row in result["sections"]))
+
+    def test_version201_keeps_extent_guards_and_future_versions_unknown(self):
+        data, directory = fixture(version=201)
+        report = self.parse(data)
+        self.assertEqual(report["directory_version"], 201)
+        self.assertEqual(report["directory_capacity"], 100)
+        self.assertFalse(report["crc_verified"])
+        self.assertTrue(all(row["semantic_mapping"] == "unknown" for row in report["sections"]))
+        self.invalid(changed(data, directory + 12, 202), "Unreviewed", "unsupported")
+        self.invalid(changed(data, directory + 32 + 4 * 400 + 4, 5), "contiguous")
+        self.invalid(changed(data, directory + 2036 + 4, 8), "Compressed size header")
 
     def test_zero_sixth_block_has_no_restart_field(self):
         data, _ = fixture(sixth=b"")
@@ -152,7 +167,7 @@ class MapInventoryTests(unittest.TestCase):
 
     def test_stable_ids_match_importer_preserve_unicode_case_and_physical_move(self):
         with tempfile.TemporaryDirectory() as temporary:
-            roots = [Path(temporary) / part for part in ("first", "second")]
+            roots = [Path(temporary).resolve(strict=True) / part for part in ("first", "second")]
             name = "Diósgyőr.MAP"
             for root in roots:
                 root.mkdir()
@@ -167,7 +182,7 @@ class MapInventoryTests(unittest.TestCase):
 
     def test_unknown_and_invalid_maps_remain_in_inventory(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve(strict=True)
             (root / "valid.map").write_bytes(fixture()[0])
             (root / "unknown.map").write_bytes(fixture(version=999)[0])
             (root / "broken.map").write_bytes(b"bad")
@@ -179,7 +194,7 @@ class MapInventoryTests(unittest.TestCase):
 
     def test_explicit_names_do_not_walk_subdirectories_or_modify_sources(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve(strict=True)
             (root / "nested").mkdir()
             (root / "nested/hidden.map").write_bytes(fixture()[0])
             selected = root / "selected.map"
@@ -194,7 +209,7 @@ class MapInventoryTests(unittest.TestCase):
 
     def test_symlink_file_and_ancestor_are_refused_without_following(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve(strict=True)
             target = root / "target"
             target.mkdir()
             (target / "fixture.map").write_bytes(fixture()[0])
@@ -211,7 +226,7 @@ class MapInventoryTests(unittest.TestCase):
         # Attribute-only boundary: a junction has this Windows attribute even
         # when Path.is_symlink is false. Real OS links are covered above.
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve(strict=True)
             original = Path.lstat
             def marked(path):
                 value = original(path)
@@ -227,11 +242,11 @@ class MapInventoryTests(unittest.TestCase):
     def test_map_count_limit(self):
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaisesRegex(maps.PreflightError, "512"):
-                maps.inventory(Path(temporary), ["x.map"] * 513)
+                maps.inventory(Path(temporary).resolve(strict=True), ["x.map"] * 513)
 
     def test_cli_stdout_only_and_failure_exit_retains_json(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve(strict=True)
             (root / "fixture.map").write_bytes(fixture()[0])
             before = sorted(path.name for path in root.iterdir())
             output = io.StringIO()

@@ -29,7 +29,9 @@ from sh1de_content import file_id
 from sh1de_bridge import relative_path
 
 
-AUDITED_VERSIONS = frozenset({152, 154, 155, 158})
+# Version 201 keeps this directory framing, but has additional opaque section IDs.
+# Recognition does not assign those records the semantics of older maps.
+AUDITED_VERSIONS = frozenset({152, 154, 155, 158, 201})
 SOURCE_PREFIX = "Stronghold 1 Definitive Edition_Data/StreamingAssets/Maps"
 MAX_FILE_BYTES = 128 * 1024 * 1024
 MAX_BLOCK_BYTES = 8 * 1024 * 1024

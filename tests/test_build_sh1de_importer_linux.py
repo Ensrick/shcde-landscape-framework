@@ -42,6 +42,17 @@ class NativeLinuxPackagingTests(unittest.TestCase):
         self.assertNotIn("pefile", releases)
         self.assertNotIn("pywin32-ctypes", releases)
 
+    def test_only_tpk_ar_uses_a_reviewed_hashed_source_distribution(self):
+        wheels = packaging.installation_requirements(ROOT, "wheels")
+        all_versions = packaging.installation_requirements(ROOT, "all")
+        self.assertEqual(set(all_versions) - set(wheels), {f"tpk_ar=={packaging.TPK_AR_VERSION}"})
+        self.assertTrue(any(line.startswith("setuptools==") for line in wheels))
+        requirement, = packaging.installation_requirements(ROOT, "source")
+        self.assertRegex(requirement, r"^tpk_ar @ https://files\.pythonhosted\.org/.+/tpk_ar-0\.2\.4\.tar\.gz --hash=sha256:[0-9a-f]{64}$")
+        with patch.object(packaging, "pinned_requirements", return_value={"tpk_ar": "0.2.5"}):
+            with self.assertRaisesRegex(ValueError, "Review the Linux tpk_ar source pin"):
+                packaging.installation_requirements(ROOT, "source")
+
     def test_freeze_only_names_repo_entry_and_toolkit_terms(self):
         type_tree = Path("pinned UnityPy/lzma.tpk")
         with patch.object(packaging, "_unity_type_tree", return_value=type_tree), patch.object(packaging.subprocess, "run") as process:

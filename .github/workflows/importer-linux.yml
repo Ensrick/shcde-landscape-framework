@@ -38,8 +38,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends libtcl8.6 libtk8.6
           python -c 'import _tkinter'
           python -m venv "$RUNNER_TEMP/importer-venv"
-          python tools/build_sh1de_importer_linux.py --print-requirements > "$RUNNER_TEMP/importer-requirements.txt"
-          "$RUNNER_TEMP/importer-venv/bin/python" -m pip install --no-deps --only-binary=:all: -r "$RUNNER_TEMP/importer-requirements.txt"
+          python tools/build_sh1de_importer_linux.py --print-requirements wheels > "$RUNNER_TEMP/importer-wheels.txt"
+          python tools/build_sh1de_importer_linux.py --print-requirements source > "$RUNNER_TEMP/importer-source.txt"
+          build_python="$RUNNER_TEMP/importer-venv/bin/python"
+          "$build_python" -m pip install --no-cache-dir --no-deps --only-binary=:all: -r "$RUNNER_TEMP/importer-wheels.txt"
+          # tpk_ar has no published wheel. Use the exact PyPI sdist and the
+          # setuptools version already installed from the wheel-only lock.
+          "$build_python" -m pip install --no-cache-dir --no-deps --no-index --no-build-isolation --require-hashes \
+            -r "$RUNNER_TEMP/importer-source.txt"
       - name: Verify packaging safeguards
         run: python -m unittest discover -s tests -p 'test_build_sh1de_importer*.py' -v
       - name: Build and test the extracted native package
