@@ -31,11 +31,30 @@ jobs:
           python-version: '3.13.5'
           architecture: x64
           check-latest: false
-      - name: Install Tk runtime and exact packaging dependencies
+      - name: Refresh the audited Ubuntu runtime libraries
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libtcl8.6 libtk8.6
+          sudo apt-get install -y --no-install-recommends libtcl8.6:amd64 libtk8.6:amd64
+          runtime=(
+            libbrotli1 libbsd0 libbz2-1.0 libexpat1 libffi8 libfontconfig1 libfreetype6 libgcc-s1
+            liblzma5 libmd0 libncursesw6 libpng16-16 libssl3 libstdc++6 libtcl8.6 libtinfo6 libtk8.6
+            libuuid1 libx11-6 libxau6 libxdmcp6 libxext6 libxft2 libxrender1 libxss1 zlib1g
+          )
+          ubuntu_runtime=("${runtime[@]/%/:amd64}")
+          sudo apt-get install -y --only-upgrade --no-install-recommends "${ubuntu_runtime[@]}"
+          for package in "${ubuntu_runtime[@]}"; do
+            installed=$(dpkg-query --show --showformat='${Version}' "$package")
+            candidate=$(LC_ALL=C apt-cache policy "$package" | awk '$1 == "Candidate:" { print $2 }')
+            if [[ -z "$installed" || "$installed" != "$candidate" ]]; then
+              printf '%s has installed version %s and apt candidate %s\n' "$package" "$installed" "$candidate" >&2
+              exit 1
+            fi
+            printf '%s\t%s\n' "$package" "$installed"
+          done > "$RUNNER_TEMP/importer-ubuntu-runtime.tsv"
+      - name: Install exact packaging dependencies
+        shell: bash
+        run: |
           python -c 'import _tkinter'
           python -m venv "$RUNNER_TEMP/importer-venv"
           python tools/build_sh1de_importer_linux.py --print-requirements wheels > "$RUNNER_TEMP/importer-wheels.txt"
@@ -54,6 +73,8 @@ jobs:
           test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.35'
           archive=$("$RUNNER_TEMP/importer-venv/bin/python" tools/build_sh1de_importer_linux.py --out local/importer-linux | tail -n 1)
           (cd "$(dirname "$archive")" && sha256sum --strict --check "$(basename "$archive").sha256")
+          python tools/verify_sh1de_linux_sources.py "$archive" "$RUNNER_TEMP/importer-ubuntu-runtime.tsv" \
+            local/importer-linux/ubuntu-source-audit
           smoke="$RUNNER_TEMP/importer-smoke"
           mkdir -p "$smoke/extracted" "$smoke/home"
           tar -xzf "$archive" -C "$smoke/extracted"
@@ -100,7 +121,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sh1de-content-importer-linux-x64
-          path: local/importer-linux/SH1DEContentImporter-*-linux-x64.tar.gz*
+          path: |
+            local/importer-linux/SH1DEContentImporter-*-linux-x64.tar.gz*
+            local/importer-linux/ubuntu-source-audit/
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

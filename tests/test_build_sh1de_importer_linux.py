@@ -2,7 +2,9 @@
 import base64
 import hashlib
 from importlib.metadata import PackagePath
+import io
 import json
+import lzma
 import os
 from pathlib import Path
 import struct
@@ -19,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import build_sh1de_importer_linux as packaging
 import sh1de_linux_provenance as provenance
+import verify_sh1de_linux_sources as source_audit
 
 
 EMPTY_PROVENANCE = {"schema": 1, "components": {}, "files": {}}
@@ -215,6 +218,54 @@ class NativeLinuxPackagingTests(unittest.TestCase):
                         patch.object(provenance, "_dpkg", return_value=subprocess.CompletedProcess([], 0, stdout=output)):
                     with self.assertRaisesRegex(ValueError, "Expected one Ubuntu package owner for .*libtk8.6"):
                         provenance._ubuntu_components({source: target})
+
+    def test_linux_source_audit_binds_refreshed_owner_and_exact_signed_index_descriptor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "importer.tar.gz"
+            ledger = root / "fresh-apt.tsv"
+            owner = {"kind": "ubuntu", "name": "libexample:amd64", "version": "2-1",
+                     "source_package": "example", "source_version": "2-1"}
+            receipt = {"source_commit": "fixture", "dependencies": {"components": {"ubuntu/libexample:amd64": owner}}}
+            raw = json.dumps(receipt).encode()
+            with tarfile.open(archive, "w:gz") as tar:
+                member = tarfile.TarInfo(source_audit.RECEIPT)
+                member.size = len(raw)
+                tar.addfile(member, io.BytesIO(raw))
+            descriptor = b"Synthetic source package descriptor"
+            descriptor_hash = hashlib.sha256(descriptor).hexdigest()
+            index = lzma.compress(("Package: example\nVersion: 2-1\nDirectory: pool/main/e/example\nChecksums-Sha256:\n"
+                                   f" {descriptor_hash} {len(descriptor)} example_2-1.dsc\n\n").encode())
+            digest = hashlib.sha256(index).hexdigest()
+            signed_output = ("Origin: Ubuntu\nSuite: jammy-security\nCodename: jammy\nSHA256:\n"
+                             f" {digest} {len(index)} main/source/Sources.xz\n")
+            pocket = {"jammy-security": "https://archive.example.invalid/ubuntu"}
+            def download(url, destination, _maximum):
+                if url.endswith("/InRelease"):
+                    data = b"Synthetic signed archive metadata"
+                elif url.endswith("/" + digest):
+                    data = index
+                else:
+                    self.assertTrue(url.endswith("/example_2-1.dsc"))
+                    data = descriptor
+                destination.write_bytes(data)
+
+            # The fixture supplies parsed output from the GPG boundary. The
+            # hosted job still verifies real Ubuntu archive signatures.
+            ledger.write_text("libexample:amd64\t2-1\n", encoding="utf-8")
+            output = root / "audit"
+            with patch.object(source_audit, "POCKETS", pocket), \
+                    patch.object(source_audit, "checked_download", side_effect=download), \
+                    patch.object(source_audit.subprocess, "run", return_value=SimpleNamespace(stdout=signed_output)):
+                source_audit.verify_sources(archive, ledger, output)
+                descriptor = b"Changed descriptor bytes"
+                with self.assertRaisesRegex(ValueError, "descriptor differs from the signed source index"):
+                    source_audit.verify_sources(archive, ledger, root / "tampered")
+            report = json.loads((output / "source-audit.json").read_text())
+            self.assertEqual(report["ubuntu_sources"][0]["checksums"]["example_2-1.dsc"]["sha256"], descriptor_hash)
+            ledger.write_text("libexample:amd64\t2-2\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Packaged Ubuntu owner was not refreshed at this version"):
+                source_audit.verify_sources(archive, ledger, root / "stale")
 
     @unittest.skipUnless(os.name == "posix", "Needs POSIX mode bits and path resolution")
     def test_staging_preserves_archspec_relative_lookup_directory(self):
