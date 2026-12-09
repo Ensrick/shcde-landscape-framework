@@ -22,6 +22,7 @@ import tempfile
 import build_installer
 from build_sh1de_importer import ART_SUFFIXES, PRODUCT, RECEIPT, REJECTED_SUFFIXES, VERSION
 from local_installer import bridge, content
+import sh1de_linux_provenance as provenance
 
 
 EXECUTABLE = PRODUCT
@@ -280,7 +281,7 @@ def _unity_type_tree():
 def freeze_linux(repo, work, staging, source_epoch):
     # UnityPy includes a Linux FMOD library. Its imports and the type-tree
     # resource are sufficient for inspected graphics and raw source export.
-    command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
+    command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--noupx",
                "--name", PRODUCT, "--distpath", str(staging), "--workpath", str(work / "work"),
                "--specpath", str(work), "--paths", str(repo / "tools"),
                "--collect-data", "archspec", "--exclude-module", "fmod_toolkit", "--exclude-module", "pyfmodex",
@@ -294,12 +295,13 @@ def freeze_linux(repo, work, staging, source_epoch):
     subprocess.run(command, check=True, env=environment)
 
 
-def stage_release(staging, repo, versions, commit, source_epoch, libc):
+def stage_release(staging, repo, versions, commit, source_epoch, libc, *, dependencies):
     payload = staging / PRODUCT
     # archspec opens cpu/../json relative to the module in the PYZ archive.
     # POSIX needs a physical cpu directory to resolve that path.
     content.plain(payload / "_internal/archspec/cpu").mkdir(exist_ok=True)
     entries = package_entries(payload, versions)
+    provenance.verify(dependencies, {entry.path: entry.sha256 for entry in entries if entry.kind == "file"})
     for name, source in {"LICENSE": repo / "LICENSE", "NOTICE": repo / "NOTICE",
                          "README.md": repo / "docs/SH1DE_IMPORTER.md"}.items():
         destination = payload / name
@@ -309,7 +311,8 @@ def stage_release(staging, repo, versions, commit, source_epoch, libc):
     bridge.write_json(payload / RECEIPT, {
         "schema": 1, "product": PRODUCT, "version": VERSION, "platform": "linux-x64",
         "source_commit": commit, "source_epoch": source_epoch, "python": sys.version, "build_libc": list(libc),
-        "build_environment_packages": versions, "files": [asdict(entry) for entry in entries],
+        "build_environment_packages": versions, "dependencies": dependencies,
+        "files": [asdict(entry) for entry in entries],
         "framework_bundled": False, "game_assets_included": False, "decoder_bundled": False,
     })
     entries.append(_file_entry(payload / RECEIPT, RECEIPT))
@@ -326,6 +329,9 @@ def build(output, tcl_notice, tk_notice):
     libc = platform.libc_ver()
     bridge.require(sys.platform == "linux" and platform.machine().lower() == "x86_64"
                    and sys.maxsize > 2**32 and libc[0] == "glibc", "Build on Linux x86-64 with glibc")
+    release_os = platform.freedesktop_os_release()
+    bridge.require(release_os.get("ID") == "ubuntu" and release_os.get("VERSION_ID") == "22.04",
+                   "Build the Linux release on Ubuntu 22.04 to identify its packaged system libraries")
     bridge.require(sys.implementation.name == "cpython" and sys.version_info[:3] == PYTHON_VERSION,
                    "Build with pinned CPython 3.13.5")
     bridge.require(not build_installer.git(repo, "status", "--porcelain=v1"), "Build from a clean committed checkout")
@@ -345,7 +351,8 @@ def build(output, tcl_notice, tk_notice):
         staging.mkdir()
         collect_notices(work / "ThirdPartyNotices", versions, tcl_notice, tk_notice)
         freeze_linux(repo, work, staging, source_epoch)
-        archive = stage_release(staging, repo, versions, commit, source_epoch, libc)
+        dependencies = provenance.collect(staging / PRODUCT, work / "work" / PRODUCT / "COLLECT-00.toc", versions, EXECUTABLE)
+        archive = stage_release(staging, repo, versions, commit, source_epoch, libc, dependencies=dependencies)
         output.mkdir()
         published = []
         try:

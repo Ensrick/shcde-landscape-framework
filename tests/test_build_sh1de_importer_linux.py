@@ -1,12 +1,16 @@
 """Exercise Linux packaging with synthetic fixture bytes and no PyInstaller build."""
+import base64
 import hashlib
+from importlib.metadata import PackagePath
 import json
 import os
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +18,10 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import build_sh1de_importer_linux as packaging
+import sh1de_linux_provenance as provenance
+
+
+EMPTY_PROVENANCE = {"schema": 1, "components": {}, "files": {}}
 
 
 def elf_header(machine=62):
@@ -115,6 +123,99 @@ class NativeLinuxPackagingTests(unittest.TestCase):
                         packaging.package_entries(bundle, {})
                     file.unlink()
 
+    def test_frozen_provenance_binds_wheel_and_ubuntu_payloads_and_notices(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = synthetic_bundle(root / packaging.PRODUCT)
+            root_file = root / "private-system-path" / "libtk8.6.so"
+            root_file.parent.mkdir()
+            root_file.write_bytes(elf_header())
+            system = "_internal/libtk8.6.so"
+            (bundle / system).write_bytes(root_file.read_bytes())
+            # The linker inputs and Tk script data can be installed by different packages.
+            tk_script = "_internal/_tk_data/tk.tcl"
+            script = root_file.parent / "tk.tcl"
+            script.write_bytes((bundle / tk_script).read_bytes())
+            tcl_script = "_internal/_tcl_data/init.tcl"
+            tcl = root_file.parent / "init.tcl"
+            tcl.write_bytes((bundle / tcl_script).read_bytes())
+            wheel_entry = PackagePath("PIL/_imaging.cpython-313-x86_64-linux-gnu.so")
+            wheel_root = root / "private-wheel-path"
+            binary = wheel_root / wheel_entry
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(elf_header() + b"fixture-wheel")
+            wheel_path = f"_internal/{wheel_entry}"
+            (bundle / wheel_path).parent.mkdir()
+            (bundle / wheel_path).write_bytes(binary.read_bytes())
+            digest = hashlib.sha256(binary.read_bytes()).digest()
+            wheel_entry.hash = SimpleNamespace(mode="sha256", value=base64.urlsafe_b64encode(digest).decode().rstrip("="))
+            notices = bundle / provenance.NOTICE_ROOT
+            (notices / "pillow").mkdir()
+            (notices / "pillow/LICENSE").write_text("Synthetic wheel license", encoding="utf-8")
+            docs, common = root / "doc", root / "common-licenses"
+            common.mkdir()
+            (common / "LGPL-2.1").write_text("Synthetic common license", encoding="utf-8")
+            owners = {root_file: "libtk8.6:amd64", script: "tk8.6-data", tcl: "tcl8.6-data"}
+            for owner in owners.values():
+                installed_docs = docs / owner.partition(":")[0]
+                installed_docs.mkdir(parents=True)
+                (installed_docs / "copyright").write_text("Use /usr/share/common-licenses/LGPL-2.1.", encoding="utf-8")
+            toc = root / "COLLECT-00.toc"
+            inputs = [(system, root_file, "BINARY"), (tk_script, script, "DATA"), (tcl_script, tcl, "DATA"),
+                      (wheel_path, binary, "EXTENSION")]
+            toc.write_text(repr(([(path.removeprefix("_internal/"), str(source), kind)
+                                  for path, source, kind in inputs],)), encoding="utf-8")
+
+            def query(*args):
+                if args[0] == "--search":
+                    output = "\n".join(f"{owner}: {source}" for source, owner in owners.items())
+                else:
+                    output = "\n".join(f"{owner}\t8.6.12-1\t{arch or 'all'}\t{source_name}\t8.6.12-1\tinstalled"
+                                       for owner, arch, source_name in (("libtk8.6:amd64", "amd64", "tk8.6"),
+                                                                       ("tk8.6-data", "", "tk8.6"),
+                                                                       ("tcl8.6-data", "", "tcl8.6")))
+                return subprocess.CompletedProcess(args, 0, stdout=output)
+
+            distributions = {"PyInstaller": SimpleNamespace(version="6.22.3", files=[]),
+                             "pillow": SimpleNamespace(version="12.3.0", files=[wheel_entry],
+                                                       locate_file=lambda path: wheel_root / path)}
+            sysconfig = {"LIBDIR": str(root), "LDLIBRARY": "libpython.so", "DESTSHARED": str(root / "lib-dynload")}
+            with patch.object(provenance, "_dpkg", side_effect=query), \
+                    patch.object(provenance.metadata, "distribution", side_effect=distributions.__getitem__), \
+                    patch.object(provenance.sysconfig, "get_config_var", side_effect=sysconfig.__getitem__):
+                dependency = provenance.collect(bundle, toc, {"PyInstaller": "6.22.3", "pillow": "12.3.0"},
+                                                packaging.EXECUTABLE, copyright_root=docs, common_root=common)
+
+            self.assertNotIn("private-", json.dumps(dependency))
+            self.assertEqual(dependency["files"][wheel_path], {"component": "wheel/pillow", "source_sha256": digest.hex()})
+            self.assertEqual(dependency["files"][tk_script]["component"], "ubuntu/tk8.6-data")
+            owner = dependency["components"]["ubuntu/libtk8.6:amd64"]
+            self.assertEqual(owner["source_package"], "tk8.6")
+            self.assertEqual(owner["source_version"], "8.6.12-1")
+            self.assertEqual(owner["source_url"], "https://launchpad.net/ubuntu/+source/tk8.6/8.6.12-1")
+            self.assertEqual((bundle / owner["notices"][1]).read_bytes(), (common / "LGPL-2.1").read_bytes())
+            package_files = {item.relative_to(bundle).as_posix(): hashlib.sha256(item.read_bytes()).hexdigest()
+                             for item in bundle.rglob("*") if item.is_file()}
+            provenance.verify(dependency, package_files)
+            del package_files[owner["notices"][1]]
+            with self.assertRaisesRegex(ValueError, "Missing packaged dependency notice: .*LGPL-2.1"):
+                provenance.verify(dependency, package_files)
+            package_files[owner["notices"][1]] = hashlib.sha256((common / "LGPL-2.1").read_bytes()).hexdigest()
+            package_files[system] = "changed"
+            with self.assertRaisesRegex(ValueError, "Frozen dependency bytes changed: .*libtk8.6"):
+                provenance.verify(dependency, package_files)
+
+    def test_ubuntu_provenance_refuses_unknown_or_ambiguous_system_owners(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory).resolve() / "libtk8.6.so"
+            source.write_bytes(elf_header())
+            target = "_internal/libtk8.6.so"
+            for output in ("", f"owner-a, owner-b: {source}"):
+                with self.subTest(owners=output.partition(":")[0]), \
+                        patch.object(provenance, "_dpkg", return_value=subprocess.CompletedProcess([], 0, stdout=output)):
+                    with self.assertRaisesRegex(ValueError, "Expected one Ubuntu package owner for .*libtk8.6"):
+                        provenance._ubuntu_components({source: target})
+
     @unittest.skipUnless(os.name == "posix", "Needs POSIX mode bits and path resolution")
     def test_staging_preserves_archspec_relative_lookup_directory(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -123,7 +224,8 @@ class NativeLinuxPackagingTests(unittest.TestCase):
             cpu = "_internal/archspec/cpu"
             schema = "_internal/archspec/json/cpu/microarchitectures.json"
             self.assertFalse((bundle / cpu).exists())
-            archive = packaging.stage_release(root, ROOT, {}, "test-commit", 1_700_000_000, ("glibc", "2.35"))
+            archive = packaging.stage_release(root, ROOT, {}, "test-commit", 1_700_000_000, ("glibc", "2.35"),
+                                              dependencies=EMPTY_PROVENANCE)
             extracted = root / "extracted"
             with tarfile.open(archive) as package:
                 cpu_entry = package.getmember(packaging.PRODUCT + "/" + cpu)
@@ -181,7 +283,8 @@ class NativeLinuxPackagingTests(unittest.TestCase):
             (libs / "libjpeg.so.8").symlink_to("../libjpeg-abcdef01.so.8")
             (libs / "libaom-18feed01.so.3").write_bytes(b"fixture aom")
             (bundle / "_internal/libaom-18feed01.so.3").symlink_to("pillow.libs/libaom-18feed01.so.3")
-            archive = packaging.stage_release(root, root, {}, "test-commit", 1_700_000_000, ("glibc", "2.35"))
+            archive = packaging.stage_release(root, root, {}, "test-commit", 1_700_000_000, ("glibc", "2.35"),
+                                              dependencies=EMPTY_PROVENANCE)
             checksum = archive.with_name(archive.name + ".sha256").read_text().split()[0]
             self.assertEqual(checksum, hashlib.sha256(archive.read_bytes()).hexdigest())
             with tarfile.open(archive) as package:
@@ -190,6 +293,7 @@ class NativeLinuxPackagingTests(unittest.TestCase):
                 self.assertEqual(receipt["platform"], "linux-x64")
                 self.assertEqual(receipt["source_commit"], "test-commit")
                 self.assertFalse(receipt["decoder_bundled"])
+                self.assertEqual(receipt["dependencies"], EMPTY_PROVENANCE)
                 entries = {entry["path"]: entry for entry in receipt["files"]}
                 self.assertEqual(entries["_internal/pillow.libs/libjpeg.so.8"]["target"], "../libjpeg-abcdef01.so.8")
                 self.assertIn("README.md", entries)
