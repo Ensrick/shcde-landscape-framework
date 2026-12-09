@@ -72,6 +72,29 @@ Smokelot's case, preserve his source artwork, credits and artistic approval and
 assemble any art-bearing mod in ignored local staging. His release accounts and
 content approval apply to his pack, not the framework.
 
+## Standalone SH1:DE importer
+
+Package the importer separately from the framework runtime. Build from a clean
+commit with the pinned `tools/installer-requirements.txt` environment. The build
+does not read a game installation or require a framework package.
+
+```powershell
+local/python/Scripts/python.exe tools/build_sh1de_importer.py --out local/importer-rc
+```
+
+Unpack the release ZIP and use the executable and runtime from the unpacked
+copy. Exercise game detection, inventory, a real local import into a disposable
+store, and embedded audio export with the optional pinned decoder archive.
+Verify the result, the selected library and every emitted file. Confirm the
+installed game, the connected store, and the framework settings keep their
+pre-test hashes. Run without an activated Python environment. Test rejection
+of framework mutation commands and protected output paths.
+
+Distribute the ZIP and its checksum after review. The ZIP contains redistributable
+tool code and dependencies, documentation and a file receipt. Local test data,
+publisher assets, game or framework binaries, and the optional decoder stay
+outside the ZIP. See [the importer guide](SH1DE_IMPORTER.md) for users.
+
 ## Acceptance and publication
 
 1. Pass core regressions, the committed-source runtime build and package checks.

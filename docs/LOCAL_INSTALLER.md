@@ -1,5 +1,8 @@
 # Guided player-side content installer (0.3)
 
+For local import, inventory and audio export without framework setup, see
+[SH1:DE Content Importer](SH1DE_IMPORTER.md).
+
 The installer builds a shared local SH1:DE graphics/source media library for Landscape
 Framework and dependent mods. Framework/mod downloads contain code, resource IDs
 and mappings. They must not contain generated SH1 graphics, atlases, screens or

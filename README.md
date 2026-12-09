@@ -64,6 +64,11 @@ BepInEx; removal preserves the content library and other mods. Editor activation
 is an explicit setup option. No game assets ship in the installer.
 See [player-side installation](docs/LOCAL_INSTALLER.md).
 
+**Standalone content importer:** detects both Steam games, builds a separate
+local library, reports its contents and exports supported embedded audio to
+WAV. The package runs independently of the framework installer. See
+[SH1:DE Content Importer](docs/SH1DE_IMPORTER.md).
+
 **Unattended installation:** the packaged PowerShell launcher and `--headless`
 mode support automatic game detection, setup, integrity verification and removal
 without importing the GUI or opening prompts. Logs and JSON results record the
