@@ -17,7 +17,7 @@ def sh1_records():
 
 
 class GoldObjectiveTests(unittest.TestCase):
-    def test_distinct_record_order_thresholds_and_start_date_transfer(self):
+    def test_distinct_record_order_thresholds_and_fixed_date_transfer(self):
         source = sh1_records()
         selected = objectives.decode_objectives(b"\x02\x00\x00\x00", source)
         self.assertEqual(selected, (objectives.GoldObjective(123, "win"), objectives.GoldObjective(456, "lose")))
@@ -33,7 +33,7 @@ class GoldObjectiveTests(unittest.TestCase):
         self.assertEqual(source, sh1_records())
 
     def test_dated_repeating_or_completed_events_and_additional_conditions_refuse(self):
-        for offset, value in ((0, 1), (12, 1), (26, 1), (31, 1), (46, 1), (47, 0)):
+        for offset, value in ((0, 1), (4, 1), (8, 2), (12, 1), (26, 1), (31, 1), (46, 1), (47, 0)):
             with self.subTest(offset=offset):
                 source = sh1_records()
                 source[offset] = value

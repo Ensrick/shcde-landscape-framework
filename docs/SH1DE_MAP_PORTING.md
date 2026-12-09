@@ -39,7 +39,29 @@ payload. Compressed sections must decode to the declared length and match the
 stored CRC-32. Raw sections have size and SHA-256 evidence. The command reports
 verification results without exporting the bytes. The lossless DCL decoder is
 an attributed Python adaptation of Mark Adler's blast and was checked against
-the upstream C decoder. [zlib blast](https://github.com/madler/zlib/tree/v1.3.1/contrib/blast)
+the upstream C decoder. One local map per recognized version passed its full
+section check, covering 238 compressed and 297 raw sections across six maps.
+[zlib blast](https://github.com/madler/zlib/tree/v1.3.1/contrib/blast)
+
+## Transfer height layers
+
+This source tool transfers the height and default-height layers from a version
+202 Stronghold map into a version 236 Crusader template. Both maps must have
+an active size of 400. Choose a fresh output file.
+
+```text
+python tools/sh1de_height_transfer.py --source source.map --template crusader-template.map --output heights.map
+```
+
+The tool verifies the four input layer CRCs. The two 80,400-cell source layers
+map into the center of Crusader's 320,800-cell storage. All 240,400 outer cells
+and the template's other sections are preserved in the generated file.
+
+Three asymmetric native brush markers verified the coordinate mapping and the
+height values. Crusader loaded and reopened all three converted maps. Its
+native save restored 1,596 zero perimeter heights to the corresponding
+defaults in each control. All other height bytes and the complete default
+layer survived that save and reopen.
 
 ## Transfer the verified gold objectives
 
@@ -65,11 +87,9 @@ one-shot state during play, and full scenario conversion remain unverified.
 
 ## Verify each conversion layer
 
-1. Use two authored editor maps to establish source and target coordinates, map
-   size, height, terrain IDs, resources, and placements. Map decoded sections
-   to that verified representation, then write a separate Crusader map. Open it
-   in Crusader's editor, save it and reopen it. Compare values at the same
-   coordinates before and after.
+1. Extend the verified height mapping to more map sizes, terrain types,
+   resources and placements. Compare authored source and target controls at
+   the same coordinates before and after a Crusader editor save and reopen.
 2. Extend the authored gold fixture to starting goods and availability,
    ownership, invasions, and timed events. Test both victory and defeat. Save
    and reopen on either side of a one-shot action to prove event state

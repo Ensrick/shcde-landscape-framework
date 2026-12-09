@@ -1,4 +1,4 @@
-"""Transfer the audited, start-scheduled gold objectives between scenario templates."""
+"""Transfer the audited, fixed-date gold objectives between scenario templates."""
 import argparse
 from dataclasses import dataclass
 import json
@@ -19,8 +19,8 @@ EVENT_RECORDS_SECTION = 1063
 EVENT_CAPACITY = 200
 SOURCE_STRIDE = 188
 TARGET_STRIDE = 228
-SOURCE_START_YEAR = 1066
-TARGET_START_YEAR = 1181
+SOURCE_EVENT_YEAR = 1066
+TARGET_EVENT_YEAR = 1181
 GOLD_CONDITION = 4
 CONDITION_TABLE = 28
 EVENT_HEADER = struct.Struct("<iiihhiihBB")
@@ -57,7 +57,7 @@ def decode_objectives(count_payload, records):
     for index in range(count):
         offset = index * SOURCE_STRIDE
         month, year, kind, done, pre_done, action_data, action, combine, repeat, repeats = EVENT_HEADER.unpack_from(records, offset)
-        required = (0, SOURCE_START_YEAR, 3, 0, 0, 0, 1, 0, 0)
+        required = (0, SOURCE_EVENT_YEAR, 3, 0, 0, 0, 1, 0, 0)
         if (month, year, kind, done, pre_done, action_data, combine, repeat, repeats) != required or action not in (0, 1):
             raise ValueError(f"Unsupported date, action or state in source event {index + 1}.")
         conditions = tuple(CONDITION.unpack_from(records, offset + CONDITION_TABLE + CONDITION.size * slot)
@@ -71,7 +71,7 @@ def decode_objectives(count_payload, records):
 
 
 def encode_objectives(objectives, count_payload, records):
-    """Materialize equivalent start-scheduled records in the audited v236 format."""
+    """Materialize the fixed-date records in the audited v236 format."""
     objectives = tuple(objectives)
     if not 0 < len(objectives) <= EVENT_CAPACITY or not all(isinstance(item, GoldObjective) for item in objectives):
         raise ValueError("Select one or more supported objectives within the event capacity.")
@@ -81,7 +81,7 @@ def encode_objectives(objectives, count_payload, records):
     for index, goal in enumerate(objectives):
         offset = index * TARGET_STRIDE
         action = ("win", "lose").index(goal.outcome)
-        EVENT_HEADER.pack_into(target, offset, 0, TARGET_START_YEAR, 3, 0, 0, 0, action, 1, 0, 0)
+        EVENT_HEADER.pack_into(target, offset, 0, TARGET_EVENT_YEAR, 3, 0, 0, 0, action, 1, 0, 0)
         CONDITION.pack_into(target, offset + CONDITION_TABLE + GOLD_CONDITION * CONDITION.size, goal.threshold, 0, 1)
     return {EVENT_COUNT_SECTION: struct.pack("<I", len(objectives)), EVENT_RECORDS_SECTION: bytes(target)}
 
@@ -103,7 +103,7 @@ def _require_invasion(path, signature):
 
 
 def transfer_objectives(source, template, output, *, protected_roots=()):
-    """Stage a separate Crusader map with equivalent events, leaving both inputs intact.
+    """Stage a separate Crusader map with converted events, leaving both inputs intact.
 
     This handles the event table only. Map features, other scenario elements and
     campaign progression retain the caller's template state. Runtime outcome
@@ -131,7 +131,7 @@ def transfer_objectives(source, template, output, *, protected_roots=()):
     receipt = crusader.rewrite_map(template, output, replacements, compressor=encode_dcl_runs,
                                   protected_roots=(*protected_roots, source), expected_signature=target_signature)
     return {"objectives": [{"threshold": item.threshold, "outcome": item.outcome} for item in objectives],
-            "source_version": 202, "target_version": 236, "target_start_year": TARGET_START_YEAR,
+            "source_version": 202, "target_version": 236, "target_event_year": TARGET_EVENT_YEAR,
             "map": receipt, "full_scenario_converted": False, "gameplay_verified": False}
 
 
