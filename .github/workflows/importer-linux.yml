@@ -59,6 +59,7 @@ jobs:
           tar -xzf "$archive" -C "$smoke/extracted"
           executable="$smoke/extracted/SH1DEContentImporter/SH1DEContentImporter"
           test -x "$executable"
+          test -r "$smoke/extracted/SH1DEContentImporter/_internal/archspec/cpu/../json/cpu/microarchitectures.json"
           "$executable" --headless --help
           env -u DISPLAY -u WAYLAND_DISPLAY HOME="$smoke/home" XDG_DATA_HOME="$smoke/home/data" \
             "$executable" --headless detect --log-file "$smoke/detect.log" --result-file "$smoke/detect.json"

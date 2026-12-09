@@ -49,7 +49,7 @@ LIBRARY_STEMS = {
     "libharfbuzz", "libice", "libjbig", "libjpeg", "libk5crypto", "libkeyutils",
     "libkrb5", "libkrb5support", "liblcms2", "liblz4", "liblzma", "libmd", "libmpdec",
     "libncurses", "libncursesw", "libnsl", "libopenjp2", "libpanelw", "libpcre2-8",
-    "libpng16", "libpython3.13", "libreadline", "libsasl2", "libselinux", "libsharpyuv",
+    "libpng16", "libpython3.13", "libsasl2", "libselinux", "libsharpyuv",
     "libsm", "libsqlite3", "libssl", "libstdc++", "libtcl8.6", "libtiff", "libtinfo",
     "libtirpc", "libtk8.6", "libuuid", "libwebp", "libwebpdemux", "libwebpmux", "libx11",
     "libxau", "libxcb", "libxdmcp", "libxext", "libxft", "libxrender", "libxss", "libz", "libzstd",
@@ -109,6 +109,10 @@ def _allowed_internal(path, packages):
     name = parts[-1]
     suffix = PurePosixPath(name).suffix
     if suffix in LINUX_REJECTED or any(word in path.casefold() for word in ("vgmstream", "fmod", "crusaderde", "unityplayer")):
+        return False
+    # The importer has no interactive Python prompt. Refuse the unused GPL
+    # library and its Python extension even inside allowed runtime directories.
+    if re.fullmatch(r"(?:readline(?:\.[^.]+)?|libreadline(?:-[0-9a-f]+)?)\.so(?:\.[0-9]+)*", name):
         return False
     if suffix in ART_SUFFIXES:
         return parts[:3] == ["_internal", "_tk_data", "images"] and suffix in {".eps", ".gif"}
@@ -280,6 +284,7 @@ def freeze_linux(repo, work, staging, source_epoch):
                "--name", PRODUCT, "--distpath", str(staging), "--workpath", str(work / "work"),
                "--specpath", str(work), "--paths", str(repo / "tools"),
                "--collect-data", "archspec", "--exclude-module", "fmod_toolkit", "--exclude-module", "pyfmodex",
+               "--exclude-module", "readline",
                "--hidden-import", "UnityPy.resources",
                "--runtime-hook", str(repo / "tools/installer_runtime_hook.py"),
                "--add-data", f"{_unity_type_tree()}:UnityPy/resources",
@@ -291,6 +296,9 @@ def freeze_linux(repo, work, staging, source_epoch):
 
 def stage_release(staging, repo, versions, commit, source_epoch, libc):
     payload = staging / PRODUCT
+    # archspec opens cpu/../json relative to the module in the PYZ archive.
+    # POSIX needs a physical cpu directory to resolve that path.
+    content.plain(payload / "_internal/archspec/cpu").mkdir(exist_ok=True)
     entries = package_entries(payload, versions)
     for name, source in {"LICENSE": repo / "LICENSE", "NOTICE": repo / "NOTICE",
                          "README.md": repo / "docs/SH1DE_IMPORTER.md"}.items():

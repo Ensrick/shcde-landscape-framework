@@ -64,7 +64,7 @@ class NativeLinuxPackagingTests(unittest.TestCase):
         self.assertNotIn("--collect-all", command)
         self.assertEqual(command[command.index("--hidden-import") + 1], "UnityPy.resources")
         self.assertEqual([command[index + 1] for index, name in enumerate(command) if name == "--exclude-module"],
-                         ["fmod_toolkit", "pyfmodex"])
+                         ["fmod_toolkit", "pyfmodex", "readline"])
         self.assertEqual([command[index + 1] for index, name in enumerate(command) if name == "--add-data"],
                          [f"{type_tree}:UnityPy/resources", f'{Path("owned build/ThirdPartyNotices")}:ThirdPartyNotices'])
 
@@ -100,6 +100,35 @@ class NativeLinuxPackagingTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Unexpected frozen payload"):
                         packaging.package_entries(bundle, {"fmod_toolkit": "0.1.3"})
                     file.unlink()
+
+    def test_validator_refuses_readline_extension_and_library(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = synthetic_bundle(Path(directory) / packaging.PRODUCT)
+            for path in ("_internal/libreadline.so.8",
+                         "_internal/python3.13/lib-dynload/readline.cpython-313-x86_64-linux-gnu.so",
+                         "_internal/pillow.libs/libreadline-abcdef01.so.8"):
+                with self.subTest(path=path):
+                    file = bundle / path
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(elf_header())
+                    with self.assertRaisesRegex(ValueError, "Unexpected frozen payload"):
+                        packaging.package_entries(bundle, {})
+                    file.unlink()
+
+    @unittest.skipUnless(os.name == "posix", "Needs POSIX mode bits and path resolution")
+    def test_staging_preserves_archspec_relative_lookup_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = synthetic_bundle(root / packaging.PRODUCT)
+            cpu = "_internal/archspec/cpu"
+            self.assertFalse((bundle / cpu).exists())
+            archive = packaging.stage_release(root, ROOT, {}, "test-commit", 1_700_000_000, ("glibc", "2.35"))
+            with tarfile.open(archive) as package:
+                self.assertTrue(package.getmember(packaging.PRODUCT + "/" + cpu).isdir())
+                package.extractall(root / "extracted", filter="data")
+            staged_schema = bundle / "_internal/archspec/json/cpu/microarchitectures.json"
+            lookup = root / "extracted" / packaging.PRODUCT / cpu / "../json/cpu/microarchitectures.json"
+            self.assertEqual(lookup.read_bytes(), staged_schema.read_bytes())
 
     def test_tarball_preserves_symlinks_and_mode_and_verifies_bytes_deterministically(self):
         with tempfile.TemporaryDirectory() as directory:
