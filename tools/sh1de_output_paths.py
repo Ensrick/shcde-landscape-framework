@@ -40,7 +40,7 @@ def _installed_library_roots(shc_root):
     value = metadata.get(field)
     if isinstance(value, str):
         _standard_path(value)
-    location = inventory._absolute_location(value)
+    location = inventory._absolute_location(value, shc_root=shc_root)
     return {_canonical(location)} if field == "library_store" else _revision_roots(location)
 
 

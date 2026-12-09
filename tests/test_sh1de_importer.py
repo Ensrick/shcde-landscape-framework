@@ -142,6 +142,42 @@ class ImporterTests(unittest.TestCase):
             self.assertFalse(result["asset_payloads_verified"])
             self.assertEqual(result["counts"]["total"], 1)
 
+    @unittest.skipUnless(sys.platform == "linux", "Requires native Linux device link semantics")
+    def test_proton_pointer_can_be_read_back_and_protects_the_connected_store(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            shc = game(root, "shcde")
+            store = root / "Native Store"
+            revision = library(store / "revisions/fixture", root / "source game")
+            core.installer.select_revision(store, revision)
+            prefix = root / "steamapps/compatdata/3024040/pfx"
+            devices = prefix / "dosdevices"
+            devices.mkdir(parents=True)
+            (devices / "z:").symlink_to("/")
+            pointer = shc / core.inventory.CONTENT_POINTER
+            found = {"sh1de": [], "shcde": [str(shc)]}
+            prepare = ["prepare-proton-pointer", "--store", str(store), "--proton-prefix", str(prefix)]
+            with patch.object(core, "detect_installs", return_value=found):
+                code, receipt = self.invoke(root / "prepare", prepare)
+                self.assertEqual(code, 0, receipt)
+                self.assertFalse(pointer.exists())
+                self.assertFalse(receipt["result"]["pointer_installed"])
+                write(pointer, receipt["result"]["pointer"])
+                code, readback = self.invoke(root / "read", ["inventory", "--shc-root", str(shc)])
+                self.assertEqual(code, 0, readback)
+                self.assertEqual(readback["result"]["library"], str(revision))
+
+                # A damaged store selection cannot turn the installed path into
+                # a destination for either the prepare command or inventory.
+                selected = store / "current.json"
+                selected.write_text("damaged selection")
+                for location in (store, prefix):
+                    log = location / "unwanted.log"
+                    code = entry.main(["--headless", *prepare, "--log-file", str(log)])
+                    self.assertEqual(code, 2)
+                    self.assertFalse(log.exists())
+                self.assertEqual(selected.read_text(), "damaged selection")
+
     def test_unknown_mutators_and_missing_headless_prefix_never_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(core, "detect_installs", return_value={"sh1de": [], "shcde": []}), patch.object(core, "import_content", side_effect=AssertionError("no conversion")):
             for number, command in enumerate(("install", "update", "remove", "setup", "--cli", "--editor")):

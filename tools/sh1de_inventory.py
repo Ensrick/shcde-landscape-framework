@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 
 import local_installer as installer
 import sh1de_content as content
@@ -30,10 +31,22 @@ def _metadata(path, expected_hash=None, mismatch="Metadata changed"):
     return result, digest
 
 
-def _absolute_location(value):
-    bridge.require(isinstance(value, str) and bool(value) and Path(value).is_absolute(),
-                   "Installed library location must be absolute")
-    return content.plain(Path(value))
+def _absolute_location(value, *, shc_root=None):
+    bridge.require(isinstance(value, str) and bool(value), "Installed library location must be absolute")
+    location = Path(value)
+    if location.is_absolute():
+        return content.plain(location)
+    # A Linux importer's connected store is read by the Windows game under
+    # Proton. Translate only through the verified mapping of this Steam app.
+    if sys.platform == "linux" and shc_root is not None and value.startswith("Z:\\"):
+        from sh1de_proton_pointer import native_location
+        common = shc_root.parent
+        steamapps = common.parent
+        bridge.require(common.name == "common" and steamapps.name == "steamapps",
+                       "Expected a standard Steam Crusader installation for its Proton content pointer")
+        appid = installer.APPS["shcde"][0]
+        return native_location(value, steamapps / "compatdata" / str(appid) / "pfx")
+    raise ValueError("Installed library location must be absolute")
 
 
 def _required_hash(data, key):
@@ -168,9 +181,9 @@ def select_library(*, shc_root=None, store=None, library=None):
             pointer, _ = _metadata(pointer_path)
             if "library_store" in pointer:
                 bridge.require(pointer.get("selection") == "current.json", "Unknown installed library selection")
-                store = _absolute_location(pointer["library_store"])
+                store = _absolute_location(pointer["library_store"], shc_root=target)
             else:
-                root = _absolute_location(pointer.get("library_root"))
+                root = _absolute_location(pointer.get("library_root"), shc_root=target)
                 pinned_hash = _required_hash(pointer, "library_manifest_sha256")
         if store is not None:
             store = content.plain(Path(store).absolute())

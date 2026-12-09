@@ -1,6 +1,6 @@
 """SH1:DE Content Importer: GUI by default, content-only unattended commands.
 
-``--headless detect|import|inventory|verify-requirements|export-audio`` never imports Tk. Exit codes:
+``--headless`` commands never import Tk. Exit codes:
 0 success, 1 operation failed/unavailable, 2 invalid arguments/output locations.
 No framework install, update, remove, dependency setup or game launch route exists.
 """
@@ -31,7 +31,8 @@ class Parser(argparse.ArgumentParser):
 
 def parser():
     result = Parser(description=__doc__, allow_abbrev=False)
-    result.add_argument("action", choices=("detect", "import", "inventory", "verify-requirements", "export-audio"))
+    result.add_argument("action", choices=("detect", "import", "inventory", "verify-requirements", "export-audio",
+                                           "prepare-proton-pointer"))
     result.add_argument("--sh1-root", type=Path)
     result.add_argument("--shc-root", type=Path)
     selection = result.add_mutually_exclusive_group()
@@ -44,6 +45,7 @@ def parser():
     result.add_argument("--asset-id")
     result.add_argument("--all-banks", action="store_true")
     result.add_argument("--vgmstream-archive", type=Path)
+    result.add_argument("--proton-prefix", type=Path)
     result.add_argument("--out", type=Path)
     result.add_argument("--out-dir", type=Path)
     result.add_argument("--log-file", type=Path)
@@ -56,6 +58,11 @@ def _arguments(argv):
     importing = args.action == "import"
     audio = args.action == "export-audio"
     verifying = args.action == "verify-requirements"
+    proton_pointer = args.action == "prepare-proton-pointer"
+    if proton_pointer and (args.store is None or args.proton_prefix is None or args.shc_root is not None):
+        raise UsageError("prepare-proton-pointer needs --store and --proton-prefix")
+    if not proton_pointer and args.proton_prefix is not None:
+        raise UsageError("--proton-prefix applies only to prepare-proton-pointer")
     if args.requirements and not (importing or verifying):
         raise UsageError("Requirements apply only to import or verify-requirements")
     if verifying and not args.requirements:
@@ -84,7 +91,8 @@ def _locations(argv):
     # Recover only location flags so an invalid command can still get a safe
     # error receipt. This parser cannot dispatch any operation.
     output = Parser(add_help=False, allow_abbrev=False)
-    for name in ("sh1-root", "shc-root", "store", "library", "requirements", "catalog", "vgmstream-archive", "out", "out-dir", "log-file", "result-file"):
+    for name in ("sh1-root", "shc-root", "store", "library", "requirements", "catalog", "vgmstream-archive",
+                 "proton-prefix", "out", "out-dir", "log-file", "result-file"):
         output.add_argument("--" + name, type=Path)
     return output.parse_known_args(argv)[0]
 
@@ -93,7 +101,8 @@ def _output_roots(locations, action, core):
     from sh1de_output_paths import protected_roots
     found = core.detect_installs()
     roots = [path for path in (locations.sh1_root, locations.shc_root, locations.store, locations.library,
-             locations.requirements, locations.catalog, locations.vgmstream_archive, locations.out, locations.out_dir) if path is not None]
+             locations.requirements, locations.catalog, locations.vgmstream_archive, locations.proton_prefix,
+             locations.out, locations.out_dir) if path is not None]
     selection = None
     if action in ("inventory", "verify-requirements", "export-audio") or locations.store or locations.library:
         try:
@@ -125,6 +134,9 @@ def _operate(args, core):
         from sh1de_requirements import verify_requirements
         return verify_requirements(requirements=args.requirements, shc_root=args.shc_root,
                                    store=args.store, library=args.library)
+    if args.action == "prepare-proton-pointer":
+        from sh1de_proton_pointer import prepare_pointer
+        return prepare_pointer(store=args.store, prefix=args.proton_prefix)
     import sh1de_audio_export as audio
     if args.all_banks:
         return audio.export_all_banks(archive=args.vgmstream_archive, out_dir=args.out_dir,

@@ -28,9 +28,31 @@ directories explicitly if detection is ambiguous.
 [Stronghold on Steam](https://store.steampowered.com/app/2140020?curator_clanid=31463022&l=english) ·
 [Crusader on Steam](https://store.steampowered.com/app/3024040/Stronghold_Crusader_Definitive_Edition/?curator_clanid=29832657)
 
-Importer verification covers native Linux file access and generated asset
-integrity. Connecting a native Linux store to a particular Crusader mod under
-Proton requires testing that mod's runtime path and asset consumers.
+The native x64 archive uses glibc 2.35 and requires the host's `libxcb.so.1`.
+The importer verifies Linux file access and generated asset integrity.
+Game-side asset loading on Steam Deck still needs a test with a Crusader mod.
+
+### Prepare the Proton content pointer
+
+If Landscape Framework is already installed in Crusader, the game under Proton
+needs a Windows path to your native Linux store. Start from the existing
+Crusader Proton prefix under that Steam library, then run:
+
+```sh
+./SH1DEContentImporter --headless prepare-proton-pointer \
+  --store "/home/deck/Games/SH1DEContent" \
+  --proton-prefix "/path/to/Steam/steamapps/compatdata/3024040/pfx" \
+  --result-file proton-pointer.json
+```
+
+The command checks the prefix's existing `dosdevices/z:` link to `/` and
+verifies the selected library manifests. The JSON receipt's `result.pointer`
+object has the fields Landscape Framework reads from
+`BepInEx/plugins/LandscapeFramework/content-library.json`. Back up any
+existing connection before replacing that file with the pointer object. The
+command itself leaves the games, the prefix and the selected library alone.
+For layouts outside Steam's standard Crusader prefix, use `--store` to select
+the library explicitly for offline checks.
 
 ## Choose content
 
