@@ -35,8 +35,8 @@ Game-side asset loading on Steam Deck still needs a test with a Crusader mod.
 ### Prepare the Proton content pointer
 
 If Landscape Framework is already installed in Crusader, the game under Proton
-needs a Windows path to your native Linux store. Start from the existing
-Crusader Proton prefix under that Steam library, then run:
+needs a Windows path to your native Linux store. Use the existing Crusader
+Proton prefix from that Steam library when you run the command below.
 
 ```sh
 ./SH1DEContentImporter --headless prepare-proton-pointer \

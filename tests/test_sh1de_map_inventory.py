@@ -60,7 +60,7 @@ class MapInventoryTests(unittest.TestCase):
         self.assertEqual(result.exception.kind, kind)
 
     def test_explicit_versions_have_only_structural_acceptance(self):
-        for version in (152, 154, 155, 158):
+        for version in (152, 154, 155, 158, 201, 202):
             with self.subTest(version=version):
                 data, _ = fixture(version)
                 result = self.parse(data)
@@ -80,7 +80,7 @@ class MapInventoryTests(unittest.TestCase):
         self.assertEqual(report["directory_capacity"], 100)
         self.assertFalse(report["crc_verified"])
         self.assertTrue(all(row["semantic_mapping"] == "unknown" for row in report["sections"]))
-        self.invalid(changed(data, directory + 12, 202), "Unreviewed", "unsupported")
+        self.invalid(changed(data, directory + 12, 203), "Unreviewed", "unsupported")
         self.invalid(changed(data, directory + 32 + 4 * 400 + 4, 5), "contiguous")
         self.invalid(changed(data, directory + 2036 + 4, 8), "Compressed size header")
 
@@ -243,6 +243,33 @@ class MapInventoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaisesRegex(maps.PreflightError, "512"):
                 maps.inventory(Path(temporary).resolve(strict=True), ["x.map"] * 513)
+
+    def test_cli_validates_selected_payloads_without_exporting_them(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve(strict=True)
+            original = fixture()[0]
+            source = root / "fixture.map"
+            source.write_bytes(original)
+
+            def invoke(*arguments):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    code = maps.main(["--maps-folder", str(root), *arguments])
+                return code, json.loads(output.getvalue())
+
+            code, report = invoke("--map", source.name, "--verify-section", "1001")
+            self.assertEqual(code, 0)
+            raw, = report["maps"][0]["section_checks"]
+            self.assertTrue(raw["raw_size_validated"])
+            self.assertFalse(raw["crc_verified"])
+            self.assertEqual(raw["bytes"], 4)
+            self.assertNotIn("data", raw)
+            code, report = invoke("--map", source.name, "--verify-section", "1003")
+            self.assertEqual(code, 1)
+            self.assertEqual(report["maps"][0]["section_checks"][0]["status"], "invalid_dcl")
+            self.assertEqual(invoke("--verify-section", "1001")[0], 2)
+            self.assertEqual(source.read_bytes(), original)
+            self.assertEqual(list(root.iterdir()), [source])
 
     def test_cli_stdout_only_and_failure_exit_retains_json(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -6,9 +6,9 @@ restart marker. The directory has seven words, five 100-element UInt32 arrays
 and a trailing word. These structural fields were checked on local SH1 maps;
 they do not establish terrain, object, event or objective meanings.
 
-Only bounded headers/directories and compressed-section size headers are read.
-No decompression, CRC verification, source write, extraction or game access is
-performed. A recognized layout is NOT converted, enabled or playable content.
+By default, only bounded directory and size headers are read. Explicit section
+checks also decode selected payloads and verify their CRCs where available.
+This tool does not write, extract or convert maps.
 """
 from __future__ import annotations
 
@@ -29,9 +29,9 @@ from sh1de_content import file_id
 from sh1de_bridge import relative_path
 
 
-# Version 201 keeps this directory framing, but has additional opaque section IDs.
-# Recognition does not assign those records the semantics of older maps.
-AUDITED_VERSIONS = frozenset({152, 154, 155, 158, 201})
+# Versions 201 and 202 share this directory framing. Recognition assigns no
+# semantics to the additional sections in those versions.
+AUDITED_VERSIONS = frozenset({152, 154, 155, 158, 201, 202})
 SOURCE_PREFIX = "Stronghold 1 Definitive Edition_Data/StreamingAssets/Maps"
 MAX_FILE_BYTES = 128 * 1024 * 1024
 MAX_BLOCK_BYTES = 8 * 1024 * 1024
@@ -153,7 +153,27 @@ def inspect_stream(stream, length):
             "full_file_sha256": None, "decompressed": False, "crc_verified": False}
 
 
-def inspect_file(path, source_relative):
+def _section_checks(path, structure, requested):
+    from sh1de_map_payload import PayloadError, SectionReader
+
+    checks = []
+    with SectionReader(path) as reader:
+        require(reader.header_sha256 == structure["inspected_span_sha256"],
+                "Map header changed before payload checks.")
+        for section_id in requested:
+            try:
+                payload = reader.read(section_id)
+            except PayloadError as error:
+                checks.append({"id": section_id, "status": error.kind, "reason": str(error)})
+                continue
+            checks.append({"id": section_id, "status": "verified", "bytes": len(payload.data),
+                           "sha256": hashlib.sha256(payload.data).hexdigest(), "crc_verified": payload.crc_verified,
+                           "raw_size_validated": payload.raw_size_validated})
+            del payload
+    return checks
+
+
+def inspect_file(path, source_relative, *, verify_sections=()):
     """Read one exact local source; retain failures as rows rather than silently omitting maps."""
     relative_path(source_relative)
     result = {"id": file_id(source_relative), "source_relative": source_relative,
@@ -169,6 +189,9 @@ def inspect_file(path, source_relative):
             require(signature(os.fstat(stream.fileno())) == signature(before), "Source changed during reading.")
         require(signature(path.lstat()) == signature(before), "Source changed after reading.")
         plain(path)
+        if verify_sections:
+            result["section_checks"] = _section_checks(path, result["structure"], verify_sections)
+            require(signature(path.lstat()) == signature(before), "Source changed during verification.")
         result.update(status="recognized_layout", inventory_applicable=True, bytes=before.st_size)
     except PreflightError as error:
         result.update(status=error.kind, reason=str(error))
@@ -179,13 +202,18 @@ def inspect_file(path, source_relative):
     return result
 
 
-def inventory(folder, names=None, source_prefix=SOURCE_PREFIX):
+def inventory(folder, names=None, source_prefix=SOURCE_PREFIX, *, verify_sections=()):
     """Inventory one explicit nonrecursive folder, or its explicitly selected basenames.
 
     The logical prefix matches the existing importer's source-relative paths.
     It is identity metadata, never an inferred installation or campaign order.
     """
     relative_path(source_prefix)
+    verify_sections = tuple(verify_sections)
+    if verify_sections:
+        require(bool(names), "Select at least one explicit --map for payload verification.")
+        require(all(type(section) is int and 0 <= section <= 0xFFFFFFFF for section in verify_sections)
+                and len(verify_sections) == len(set(verify_sections)), "Select distinct unsigned section IDs.")
     folder = plain(folder)
     require(folder.is_dir(), "An explicit map folder is required.", "unsafe_path")
     if names is None:
@@ -205,7 +233,8 @@ def inventory(folder, names=None, source_prefix=SOURCE_PREFIX):
                 "Map selection must contain basenames ending in .map.", "unsafe_path")
         require(name.casefold() not in seen, "Case-insensitive duplicate map selection.", "unsafe_path")
         seen.add(name.casefold())
-    rows = [inspect_file(folder / name, source_prefix + "/" + name) for name in sorted(names, key=lambda n: (n.casefold(), n))]
+    rows = [inspect_file(folder / name, source_prefix + "/" + name, verify_sections=verify_sections)
+            for name in sorted(names, key=lambda n: (n.casefold(), n))]
     return {"schema": "sh1de-map-inventory/1", "source_prefix": source_prefix, "maps": rows,
             "counts": dict(sorted(Counter(row["status"] for row in rows).items())),
             "read_only": True, "maps_converted": False, "maps_playable": False,
@@ -216,11 +245,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--maps-folder", type=Path, required=True, help="Explicit local source map folder; not recursive.")
     parser.add_argument("--map", action="append", dest="names", help="Read only this exact basename; repeat to select several.")
+    parser.add_argument("--verify-section", type=int, action="append", default=[],
+                        help="Verify a selected section's payload, including its CRC when stored; repeat for several.")
     parser.add_argument("--source-prefix", default=SOURCE_PREFIX, help="Importer-relative identity prefix, never a filesystem destination.")
     args = parser.parse_args(argv)
     try:
-        result = inventory(args.maps_folder, args.names, args.source_prefix)
-        code = 0 if all(row["status"] == "recognized_layout" for row in result["maps"]) else 1
+        result = inventory(args.maps_folder, args.names, args.source_prefix, verify_sections=args.verify_section)
+        code = 0 if all(row["status"] == "recognized_layout"
+                        and all(check["status"] == "verified" for check in row.get("section_checks", ()))
+                        for row in result["maps"]) else 1
     except (ValueError, OSError) as error:
         result = {"schema": "sh1de-map-inventory/1", "error": str(error), "read_only": True,
                   "maps_converted": False, "maps_playable": False}
