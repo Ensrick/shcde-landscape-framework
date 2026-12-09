@@ -22,8 +22,7 @@ def default_store() -> Path:
     return Path.home() / "Games" / "SH1DEContent"
 
 
-def _import_roots(sh1_root, shc_root):
-    found = detect_installs() if sh1_root is None or shc_root is None else {}
+def _import_roots(sh1_root, shc_root, found):
     result = {}
     for kind, explicit in (("sh1de", sh1_root), ("shcde", shc_root)):
         if explicit is None:
@@ -56,11 +55,29 @@ def import_content(*, sh1_root=None, shc_root=None, store=None, profile="all",
         requirements = installer.bridge.read_json(Path(requirements))
     if profile == "required" and not isinstance(requirements, dict):
         raise ValueError("--profile required needs a requirements JSON file")
-    roots = _import_roots(sh1_root, shc_root)
-    protected = protected_roots(sh1_root=roots["sh1de"], shc_root=roots["shcde"])
-    # Do not pass this independent store's own selection here: an existing
-    # independent store may publish/reuse revisions through the original lock.
+    found = detect_installs()
+    roots = _import_roots(sh1_root, shc_root, found)
+    targets = {roots["shcde"], *(Path(path).resolve() for path in found.get("shcde", []))}
+    protected = []
+    for target in targets:
+        protected.extend(protected_roots(sh1_root=roots["sh1de"], shc_root=target))
     destination = checked_output(store if store is not None else default_store(), protected)
+    if destination.is_dir() and installer.plain_child(destination, "current.json").exists():
+        # Validate only an existing selection. Never fabricate a selection or
+        # create an empty store while deciding whether it is independent.
+        selected = inventory.select_library(store=destination)
+        installations = selected.metadata.get("installations", {})
+        if not isinstance(installations, dict):
+            raise ValueError("Invalid local library installation provenance")
+        recorded = installations.get("shcde")
+        if recorded is not None:
+            if (not isinstance(recorded, dict) or not isinstance(recorded.get("root"), str)
+                    or not Path(recorded["root"]).is_absolute()):
+                raise ValueError("Invalid recorded Crusader installation root")
+            protected.extend(protected_roots(sh1_root=roots["sh1de"], shc_root=Path(recorded["root"])))
+            destination = checked_output(destination, protected)
+    # Do not pass the store's own selection to the checker: only a real game's
+    # active pointer makes it connected. Independent stores remain reusable.
     revision = installer.build_library(roots["sh1de"], roots["shcde"], destination,
         profile=profile, requirements=requirements, catalog_path=Path(catalog) if catalog is not None else None,
         report=report, include_sources=include_sources)

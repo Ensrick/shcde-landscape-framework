@@ -74,12 +74,59 @@ class ImporterTests(unittest.TestCase):
             (store / "current.json").write_text("broken existing selection")
             write(shc / core.inventory.CONTENT_POINTER, {"schema": 1, "selection": "current.json", "library_store": str(store)})
             before = (store / "current.json").read_bytes()
-            with patch.object(core.installer, "build_library") as build:
+            with patch.object(core, "detect_installs", return_value={"sh1de": [str(sh1)], "shcde": [str(shc)]}), patch.object(core.installer, "build_library") as build:
                 for output in (store, store / "new-child", sh1 / "content", shc / "content", root):
                     with self.subTest(output=output), self.assertRaises(ValueError):
                         core.import_content(sh1_root=sh1, shc_root=shc, store=output)
                 build.assert_not_called()
             self.assertEqual((store / "current.json").read_bytes(), before)
+
+    def test_explicit_target_cannot_reselect_a_store_connected_to_recorded_other_game(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sh1, a = game(root / "steam-a", "sh1de"), game(root / "steam-a", "shcde")
+            b = game(root / "steam-b", "shcde")
+            store = root / "content"
+            revision = library(store / "revisions/fixture", sh1)
+            manifest = json.loads((revision / "library.json").read_text())
+            manifest["installations"]["shcde"] = {"root": str(b)}
+            write(revision / "library.json", manifest)
+            core.installer.select_revision(store, revision)
+            write(b / core.inventory.CONTENT_POINTER, {"schema": 1, "selection": "current.json", "library_store": str(store)})
+            before = (store / "current.json").read_bytes()
+            # B is absent from discovery: its authenticated existing library
+            # provenance must still lead us to B's active connection.
+            with patch.object(core, "detect_installs", return_value={"sh1de": [str(sh1)], "shcde": [str(a)]}), patch.object(core.installer, "build_library") as build:
+                with self.assertRaisesRegex(ValueError, "outside"):
+                    core.import_content(sh1_root=sh1, shc_root=a, store=store)
+                build.assert_not_called()
+            self.assertEqual((store / "current.json").read_bytes(), before)
+
+    def test_all_detected_crusader_pointers_protect_even_a_corrupt_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sh1, a = game(root / "steam-a", "sh1de"), game(root / "steam-a", "shcde")
+            b = game(root / "steam-b", "shcde")
+            store = root / "content"
+            store.mkdir(); (store / "current.json").write_text("corrupt existing selection")
+            write(b / core.inventory.CONTENT_POINTER, {"schema": 1, "selection": "current.json", "library_store": str(store)})
+            with patch.object(core, "detect_installs", return_value={"sh1de": [str(sh1)], "shcde": [str(a), str(b)]}), patch.object(core.installer, "build_library") as build:
+                with self.assertRaisesRegex(ValueError, "outside"):
+                    core.import_content(sh1_root=sh1, shc_root=a, store=store)
+                build.assert_not_called()
+            self.assertEqual((store / "current.json").read_text(), "corrupt existing selection")
+
+    def test_corrupt_unconnected_current_selection_fails_without_calling_builder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sh1, shc = game(root, "sh1de"), game(root, "shcde")
+            store = root / "content"
+            store.mkdir(); (store / "current.json").write_text("corrupt existing selection")
+            with patch.object(core, "detect_installs", return_value={"sh1de": [str(sh1)], "shcde": [str(shc)]}), patch.object(core.installer, "build_library") as build:
+                with self.assertRaises(ValueError):
+                    core.import_content(sh1_root=sh1, shc_root=shc, store=store)
+                build.assert_not_called()
+            self.assertEqual((store / "current.json").read_text(), "corrupt existing selection")
 
     def test_inventory_is_metadata_only_and_missing_store_is_not_created(self):
         with tempfile.TemporaryDirectory() as tmp:
