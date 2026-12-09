@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
 import uuid
 from contextlib import contextmanager
@@ -139,7 +140,7 @@ def validate_installation(game_root, game):
 
 def discover_installs(steam_roots=None):
     roots = list(steam_roots or [])
-    if steam_roots is None and os.name == "nt":
+    if steam_roots is None and sys.platform == "win32":
         import winreg
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
@@ -147,6 +148,15 @@ def discover_installs(steam_roots=None):
         except OSError:
             pass
         roots.append(Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Steam")
+    elif steam_roots is None and sys.platform == "linux":
+        home = Path.home()
+        data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
+        if not data.is_absolute():
+            data = home / ".local/share"
+        flatpak = home / ".var/app/com.valvesoftware.Steam"
+        roots.extend((data / "Steam", home / ".local/share/Steam", home / ".steam/steam",
+                      home / ".steam/root", flatpak / ".local/share/Steam", flatpak / "data/Steam",
+                      home / "snap/steam/common/.local/share/Steam"))
     libraries = set()
     for root in roots:
         libraries.add(root.resolve())
@@ -189,7 +199,7 @@ def resource_id(row):
     return bridge.checked_id(f"sh1de:resource-v1/{row['type'].lower()}/{slug}-{digest}")
 
 
-def library_recipe(catalog, profile="european", requirements=None, previous_ids=()):
+def library_recipe(catalog, profile="european", requirements=None, previous_ids=(), source_ids=()):
     bridge.require(catalog["game"] == "sh1de", "Expected an SH1:DE source catalog")
     rows = [row for row in catalog["objects"] if row.get("exporter") in ("sprite", "texture", "noesis-xaml")]
     by_id = {}
@@ -210,7 +220,8 @@ def library_recipe(catalog, profile="european", requirements=None, previous_ids=
         bridge.require(isinstance(ids, list) and ids and len(ids) == len(set(ids)), "Empty or duplicate required resource IDs")
         for identity in ids:
             bridge.checked_id(identity)
-            bridge.require(identity in by_id, f"Required source unavailable in this game build: {identity}")
+            bridge.require(identity in by_id or identity in source_ids,
+                           f"Required source unavailable with the selected content: {identity}. Enable source media for non-graphics assets.")
         # Include the reference GUI inputs so every profile can prepare the same editor pack.
         selected = {key: row for key, row in by_id.items() if key in ids or row["key"] in gui_keys}
     else:
@@ -227,7 +238,7 @@ def library_recipe(catalog, profile="european", requirements=None, previous_ids=
 def separate_output(output, installations):
     output = output.resolve()
     for info in installations.values():
-        root = Path(info["root"])
+        root = Path(info["root"]).resolve()
         bridge.require(not output.is_relative_to(root) and not root.is_relative_to(output),
                        "The local library must be outside both game installations")
     return output
@@ -252,7 +263,7 @@ def build_library(sh1_root, shc_root, store, profile="european", requirements=No
         else:
             bridge.scan(sh1_root, "sh1de", staging / "catalog.json", report=report)
             catalog = bridge.catalog_at(staging / "catalog.json")
-        recipe = library_recipe(catalog, profile, requirements, previous_resource_ids(store, report=report))
+        previous_graphics = previous_resource_ids(store, report=report)
         previous_sources = set()
         if (store / "current.json").is_file():
             old_root = plain_child(store, bridge.read_json(store / "current.json")["library"])
@@ -261,9 +272,11 @@ def build_library(sh1_root, shc_root, store, profile="european", requirements=No
                 include_sources = True  # Never remove resources needed by earlier consumers.
                 previous_sources = {row["id"] for row in bridge.read_json(plain_child(old_root, old_metadata["source_pack"]) / "pack.json")["assets"]}
         source_plan = content.plan(sh1_root, catalog) if include_sources else None
+        source_ids = set()
         if source_plan:
             source_ids = {content.file_id(row["source"]) for row in source_plan["files"]} | {content.object_id(row) for row in source_plan["objects"]}
             bridge.require(previous_sources <= source_ids, "Previously imported source media disappeared; source mapping review required")
+        recipe = library_recipe(catalog, profile, requirements, previous_graphics, source_ids)
         revision = hashlib.sha256(("world-adapter-3\n" + json.dumps(recipe, sort_keys=True, separators=(",", ":"))).encode()).hexdigest()
         if source_plan:
             revision = hashlib.sha256((revision + "\nsource-import-1\n" + source_plan["fingerprint"]).encode()).hexdigest()

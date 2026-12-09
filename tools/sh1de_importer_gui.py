@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import sh1de_importer_core as core
+import sh1de_importer_theme as theme
 
 
 PROFILES = {"All graphics and GUI": "all", "European editor resources": "european",
@@ -31,7 +32,7 @@ class ImporterWindow:
         shell.pack(fill="both", expand=True)
         shell.columnconfigure(1, weight=1)
         shell.rowconfigure(10, weight=1)
-        self.field(shell, 0, "sh1", "SH1:DE installation")
+        first_input = self.field(shell, 0, "sh1", "SH1:DE installation")
         self.field(shell, 1, "shc", "Crusader:DE installation")
         self.field(shell, 2, "store", "Content store")
         ttk.Label(shell, text="Import profile").grid(row=3, column=0, sticky="w", pady=5, padx=(0, 10))
@@ -53,7 +54,9 @@ class ImporterWindow:
         self.button(inspection, "Inspect revision folder…", self.inspect_revision).pack(side="left")
         self.progress = ttk.Progressbar(shell, mode="indeterminate")
         self.progress.grid(row=8, column=0, columnspan=3, sticky="ew", pady=5)
-        ttk.Label(shell, textvariable=self.status, wraplength=850).grid(row=9, column=0, columnspan=3, sticky="w", pady=5)
+        status_label = ttk.Label(shell, textvariable=self.status, wraplength=850)
+        status_label.grid(row=9, column=0, columnspan=3, sticky="w", pady=5)
+        shell.bind("<Configure>", lambda event: status_label.configure(wraplength=max(200, event.width - 32)))
         activity = ttk.Frame(shell)
         activity.grid(row=10, column=0, columnspan=3, sticky="nsew")
         self.output = tk.Text(activity, wrap="word", state="disabled", font=("Consolas", 10))
@@ -61,6 +64,10 @@ class ImporterWindow:
         self.output.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.output.pack(fill="both", expand=True)
+        self.theme = theme.ThemeManager(window, self.output, ttk.Style(window))
+        window.bind("<Alt-i>", lambda event: self.import_content())
+        window.bind("<Alt-d>", lambda event: self.detect())
+        first_input.focus_set()
         window.protocol("WM_DELETE_WINDOW", self.close)
         window.after(100, self.poll)
 
@@ -80,6 +87,7 @@ class ImporterWindow:
             if selected:
                 self.values[key].set(selected)
         self.button(parent, "Choose…", browse).grid(row=row, column=2, padx=(8, 0), pady=5)
+        return entry
 
     def start(self, action):
         if self.busy:
@@ -214,6 +222,7 @@ class ImporterWindow:
         if self.busy:
             messagebox.showinfo("Operation in progress", "Wait for the current operation to finish before closing.", parent=self.window)
         else:
+            self.theme.close()
             self.window.destroy()
 
 

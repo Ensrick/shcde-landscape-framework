@@ -17,7 +17,7 @@ from local_installer import bridge, content
 
 
 PRODUCT = "SH1DEContentImporter"
-VERSION = "0.1.0-rc.1"
+VERSION = "0.1.0-rc.2"
 EXECUTABLE = PRODUCT + ".exe"
 ARCHIVE = f"{PRODUCT}-{VERSION}-win-x64.zip"
 RECEIPT = "importer-build-receipt.json"
@@ -112,7 +112,7 @@ def validate_frozen(root, versions):
 def _application_version(path):
     # The prerelease flag and product version are displayed in Windows file properties.
     path.write_text(f"""VSVersionInfo(
-  ffi=FixedFileInfo(filevers=(0,1,0,1), prodvers=(0,1,0,1), mask=0x3f, flags=0x2,
+  ffi=FixedFileInfo(filevers=(0,1,0,2), prodvers=(0,1,0,2), mask=0x3f, flags=0x2,
                     OS=0x40004, fileType=0x1, subtype=0x0, date=(0,0)),
   kids=[StringFileInfo([StringTable('040904b0', [
     StringStruct('FileDescription', 'SH1:DE Content Importer'),

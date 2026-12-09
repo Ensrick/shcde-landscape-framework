@@ -12,13 +12,33 @@ The Windows importer prepares a local content library from your Steam copy of St
 
 The importer runs without Python, BepInEx, Script Extender or APIShared installed separately. It writes to a local store and leaves game files, mods and the connected library selection in place. An independent Landscape Framework installation is needed for mods that use its runtime APIs.
 
+On Windows the window follows the system app color preference and honors
+contrast themes. It refreshes when you return focus to it after a settings
+change. Windows 11 also uses the documented dark title bar. Windows 10 keeps
+its standard system frame.
+
+## Linux and Steam Deck
+
+Both games are listed as Playable on Steam Deck. Their Steam installations
+contain the Windows game files used by Proton. The native Linux x64 importer
+uses those same local files and searches standard Steam, Flatpak, and secondary
+library locations. In Desktop Mode, extract the Linux archive and open
+`SH1DEContentImporter` from the extracted folder. Choose the two Steam game
+directories explicitly if detection is ambiguous.
+[Stronghold on Steam](https://store.steampowered.com/app/2140020?curator_clanid=31463022&l=english) ·
+[Crusader on Steam](https://store.steampowered.com/app/3024040/Stronghold_Crusader_Definitive_Edition/?curator_clanid=29832657)
+
+Importer verification covers native Linux file access and generated asset
+integrity. Connecting a native Linux store to a particular Crusader mod under
+Proton requires testing that mod's runtime path and asset consumers.
+
 ## Choose content
 
 | Profile | Output |
 | --- | --- |
 | All graphics | Supported sprites, textures with stored pixels and Noesis GUI resources |
 | European editor | The reference European terrain and GUI resources |
-| Mod requirements | A supplied resource list plus the reference GUI inputs |
+| Mod requirements | Graphics named by a resource list plus the reference GUI inputs. Enable source media when the list includes non-graphics assets. |
 
 A store contains a set of verified revisions and a `current.json` selection. Repeating an import can reuse a verified revision. The tool retains earlier requested resources in that store. The **All graphics** profile can take time and use substantial disk space. Use a separate store for a smaller trial if you already have an all-content library.
 
@@ -36,11 +56,29 @@ Pass `--headless` first. Use an explicit `--result-file` to capture JSON and wai
 
 Import accepts `--sh1-root` and `--shc-root` for explicit Steam game folders, `--profile all|european|required`, `--requirements FILE` for the required profile, `--catalog FILE` for a previously generated catalog, and `--graphics-only` to omit new source media. A cached catalog is checked against the source installation. Inventory can read a store, a specific `--library` revision or the library connected to `--shc-root`.
 
-The requirements JSON has schema `1`, provider `sh1de:graphics-v1`, and an `assets` array of stable graphics IDs from the imported revision's `pack/pack.json`. The `sources/pack.json` manifest lists audio and other source media. Mods that use the Landscape Framework runtime resolve IDs through its local content API.
+### Check what a mod needs
+
+A mod's requirements file has schema `1`, provider `sh1de:graphics-v1`, and an
+`assets` array of stable IDs from the imported revision's `pack/pack.json` and
+`sources/pack.json`. Import with the required profile to select the listed
+graphics. Source media is imported as a group when enabled.
+
+```text
+.\SH1DEContentImporter.exe --headless verify-requirements --requirements mod-assets.json --store "C:/ModContent/SH1DE" --result-file mod-check.json
+```
+
+The verifier checks the selected library, both manifests when present, and the
+bytes of each requested file. It reports missing or changed files, the recorded
+format and whether the source needs conversion. A successful check means the
+declared files are present and intact. Playback and game compatibility depend
+on the mod's adapters.
 
 ## Export embedded audio
 
-Supply the official Windows x64 `vgmstream-win64.zip` from release `r2168` to convert a supported FSB5 Vorbis bank to PCM16 WAV. The importer checks the archive hash and the selected source bank before launching the decoder. [Official vgmstream archive](https://github.com/vgmstream/vgmstream/releases/expanded_assets/r2168)
+Supply the official `vgmstream-win64.zip` for Windows x64 or
+`vgmstream-linux.zip` for Linux x64 from release `r2168` to convert a supported
+FSB5 Vorbis bank to PCM16 WAV. The importer checks the archive hash and the
+selected source bank before launching the decoder. [Official vgmstream archive](https://github.com/vgmstream/vgmstream/releases/expanded_assets/r2168)
 
 ```text
 .\SH1DEContentImporter.exe --headless export-audio --store "C:/ModContent/SH1DE" --all-banks --vgmstream-archive "C:/Tools/vgmstream-win64.zip" --out-dir "C:/ModContent/SH1Wav" --result-file export.json

@@ -1,6 +1,6 @@
 """SH1:DE Content Importer: GUI by default, content-only unattended commands.
 
-``--headless detect|import|inventory|export-audio`` never imports Tk. Exit codes:
+``--headless detect|import|inventory|verify-requirements|export-audio`` never imports Tk. Exit codes:
 0 success, 1 operation failed/unavailable, 2 invalid arguments/output locations.
 No framework install, update, remove, dependency setup or game launch route exists.
 """
@@ -31,7 +31,7 @@ class Parser(argparse.ArgumentParser):
 
 def parser():
     result = Parser(description=__doc__, allow_abbrev=False)
-    result.add_argument("action", choices=("detect", "import", "inventory", "export-audio"))
+    result.add_argument("action", choices=("detect", "import", "inventory", "verify-requirements", "export-audio"))
     result.add_argument("--sh1-root", type=Path)
     result.add_argument("--shc-root", type=Path)
     selection = result.add_mutually_exclusive_group()
@@ -55,7 +55,14 @@ def _arguments(argv):
     args = parser().parse_args(argv)
     importing = args.action == "import"
     audio = args.action == "export-audio"
-    if not importing and any((args.profile, args.requirements, args.catalog, args.graphics_only, args.sh1_root)):
+    verifying = args.action == "verify-requirements"
+    if args.requirements and not (importing or verifying):
+        raise UsageError("Requirements apply only to import or verify-requirements")
+    if verifying and not args.requirements:
+        raise UsageError("verify-requirements needs --requirements")
+    if verifying and sum(value is not None for value in (args.shc_root, args.store, args.library)) > 1:
+        raise UsageError("Choose only one of --shc-root, --store or --library")
+    if not importing and any((args.profile, args.catalog, args.graphics_only, args.sh1_root)):
         raise UsageError("Source/profile options apply only to import")
     if importing and args.library:
         raise UsageError("Import builds an independent --store; --library only selects an existing revision")
@@ -88,7 +95,7 @@ def _output_roots(locations, action, core):
     roots = [path for path in (locations.sh1_root, locations.shc_root, locations.store, locations.library,
              locations.requirements, locations.catalog, locations.vgmstream_archive, locations.out, locations.out_dir) if path is not None]
     selection = None
-    if action in ("inventory", "export-audio") or locations.store or locations.library:
+    if action in ("inventory", "verify-requirements", "export-audio") or locations.store or locations.library:
         try:
             selection = core.inventory.select_library(shc_root=locations.shc_root, store=locations.store, library=locations.library)
         except (OSError, ValueError):
@@ -114,6 +121,10 @@ def _operate(args, core):
             include_sources=not args.graphics_only, report=lambda line: print(line, flush=True))
     if args.action == "inventory":
         return core.inspect_content(shc_root=args.shc_root, store=args.store, library=args.library)
+    if args.action == "verify-requirements":
+        from sh1de_requirements import verify_requirements
+        return verify_requirements(requirements=args.requirements, shc_root=args.shc_root,
+                                   store=args.store, library=args.library)
     import sh1de_audio_export as audio
     if args.all_banks:
         return audio.export_all_banks(archive=args.vgmstream_archive, out_dir=args.out_dir,

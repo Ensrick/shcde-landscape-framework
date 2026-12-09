@@ -1,11 +1,13 @@
 """Export locally imported Vorbis banks through a separately supplied decoder."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import stat
 import struct
@@ -24,6 +26,11 @@ DECODER_VERSION = "r2168"
 DECODER_ARCHIVE_BYTES = 4_574_355
 DECODER_ARCHIVE_SHA256 = "692d45070852a35c1fa42726aa3c9de528e44eec925d37d99b1074256b99a229"
 DECODER_EXE = "vgmstream-cli.exe"
+LINUX_DECODER_ARCHIVE_BYTES = 3_545_186
+LINUX_DECODER_ARCHIVE_SHA256 = "2dfdfddda68e0e36e62f20dc050a4e45f4bc3318c7efeadf8a063df646d57c84"
+LINUX_DECODER_EXE = "vgmstream-cli"
+LINUX_DECODER_EXE_BYTES = 7_780_232
+LINUX_DECODER_EXE_SHA256 = "e736da315053bf91796d01eca18b54cbcc2d5b328eecdaf15786e7838251f581"
 MAX_DECODER_FILES_BYTES = 16 * 1024 * 1024
 MAX_BANK_BYTES = 32 * 1024 * 1024
 MAX_PCM_BYTES = 32 * 1024 * 1024
@@ -83,24 +90,68 @@ def _bank_shape(payload, row):
     return channels, rate, frames
 
 
-def _decoder(archive, destination):
-    payload = _bounded_bytes(archive, DECODER_ARCHIVE_BYTES, "vgmstream archive")
-    bridge.require(len(payload) == DECODER_ARCHIVE_BYTES
-                   and hashlib.sha256(payload).hexdigest() == DECODER_ARCHIVE_SHA256,
-                   f"Use the official vgmstream {DECODER_VERSION} Windows x64 ZIP with the published SHA-256")
+@dataclass(frozen=True)
+class _DecoderDescriptor:
+    platform: str
+    label: str
+    archive_bytes: int
+    archive_sha256: str
+    executable: str
+
+
+def _decoder_platform():
+    if sys.platform == "win32":
+        return "win-x64"
+    if sys.platform == "linux" and platform.machine().lower() in ("x86_64", "amd64"):
+        return "linux-x64"
+    raise ValueError("Audio export supports Windows or native Linux x64 with the matching vgmstream archive")
+
+
+def _decoder_descriptor():
+    if _decoder_platform() == "win-x64":
+        return _DecoderDescriptor("win-x64", "Windows x64", DECODER_ARCHIVE_BYTES,
+                                  DECODER_ARCHIVE_SHA256, DECODER_EXE)
+    # Official r2168 Linux ZIP: one static ELF64 x86-64 executable, no shared libraries.
+    # Pins are independently checked against the upstream release asset and ZIP contents.
+    return _DecoderDescriptor("linux-x64", "Linux x64", LINUX_DECODER_ARCHIVE_BYTES,
+                              LINUX_DECODER_ARCHIVE_SHA256, LINUX_DECODER_EXE)
+
+
+def _decoder(archive, destination, descriptor=None):
+    descriptor = descriptor or _decoder_descriptor()
+    payload = _bounded_bytes(archive, descriptor.archive_bytes, "vgmstream archive")
+    bridge.require(len(payload) == descriptor.archive_bytes
+                   and hashlib.sha256(payload).hexdigest() == descriptor.archive_sha256,
+                   f"Use the official vgmstream {DECODER_VERSION} {descriptor.label} ZIP with the published SHA-256")
     with zipfile.ZipFile(io.BytesIO(payload)) as package:
-        files = [entry for entry in package.infolist()
-                 if entry.filename == DECODER_EXE or entry.filename.lower().endswith(".dll")]
+        if descriptor.platform == "linux-x64":
+            files = package.infolist()
+            bridge.require(len(files) == 1 and files[0].filename == descriptor.executable
+                           and files[0].file_size == LINUX_DECODER_EXE_BYTES
+                           and files[0].external_attr >> 16 == stat.S_IFREG | 0o755,
+                           "Invalid vgmstream Linux decoder package contents")
+        else:
+            files = [entry for entry in package.infolist()
+                     if entry.filename == descriptor.executable or entry.filename.lower().endswith(".dll")]
         names = [entry.filename for entry in files]
-        bridge.require(DECODER_EXE in names and len(set(name.lower() for name in names)) == len(names)
+        bridge.require(descriptor.executable in names and len(set(name.lower() for name in names)) == len(names)
                        and sum(entry.file_size for entry in files) <= MAX_DECODER_FILES_BYTES,
                        "Invalid vgmstream decoder package contents")
         for entry in files:
             name = bridge.relative_path(entry.filename)
-            bridge.require(len(name.parts) == 1, "Unexpected vgmstream archive member path")
-            with package.open(entry) as source, (destination / name.name).open("xb") as target:
+            bridge.require(len(name.parts) == 1 and not entry.is_dir()
+                           and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG),
+                           "Unexpected vgmstream archive member path or type")
+            target_path = destination / name.name
+            with package.open(entry) as source, target_path.open("xb") as target:
                 shutil.copyfileobj(source, target, length=64 * 1024)
-    return destination / DECODER_EXE
+    executable = destination / descriptor.executable
+    if descriptor.platform == "linux-x64":
+        bridge.require(bridge.sha_file(executable) == LINUX_DECODER_EXE_SHA256,
+                       "vgmstream Linux executable differs from the pinned SHA-256")
+        # Set only the owned temporary executable's permissions; never trust ZIP extraction modes.
+        executable.chmod(0o700)
+    return executable
 
 
 @contextmanager
@@ -126,17 +177,27 @@ def _external_dll_search():
 
 
 def _decode(decoder, staging):
-    # Keep names fixed for the CLI's wildcard processing and load the pinned DLLs
-    # next to the executable. Do not pass through a user's PATH or decoder options.
-    windows = os.environ.get("SystemRoot", r"C:\Windows")
-    environment = {"SystemRoot": windows, "PATH": str(Path(windows) / "System32"),
-                   "TEMP": str(staging), "TMP": str(staging)}
+    # The child receives fixed filenames/options and a minimal environment. In particular,
+    # frozen POSIX applications must not pass their bundled LD_LIBRARY_PATH/LD_PRELOAD
+    # (or user decoder overrides) to this separately acquired static executable.
+    descriptor = _decoder_descriptor()
+    if descriptor.platform == "win-x64":
+        windows = os.environ.get("SystemRoot", r"C:\Windows")
+        environment = {"SystemRoot": windows, "PATH": str(Path(windows) / "System32"),
+                       "TEMP": str(staging), "TMP": str(staging)}
+        search = _external_dll_search()
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    else:
+        environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "TMPDIR": str(staging),
+                       "TEMP": str(staging), "TMP": str(staging)}
+        search = nullcontext()
+        creationflags = 0
     try:
-        with _external_dll_search():
+        with search:
             subprocess.run([str(decoder), "-i", "-s", "1", "-o", "decoded.wav", "source.fsb"],
                            cwd=staging, env=environment, timeout=DECODE_TIMEOUT_SECONDS, check=True,
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                           creationflags=creationflags)
     except subprocess.TimeoutExpired as error:
         raise ValueError(f"vgmstream exceeded the {DECODE_TIMEOUT_SECONDS}-second decode limit") from error
     except subprocess.CalledProcessError as error:
@@ -161,8 +222,9 @@ def _wav(path, shape):
 
 
 def _prepare_decoder(archive, staging):
-    decoder = _decoder(inventory.content.plain(Path(archive).absolute()), staging)
-    return decoder, {"name": "vgmstream", "version": DECODER_VERSION, "archive_sha256": DECODER_ARCHIVE_SHA256,
+    descriptor = _decoder_descriptor()
+    decoder = _decoder(inventory.content.plain(Path(archive).absolute()), staging, descriptor)
+    return decoder, {"name": "vgmstream", "version": DECODER_VERSION, "archive_sha256": descriptor.archive_sha256,
                      "executable_sha256": bridge.sha_file(decoder)}
 
 

@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
 import struct
 import subprocess
 import tempfile
@@ -24,7 +26,11 @@ class AudioExportTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
+        # These fixtures model the existing Windows archive on every test host.
+        decoder_platform = patch.object(audio, "_decoder_platform", return_value="win-x64")
+        decoder_platform.start()
+        self.addCleanup(decoder_platform.stop)
         self.sh1 = self.root / "source game"
         self.shc = self.root / "target game"
         self.shc.mkdir()
@@ -105,22 +111,24 @@ class AudioExportTests(unittest.TestCase):
                 ("--library", self.library, 44_100, 2, False),
             ):
                 with self.subTest(selector=kind):
-                    self.set_bank(channels=channels, rate=rate)
-                    before = {path: path.read_bytes() for path in (self.bank, self.manifest, self.source_manifest, self.store / "current.json")}
-                    code, report = self.invoke(kind, str(location))
-                    self.assertEqual(code, 0, report)
-                    result = report["result"]
-                    self.assertEqual(result["source"], {key: self.row[key] for key in ("id", "path", "sha256", "source_key", "source_name")})
-                    self.assertEqual(result["wav"], {"path": str(self.out), "sha256": installer.bridge.sha_file(self.out),
-                                                     "channels": channels, "sample_rate": rate, "frames": self.frames, "sample_bits": 16})
-                    self.assertEqual(result["se_wav_format_compatible"], rate == 44_100)
-                    self.assertFalse(result["runtime_readiness_checked"])
-                    self.assertFalse(report["game_launched"])
-                    self.assertEqual(result["library_manifest_pinned"], pinned)
-                    self.assertEqual(result["decoder"]["archive_sha256"], self.archive_hash)
-                    self.assertEqual(before, {path: path.read_bytes() for path in before})
-                    self.assertFalse(list(self.root.glob(".lf-audio-*")))
-                    self.out.unlink()
+                    try:
+                        self.set_bank(channels=channels, rate=rate)
+                        before = {path: path.read_bytes() for path in (self.bank, self.manifest, self.source_manifest, self.store / "current.json")}
+                        code, report = self.invoke(kind, str(location))
+                        self.assertEqual(code, 0, report)
+                        result = report["result"]
+                        self.assertEqual(result["source"], {key: self.row[key] for key in ("id", "path", "sha256", "source_key", "source_name")})
+                        self.assertEqual(result["wav"], {"path": str(self.out), "sha256": installer.bridge.sha_file(self.out),
+                                                         "channels": channels, "sample_rate": rate, "frames": self.frames, "sample_bits": 16})
+                        self.assertEqual(result["se_wav_format_compatible"], rate == 44_100)
+                        self.assertFalse(result["runtime_readiness_checked"])
+                        self.assertFalse(report["game_launched"])
+                        self.assertEqual(result["library_manifest_pinned"], pinned)
+                        self.assertEqual(result["decoder"]["archive_sha256"], self.archive_hash)
+                        self.assertEqual(before, {path: path.read_bytes() for path in before})
+                        self.assertFalse(list(self.root.glob(".lf-audio-*")))
+                    finally:
+                        self.out.unlink(missing_ok=True)
         self.assertEqual(process.call_count, 3)
 
     def test_unpinned_tool_at_expected_size_never_runs(self):
@@ -278,3 +286,129 @@ class AudioExportTests(unittest.TestCase):
         unchanged = receipt_path.read_bytes()
         self.assertEqual(run_batch("--result-file", str(receipt_path)), 2)
         self.assertEqual(receipt_path.read_bytes(), unchanged)
+
+
+class DecoderPlatformTests(unittest.TestCase):
+    """Synthetic ZIPs verify routing and isolation; no decoder process is executed."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.archive = self.root / "decoder.zip"
+        self.staging = self.root / "staging"
+        self.staging.mkdir()
+        self.marker = b"synthetic decoder marker, never executed"
+
+    def linux_archive(self, *, names=None, mode=stat.S_IFREG | 0o755, content=None):
+        content = self.marker if content is None else content
+        with zipfile.ZipFile(self.archive, "w") as package:
+            for name in names or [audio.LINUX_DECODER_EXE]:
+                entry = zipfile.ZipInfo(name)
+                entry.create_system = 3
+                entry.external_attr = mode << 16
+                package.writestr(entry, content)
+        return patch.multiple(audio, LINUX_DECODER_ARCHIVE_BYTES=self.archive.stat().st_size,
+                              LINUX_DECODER_ARCHIVE_SHA256=installer.bridge.sha_file(self.archive),
+                              LINUX_DECODER_EXE_BYTES=len(self.marker),
+                              LINUX_DECODER_EXE_SHA256=hashlib.sha256(self.marker).hexdigest())
+
+    def test_platform_selection_uses_matching_pins_and_rejects_unsupported_hosts(self):
+        with patch.object(audio.sys, "platform", "win32"):
+            descriptor = audio._decoder_descriptor()
+            self.assertEqual((descriptor.executable, descriptor.archive_sha256),
+                             (audio.DECODER_EXE, audio.DECODER_ARCHIVE_SHA256))
+        for machine in ("x86_64", "AMD64"):
+            with patch.object(audio.sys, "platform", "linux"), patch.object(audio.platform, "machine", return_value=machine):
+                descriptor = audio._decoder_descriptor()
+                self.assertEqual((descriptor.executable, descriptor.archive_bytes, descriptor.archive_sha256),
+                                 (audio.LINUX_DECODER_EXE, audio.LINUX_DECODER_ARCHIVE_BYTES,
+                                  audio.LINUX_DECODER_ARCHIVE_SHA256))
+        for system, machine in (("linux", "aarch64"), ("darwin", "x86_64")):
+            with patch.object(audio.sys, "platform", system), patch.object(audio.platform, "machine", return_value=machine):
+                with self.assertRaisesRegex(ValueError, "native Linux x64"):
+                    audio._decoder_descriptor()
+
+    def test_linux_extraction_pins_executable_mode_and_receipt(self):
+        chmod = Path.chmod
+        modes = []
+
+        def record_mode(path, mode):
+            modes.append((path, mode))
+            return chmod(path, mode)
+
+        with self.linux_archive(), patch.object(audio, "_decoder_platform", return_value="linux-x64"), patch.object(Path, "chmod", record_mode):
+            decoder, receipt = audio._prepare_decoder(self.archive, self.staging)
+            self.assertEqual(decoder, self.staging / "vgmstream-cli")
+            self.assertEqual(decoder.read_bytes(), self.marker)
+            self.assertEqual(set(self.staging.iterdir()), {decoder})
+            self.assertEqual(modes, [(decoder, 0o700)])
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(decoder.stat().st_mode), 0o700)
+            self.assertEqual(receipt, {"name": "vgmstream", "version": audio.DECODER_VERSION,
+                                      "archive_sha256": installer.bridge.sha_file(self.archive),
+                                      "executable_sha256": hashlib.sha256(self.marker).hexdigest()})
+
+    def test_linux_requires_exact_single_plain_member_and_executable_hash(self):
+        cases = ((["../vgmstream-cli"], stat.S_IFREG | 0o755, self.marker),
+                 (["nested/vgmstream-cli"], stat.S_IFREG | 0o755, self.marker),
+                 (["/vgmstream-cli"], stat.S_IFREG | 0o755, self.marker),
+                 (["vgmstream-cli", "extra.so"], stat.S_IFREG | 0o755, self.marker),
+                 (["vgmstream-cli"], stat.S_IFLNK | 0o755, self.marker),
+                 (["vgmstream-cli"], stat.S_IFREG | 0o777, self.marker),
+                 (["vgmstream-cli"], stat.S_IFREG | 0o755, self.marker + b"!"),
+                 (["vgmstream-cli"], stat.S_IFREG | 0o755, b"X" * len(self.marker)))
+        for number, (names, mode, content) in enumerate(cases):
+            with self.subTest(names=names, mode=mode, content=content):
+                destination = self.root / str(number)
+                destination.mkdir()
+                with self.linux_archive(names=names, mode=mode, content=content), patch.object(audio, "_decoder_platform", return_value="linux-x64"):
+                    with self.assertRaises(ValueError):
+                        audio._decoder(self.archive, destination)
+                self.assertTrue(all(path.parent == destination for path in destination.iterdir()))
+        self.assertFalse((self.root / "vgmstream-cli").exists())
+
+    def test_linux_unpinned_archive_and_existing_destination_are_refused(self):
+        with self.linux_archive(), patch.object(audio, "_decoder_platform", return_value="linux-x64"):
+            with patch.object(audio, "LINUX_DECODER_ARCHIVE_SHA256", "0" * 64):
+                with self.assertRaisesRegex(ValueError, "Linux x64 ZIP.*published SHA-256"):
+                    audio._decoder(self.archive, self.staging)
+            self.assertEqual(list(self.staging.iterdir()), [])
+            existing = self.staging / audio.LINUX_DECODER_EXE
+            existing.write_text("existing user bytes")
+            with self.assertRaises(FileExistsError):
+                audio._decoder(self.archive, self.staging)
+            self.assertEqual(existing.read_text(), "existing user bytes")
+
+    def test_frozen_linux_decode_sanitizes_child_loader_environment_only(self):
+        contaminated = {"PATH": "/bundle/bin", "LD_LIBRARY_PATH": "/bundle/lib", "LD_LIBRARY_PATH_ORIG": "/user/lib",
+                        "LD_PRELOAD": "/bundle/inject.so", "PYTHONPATH": "/bundle/python"}
+        with (patch.dict(os.environ, contaminated), patch.object(audio.sys, "_MEIPASS", "/bundle", create=True),
+              patch.object(audio, "_decoder_platform", return_value="linux-x64"),
+              patch.object(audio.subprocess, "run") as process,
+              patch.object(audio, "_external_dll_search", side_effect=AssertionError("Linux must not change Windows DLL search"))):
+            before = dict(os.environ)
+            decoder = self.staging / audio.LINUX_DECODER_EXE
+            audio._decode(decoder, self.staging)
+            self.assertEqual(dict(os.environ), before)
+            command = process.call_args.args[0]
+            options = process.call_args.kwargs
+            self.assertEqual(command, [str(decoder), "-i", "-s", "1", "-o", "decoded.wav", "source.fsb"])
+            self.assertEqual(options["env"], {"PATH": "/usr/bin:/bin", "LANG": "C", "TMPDIR": str(self.staging),
+                                               "TEMP": str(self.staging), "TMP": str(self.staging)})
+            self.assertEqual(options["creationflags"], 0)
+            self.assertEqual(options["timeout"], audio.DECODE_TIMEOUT_SECONDS)
+            self.assertTrue(options["check"])
+
+    def test_windows_decode_retains_minimal_environment_and_search_context(self):
+        with (patch.dict(os.environ, {"SystemRoot": "C:/Windows", "LD_LIBRARY_PATH": "/bundle"}),
+              patch.object(audio, "_decoder_platform", return_value="win-x64"),
+              patch.object(audio.subprocess, "run") as process,
+              patch.object(audio, "_external_dll_search", return_value=audio.nullcontext()) as search):
+            before = dict(os.environ)
+            audio._decode(self.staging / audio.DECODER_EXE, self.staging)
+            search.assert_called_once_with()
+            self.assertEqual(process.call_args.kwargs["env"],
+                             {"SystemRoot": "C:/Windows", "PATH": str(Path("C:/Windows") / "System32"),
+                              "TEMP": str(self.staging), "TMP": str(self.staging)})
+            self.assertEqual(dict(os.environ), before)

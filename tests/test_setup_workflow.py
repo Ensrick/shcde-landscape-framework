@@ -1,6 +1,6 @@
 """Setup failures and updates use original text fixtures, never real game code."""
+from contextlib import chdir
 from pathlib import Path
-import os
 import sys
 import tempfile
 import unittest
@@ -43,7 +43,7 @@ def receipt(package, dependencies):
 class SetupChecks(unittest.TestCase):
     def test_inspection_reuses_connected_store_and_refuses_changed_selection(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             sh1, shc, package = environment(root)
             content = library(root / "existing-store/revisions/fixture", sh1)
             installer.select_revision(root / "existing-store", content)
@@ -60,12 +60,13 @@ class SetupChecks(unittest.TestCase):
 
     def test_detects_all_requirements_and_reports_every_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             sh1, shc, package = environment(root)
             result = workflow.inspect(package, steam_roots=[root])
             self.assertTrue(result["ready"])
-            relative_package = Path(os.path.relpath(package))
-            self.assertTrue(workflow.inspect(relative_package, sh1, shc, steam_roots=[root])["ready"])
+            with chdir(root):
+                relative_package = package.relative_to(root)
+                self.assertTrue(workflow.inspect(relative_package, sh1, shc, steam_roots=[root])["ready"])
             self.assertEqual(len(result["checks"]), 8)
             installer.dependency_path(shc, "SHCDESE.dll").write_text("different fixture build")
             installer.dependency_path(shc, "APIShared.dll").unlink()

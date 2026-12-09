@@ -64,7 +64,7 @@ class ImporterGuiTests(unittest.TestCase):
             busy=False, values={"sh1": Value("C:/fixture/SH1"), "shc": Value("C:/fixture/Crusader"),
                                 "store": Value("C:/fixture/content"), "requirements": Value("C:/fixture/mod.json")},
             profile=Value("All graphics and GUI"), sources=Value(True), status=Value(),
-            window=Mock(), messages=queue.Queue(), start=self.tasks.append,
+            window=Mock(), theme=Mock(), messages=queue.Queue(), start=self.tasks.append,
             log=self.lines.append, progress=Mock(), controls=[(self.control, "readonly")])
         self.app.poll = lambda: self.gui.ImporterWindow.poll(self.app)
         self.app.inspect = lambda args: self.gui.ImporterWindow.inspect(self.app, args)
@@ -184,8 +184,21 @@ class ImporterGuiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             with patch.object(self.gui.core, "default_store", return_value=root / "uncreated-content"):
-                app = self.gui.ImporterWindow(Mock())
+                window = Mock()
+                app = self.gui.ImporterWindow(window)
                 app.log("Read source metadata")
+                bindings = {call.args[0]: call.args[1] for call in window.bind.call_args_list}
+                with patch.object(app, "detect") as detect, patch.object(app, "import_content") as import_content:
+                    bindings["<Alt-d>"](None)
+                    bindings["<Alt-i>"](None)
+                detect.assert_called_once_with()
+                import_content.assert_called_once_with()
+                self.gui.ttk.Entry.return_value.focus_set.assert_called_once_with()
+                resize = self.gui.ttk.Frame.return_value.bind.call_args.args[1]
+                resize(types.SimpleNamespace(width=900))
+                self.gui.ttk.Label.return_value.configure.assert_called_with(wraplength=868)
+                app.close()
+                window.after_cancel.assert_called_once()
             self.assertEqual(list(root.iterdir()), [])
         self.gui.tk.Text.return_value.insert.assert_called_once_with("end", "Read source metadata\n")
 

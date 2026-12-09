@@ -70,6 +70,9 @@ maps, invasions, campaigns, unit appearances or audio playback in Crusader.
 
 ## Gameplay conversion acceptance
 
+See the [map and scenario porting plan](SH1DE_MAP_PORTING.md) for observed
+container families, the source preflight and native acceptance fixtures.
+
 Map conversion needs explicit source/target format readers, version detection,
 validated terrain/object/building/unit mappings and target serialization. Preserve
 the source map, emit a separate converted file and a conversion report, and reject
