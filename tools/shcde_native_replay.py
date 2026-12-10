@@ -447,6 +447,10 @@ def _isolated_working_directory(path):
         kernel.SetErrorMode(old_mode)
 
 
+def _require_windows_x64():
+    need(os.name=="nt" and sizeof(c_void_p)==8, "Native replay requires an isolated Windows x64 worker")
+
+
 def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expected_staged_sha256,working_dir):
     """Replay exact admitted files in one caller-owned isolated process.
 
@@ -456,7 +460,7 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
     No native call can be timed out safely in-process: the owner must assign OS
     memory/CPU/deadline containment before this call and retire the process after it.
     """
-    need(os.name=="nt" and sizeof(c_void_p)==8, "Native replay requires an isolated Windows x64 worker")
+    _require_windows_x64()
     game_root=maps.plain(Path(game_root))
     prepared=prepare_replay(game_root=game_root,source=source,expected_source_sha256=expected_source_sha256,
         staged=staged,expected_staged_sha256=expected_staged_sha256,working_dir=working_dir)

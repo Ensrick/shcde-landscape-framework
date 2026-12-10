@@ -8,6 +8,7 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -217,6 +218,13 @@ class SingletonSeaReplayTests(unittest.TestCase):
                 native.assert_not_called()
             self.assertFalse((root/"output").exists())
 
+    def test_native_replay_still_requires_windows_before_preparing_any_input(self):
+        with patch.object(replay, "os", SimpleNamespace(name="posix")), patch.object(replay, "prepare_replay") as prepare:
+            with self.assertRaisesRegex(ValueError, "requires an isolated Windows x64 worker"):
+                replay.replay_staged_invasion(game_root=None, source=None, expected_source_sha256="a"*64,
+                    staged=None, expected_staged_sha256="b"*64, working_dir=None)
+            prepare.assert_not_called()
+
     def test_direct_worker_orders_sea_before_keep_and_verifies_both_native_outputs(self):
         # Native I/O is replaced; the real worker orchestrator and action paths
         # run. Actual binary profiles/CRC admission live in SeaPlan's own tests.
@@ -230,7 +238,7 @@ class SingletonSeaReplayTests(unittest.TestCase):
                     path=out/name;path.write_bytes(b"synthetic native output")
                     return {"path":str(path),"bytes":path.stat().st_size,"sha256":"c"*64}
                 editor.save.side_effect=save;ticks=Mock();ticks.log=[]
-                with patch.object(replay,"prepare_replay",return_value=admitted),patch.object(replay,"NativeEditor",return_value=editor),patch.object(replay,"_Ticks",return_value=ticks),patch.object(replay,"_isolated_working_directory",side_effect=lambda p:nullcontext()),patch.object(replay.crusader,"read_section",return_value=b"opaque"),patch.object(replay,"active_buildings",return_value=expected),patch.object(replay,"check_saved_ground",return_value=0),patch.object(replay,"check_placement_layers"),patch.object(replay,"check_sea_profile") as verify,patch.object(replay,"_unchanged"):
+                with patch.object(replay,"_require_windows_x64"),patch.object(replay,"prepare_replay",return_value=admitted),patch.object(replay,"NativeEditor",return_value=editor),patch.object(replay,"_Ticks",return_value=ticks),patch.object(replay,"_isolated_working_directory",side_effect=lambda p:nullcontext()),patch.object(replay.crusader,"read_section",return_value=b"opaque"),patch.object(replay,"active_buildings",return_value=expected),patch.object(replay,"check_saved_ground",return_value=0),patch.object(replay,"check_placement_layers"),patch.object(replay,"check_sea_profile") as verify,patch.object(replay,"_unchanged"):
                     result=replay.replay_staged_invasion(game_root=root,source=root/"source.map",expected_source_sha256="a"*64,
                         staged=staged,expected_staged_sha256="b"*64,working_dir=out)
                 self.assertEqual([item["mapper"] for item in result["actions"]],([4]*4 if has_sea else [])+[60]*4)
