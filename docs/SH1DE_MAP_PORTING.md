@@ -138,11 +138,11 @@ own checks.
 ## Stage terrain and placements
 
 `tools/sh1de_stage_invasion.py` prepares one intermediate version 236
-invasion from the audited version 202 source and an empty native 400-tile
-Crusader invasion. It stages both height layers, the supported visual terrain
-types, ordinary starting gold, the source date and the verified objectives in
-one atomic file write. Its receipt includes the keep placement plan for native
-editor replay.
+invasion from the audited version 202 source and an empty native Crusader
+invasion of the same active size. It stages both height layers, supported visual
+terrain types, ordinary starting gold, the source date and verified objectives
+in one atomic file write. Its receipt includes the keep placement plan for
+native editor replay.
 
 ```text
 python tools/sh1de_stage_invasion.py --source source.map --template empty-invasion.map --output prepared.map
@@ -185,14 +185,15 @@ Stronghold clears. The replay allows exactly those differences and checks
 the other six fields against the original. Both converted maps survived
 reopening and reached their authored victory objectives in native play.
 
-Both native editors also authored active-300 controls. Each of three asymmetric
-markers changed one cell in each height layer. Those changes mapped at
-the same +200 coordinate offset and preserved both layers on reopen. The
-stored extents remained 80,400 and 320,800 cells. An active-300 conversion
-prototype preserved the player-one keep's nine records and the original
-gold objective through a fresh Crusader editor reopen. It reached victory
-in native play. The height-only command produced both exact staged layers.
-The full invasion converter still requires a 400-tile input.
+The explicit 300-tile invasion profile supports a dry map with base and dirt
+surfaces and a sole player-one keep. Height markers mapped at the same +200
+coordinate offset. Both editions still store the larger packed extents
+of 80,400 and 320,800 cells. The production conversion preserved the full
+staged visual layer, all nine keep records, 25 source-observed platform cells
+and the original gold objective through a fresh editor reopen. The native
+save set exactly 1,196 zero current-height perimeter cells to 8 and
+preserved all default heights. The reopened map reached victory. Conversion,
+native play and verification took 6.6 seconds with 231 MiB peak job commit.
 
 One installed active-400 version 201 map was saved and reopened in the
 Stronghold editor as version 202. Current height, default height, visual
@@ -213,8 +214,10 @@ Crusader mappings are investigated.
 
 ## Convert and verify a native invasion
 
-Run the source converter with Windows x64 Python using a clean, active
-400-tile Crusader invasion saved by its editor. Select an existing scratch
+Run the source converter with Windows x64 Python using a clean Crusader
+invasion saved by its editor. The default profile is 400 tiles. Append
+`--active-size 300` to the staging or conversion command when both maps
+use the qualified 300-tile profile. Select an existing scratch
 folder and a fresh output path outside the installations and source library.
 
 ```text
@@ -250,27 +253,20 @@ A separate native defeat control retried the same original mission twice
 and left the second mission locked. Stale and duplicate results did not
 advance progress.
 
-These controls cover ordered progression, persisted unlocks and native
-outcomes. An authored clock-start action and February objective survived
-conversion and a fresh editor reopen. In the native simulation check, the
-calendar stayed in January through 2,560 ticks. The same fixture went
-through the stock Crusader briefing and Continue action. Across 149
-same-session observations, simulation time advanced from tick 2 to 13,159
-while the date stayed January 1066 and the February objective remained
-pending. Two directly authored Crusader controls also stayed in January
-through 16,384 ticks each. Native readback marked the clock-start event done
-in the second control, and the February event remained pending in both.
-The unmodified stock Rockhold scenario also remained in January after
-16,384 ticks through the same native loader used by those controls.
-The built-in map flag produced the same result through 15,434 ticks.
-The original authored map also stayed in January through 7,053 ticks
-in the Stronghold engine.
-The windowless full game admitted Rockhold through the normal briefing
-and Continue action. Across 149 observations, time advanced from tick 2
-to 13,105 and population reached 10, while the date remained January
-1181 and the scenario stayed active. The game exited normally after the
-diagnostic timed out. This establishes the same calendar behavior for
-the stock map in the tested launch path.
+The timed invasion prototype preserved the original January 1066 clock-start
+action and February defeat objective through conversion and a fresh editor
+reopen. Earlier runs had a keep only. Crusader advanced simulation ticks
+with the calendar held in January, including in the full game.
+
+The native playback test placed a player-one granary through the normal
+building action. The prototype advanced to February and recorded the
+authored defeat at simulation tick 801. A separate process loaded the
+pre-event save and resumed from tick 513 at tick 514. It recorded the same
+February defeat at tick 913. A matched, directly authored Crusader scenario
+recorded both outcomes at the same ticks. Both saves contained the keep and
+granary. These tests cover the prototype's three-event sequence and the
+native calendar rule for single-player invasions.
+[Crusader manual](https://steamcdn-a.akamaihd.net/steam/apps/40970/manuals/Stronghold_Crusader_HD_Manual_-_English.pdf#page=11)
 
 ## Author and launch a campaign
 

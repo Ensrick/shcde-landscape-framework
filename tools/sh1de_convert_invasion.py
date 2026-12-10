@@ -1,7 +1,7 @@
 """Convert an audited v202 SH1:DE invasion to a native v236 Crusader map.
 
-Use a clean active-400 invasion template and Windows x64 Python. Run under a
-caller-owned memory and CPU guard that contains child processes.
+Use a clean invasion template of the explicitly selected size and Windows x64
+Python. Run under a caller-owned memory and CPU guard that contains child processes.
 The converted output is a verified native editor save for the supported subset,
 with gameplay, rendering and broader map compatibility still unverified.
 """
@@ -71,11 +71,14 @@ def _require_windows():
             "Native invasion conversion requires Windows x64 Python.")
 
 
-def _run_worker(game_root, source, staged, working_dir):
+def _run_worker(game_root, source, staged, working_dir, *, active_size=400):
     worker = Path(__file__).resolve().with_name("shcde_native_replay.py")
     command = [sys.executable, "-I", "-B", str(worker),
                "--game-root", str(game_root), "--source", str(source.path), "--source-sha256", source.sha256,
                "--staged", str(staged.path), "--staged-sha256", staged.sha256, "--working-dir", str(working_dir)]
+    native._require_active_size(active_size)
+    if active_size != 400:
+        command.extend(("--active-size", str(active_size)))
     windows = os.environ.get("SystemRoot", r"C:\Windows")
     environment = {"SystemRoot": windows, "PATH": str(Path(windows) / "System32"),
                    "TEMP": str(working_dir.parent), "TMP": str(working_dir.parent)}
@@ -207,7 +210,10 @@ def _verify_river_receipt(receipt, river_replay, placement_plan):
             "Worker river fresh reopen lacks its qualified focus.")
 
 
-def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=None, river_replay=None):
+def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=None, river_replay=None, active_size=400):
+    native._require_active_size(active_size)
+    size_options = {"active_size": active_size} if active_size != 400 else {}
+    require(active_size != 300 or (sea_replay is None and river_replay is None), "Active-300 publication requires dry terrain.")
     require(sea_replay is None or river_replay is None, "Mixed sea/river publication is not qualified.")
     receipt_path = maps.plain(working_dir / "replay-result.json")
     require(stat.S_ISREG(receipt_path.lstat().st_mode), "Worker receipt is not a regular file.")
@@ -228,8 +234,48 @@ def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=No
     # bounded managed readers. Worker verification additionally covers a fresh
     # native reopen, wall and woodcutter layers, and height normalization.
     objectives._require_invasion(reopened.path, reopened.signature)
-    geometry._target_size(reopened.path, reopened.signature)
-    expected_buildings = native.validate_plan(placement_plan)
+    geometry._target_size(reopened.path, reopened.signature, **size_options)
+    expected_buildings = native.validate_plan(placement_plan, **size_options)
+    if active_size == 300:
+        require(type(receipt.get("active_size")) is int and receipt["active_size"] == 300
+                and type(receipt.get("verified_keep_platform_cells")) is int
+                and receipt["verified_keep_platform_cells"] == 25
+                and json.dumps(receipt.get("keep_platform_observations"), sort_keys=True)
+                == json.dumps(placement_plan.get("keep_platform_observations"), sort_keys=True),
+                "Worker active-300 platform witness differs from the admitted plan.")
+        # Re-derive the observations from the bound original after worker exit;
+        # agreement between two supplied receipts is not sufficient evidence.
+        original_plan = native.plan_placements(source.path, active_size=300)
+        require(original_plan["plan_available"] is True
+                and original_plan["source_sha256"] == source.sha256
+                and tuple(original_plan["source_signature"]) == source.signature
+                and json.dumps(original_plan["keep_platform_observations"], sort_keys=True)
+                == json.dumps(placement_plan["keep_platform_observations"], sort_keys=True),
+                "Active-300 platform observations differ from the pinned source.")
+        native.geometry._target_size(converted.path, converted.signature, active_size=300)
+        for output in (converted, reopened):
+            native.check_keep_platform300(output.path, original_plan)
+            require(native.active_buildings(crusader.read_section(output.path, 4013)) == expected_buildings,
+                    "Active-300 saved buildings differ from the admitted keep.")
+        require(type(receipt.get("normalized_perimeter_cells")) is int
+                and receipt["normalized_perimeter_cells"] == 1196,
+                "Worker active-300 perimeter count differs.")
+        native.check_saved_ground(staged.path, converted.path, reopened.path, active_size=300)
+        operation = placement_plan["native_operations"][0]
+        focus = [operation["native_x"], operation["native_y"]]
+        ticks = receipt.get("ticks")
+        require(isinstance(ticks, list) and len(ticks) == 6
+                and all(isinstance(tick, dict) and tick.get("canaries") is True and tick.get("focus") == focus
+                        and all(type(value) is int for value in tick["focus"]) for tick in ticks),
+                "Worker active-300 ticks differ from the qualified focused cadence.")
+        actions = receipt.get("actions")
+        require(isinstance(actions, list) and len(actions) == 4
+                and all(isinstance(row, dict) for row in actions)
+                and [(row.get("mapper"), row.get("state")) for row in actions] == [(60, state) for state in (1, 2, 2, 3)]
+                and all(type(row.get("mapper")) is int and type(row.get("state")) is int for row in actions),
+                "Worker active-300 actions differ from the admitted keep.")
+    else:
+        require(receipt.get("active_size", 400) == 400, "Worker changed the requested active size.")
     _verify_sea_receipt(receipt, sea_replay, placement_plan)
     _verify_river_receipt(receipt, river_replay, placement_plan)
     if isinstance(sea_replay, dict) and sea_replay.get("kind") == "connected_sea4":
@@ -305,7 +351,7 @@ def _publish(reopened, output, roots, parent_identity, inputs):
                 pass
 
 
-def convert_invasion(source, template, output, *, game_root, scratch_dir, protected_roots=()):
+def convert_invasion(source, template, output, *, game_root, scratch_dir, protected_roots=(), active_size=400):
     """Stage, replay and publish one fresh map from separate source and template files.
 
     The caller owns the existing scratch parent and must run this process under
@@ -314,6 +360,8 @@ def convert_invasion(source, template, output, *, game_root, scratch_dir, protec
     Paths inside the game, its connected library and supplied protected roots
     are read-only. The verified native reopen bytes are published atomically.
     """
+    native._require_active_size(active_size)
+    size_options = {"active_size": active_size} if active_size != 400 else {}
     _require_windows()
     game_root = maps.plain(Path(game_root))
     require(game_root.is_dir(), "Select the Crusader game directory.")
@@ -333,7 +381,7 @@ def convert_invasion(source, template, output, *, game_root, scratch_dir, protec
     with tempfile.TemporaryDirectory(prefix=".sh1de-invasion-", dir=scratch_dir, ignore_cleanup_errors=True) as owned:
         owned = checked_output(Path(owned), (*roots, output))
         staged_path = owned / "staged.map"
-        stage = stage_invasion(input_pin.path, template_pin.path, staged_path, protected_roots=protected)
+        stage = stage_invasion(input_pin.path, template_pin.path, staged_path, protected_roots=protected, **size_options)
         staged = _MapPin.read(staged_path)
         require(stage["native_replay_required"] is True
                 and stage["placement_plan"]["source_sha256"] == input_pin.sha256
@@ -342,15 +390,17 @@ def convert_invasion(source, template, output, *, game_root, scratch_dir, protec
                 and stage["map"]["output_bytes"] == staged.size
                 and stage["map"]["output_sha256"] == staged.sha256,
                 "Staging receipt does not bind the original source, template and stage.")
+        if active_size == 300:
+            require(type(stage.get("active_size")) is int and stage["active_size"] == 300, "Staging did not bind active size 300.")
         input_pin.require_unchanged()
         template_pin.require_unchanged()
 
         working_dir = owned / "replay"
-        _run_worker(game_root, input_pin, staged, working_dir)
+        _run_worker(game_root, input_pin, staged, working_dir, **size_options)
         witnesses = {"sea_replay": stage.get("sea_replay")}
         if "river_replay" in stage:
             witnesses["river_replay"] = stage["river_replay"]
-        reopened, replay = _verify_replay(working_dir, input_pin, staged, stage["placement_plan"], **witnesses)
+        reopened, replay = _verify_replay(working_dir, input_pin, staged, stage["placement_plan"], **witnesses, **size_options)
         result = {key: value for key, value in replay.items() if key not in ("converted", "reopened", "result_file")}
         result.update({"output_written": True, "template_sha256": template_pin.sha256,
                        "map": {"output": str(output), "output_sha256": reopened.sha256, "output_bytes": reopened.size}})
@@ -364,6 +414,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("source", "template", "output", "game-root", "scratch-dir"):
         parser.add_argument("--" + flag, type=Path, required=True)
+    parser.add_argument("--active-size", type=int, choices=(300, 400), default=400)
     args = parser.parse_args(argv)
     try:
         _require_windows()
@@ -372,7 +423,7 @@ def main(argv=None):
         for game in games.get("shcde", ()):
             protected.extend(installation_roots(shc_root=Path(game)))
         result = convert_invasion(args.source, args.template, args.output, game_root=args.game_root,
-                                  scratch_dir=args.scratch_dir, protected_roots=protected)
+                                  scratch_dir=args.scratch_dir, protected_roots=protected, active_size=args.active_size)
     except (ValueError, OSError) as error:
         print(json.dumps({"error": str(error), "output_written": False}))
         return 1

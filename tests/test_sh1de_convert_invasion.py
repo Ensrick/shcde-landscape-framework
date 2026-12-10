@@ -27,18 +27,18 @@ def singleton_sea():
             "target": {"x": 373, "y": 433, "ordinal": 186084}}
 
 
-def native_map(buildings, *, changed_gold=False):
+def native_map(buildings, *, changed_gold=False, active_size=400):
     table = bytearray(4000 * 812)
     for index, row in enumerate(buildings):
         offset = index * 812
         struct.pack_into("<HH", table, offset + 0xD0, 2, row["type"])
         struct.pack_into("<H", table, offset + 0xD6, row["owner"])
         struct.pack_into("<HH", table, offset + 0xEE, row["x"], row["y"])
-    entries = [(1050, 0, struct.pack("<I", 400)), (4013, 0, bytes(table))]
+    entries = [(1050, 0, struct.pack("<I", active_size)), (4013, 0, bytes(table))]
     for identity in (1056, 1057, 1058, 1062, 1063, 3037):
         marker = 0xAE if changed_gold and identity == 1058 else identity % 255
         entries.append((identity, 0, bytes((marker,))))
-    data, _ = fixture(entries, sixth=bytes(80) + struct.pack("<I", 400))
+    data, _ = fixture(entries, sixth=bytes(80) + struct.pack("<I", active_size))
     offset = 4
     for _ in range(4):
         offset += 4 + struct.unpack_from("<I", data, offset)[0]
@@ -335,6 +335,79 @@ class ConvertInvasionTests(unittest.TestCase):
         bad=deepcopy(river_test_plan("single").as_dict());bad["shape"]="L5"
         with self.assertRaisesRegex(ValueError,"Unsupported river shape"):
             convert._verify_river_receipt({},bad,{"native_operations":[{"mapper":60}]})
+
+
+class Active300PublicationTests(unittest.TestCase):
+    def test_exact_receipt_and_source_observations_bind_both_outputs_before_publication(self):
+        from test_shcde_native_replay import plan
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            source_path = root / "source.map"
+            staged_path = root / "staged.map"
+            source_path.write_bytes(b"synthetic original")
+            staged_path.write_bytes(native_map([], active_size=300))
+            working = root / "worker"
+            working.mkdir()
+            source = convert._MapPin.read(source_path)
+            staged = convert._MapPin.read(staged_path)
+            candidate = plan()
+            observations = [{"source_x": 222, "channel1006": 8}]
+            candidate.update(active_size=300, source_sha256=source.sha256, source_signature=source.signature,
+                             keep_platform_observations=observations)
+            rows = {}
+            for name in ("converted", "reopened"):
+                output = working / (name + ".map")
+                output.write_bytes(native_map(candidate["expected_target_buildings"], active_size=300))
+                pin = convert._MapPin.read(output)
+                rows[name] = {"path": str(output), "bytes": pin.size, "sha256": pin.sha256}
+            receipt = dict(native_replay_verified=True, inputs_unchanged=True, requires_process_retirement=True,
+                source_sha256=source.sha256, staged_sha256=staged.sha256, native_sha256=convert.native.NATIVE_SHA256,
+                **rows, verified_buildings=9, active_size=300, verified_keep_platform_cells=25,
+                keep_platform_observations=observations, normalized_perimeter_cells=1196,
+                actions=[dict(mapper=60, state=state, result=-1) for state in (1, 2, 2, 3)],
+                ticks=[dict(canaries=True, focus=[418, 379]) for _ in range(6)],
+                gameplay_verified=False, rendering_verified=False, full_conversion_verified=False)
+            receipt_path = working / "replay-result.json"
+            def save_receipt(value):
+                receipt_path.write_text(json.dumps(value), encoding="utf8")
+            save_receipt(receipt)
+            with patch.object(convert.native, "plan_placements", return_value=candidate), \
+                 patch.object(convert.native, "check_keep_platform300") as platform, \
+                 patch.object(convert.native, "check_saved_ground", return_value=1196):
+                reopened, result = convert._verify_replay(working, source, staged, candidate, active_size=300)
+                self.assertEqual(reopened.path, working / "reopened.map")
+                self.assertEqual(platform.call_count, 2)
+                for mutation in ("size", "count", "observation", "focus", "cadence", "action"):
+                    invalid = deepcopy(receipt)
+                    if mutation == "size": invalid["active_size"] = 400
+                    elif mutation == "count": invalid["verified_keep_platform_cells"] = True
+                    elif mutation == "observation": invalid["keep_platform_observations"][0]["channel1006"] = 10
+                    elif mutation == "focus": invalid["ticks"][0]["focus"][0] += 1
+                    elif mutation == "cadence": invalid["ticks"].pop()
+                    else: invalid["actions"][0]["mapper"] = 4
+                    save_receipt(invalid)
+                    with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                        convert._verify_replay(working, source, staged, candidate, active_size=300)
+                save_receipt(receipt)
+                platform.side_effect = ValueError("actual platform drift")
+                with self.assertRaisesRegex(ValueError, "actual platform drift"):
+                    convert._verify_replay(working, source, staged, candidate, active_size=300)
+
+    def test_cli_routes_size_only_when_explicitly_selected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            source = type("Pin", (), {"path": root / "source.map", "sha256": "a" * 64})()
+            staged = type("Pin", (), {"path": root / "staged.map", "sha256": "b" * 64})()
+            for size in (400, 300):
+                working = root / str(size) / "worker"
+                working.parent.mkdir()
+                with patch.object(convert.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as launch:
+                    convert._run_worker(root, source, staged, working, active_size=size)
+                command = launch.call_args.args[0]
+                self.assertEqual("--active-size" in command, size == 300)
+                if size == 300:
+                    self.assertEqual(command[-2:], ["--active-size", "300"])
+                self.assertEqual(launch.call_args.kwargs["timeout"], 60)
 
 
 if __name__ == "__main__":

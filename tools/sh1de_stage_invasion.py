@@ -1,6 +1,6 @@
 """Prepare a verified invasion map and placement plan for native replay.
 
-Use a clean native 400-tile Crusader invasion as the target. The generated map
+Use a clean native Crusader invasion with the explicitly selected active size. The generated map
 contains the qualified height, visual terrain, starting gold and objective
 layers. Apply the emitted terrain and placement replay in Crusader before gameplay testing.
 """
@@ -64,20 +64,25 @@ def _stage_stonewall_surface(template, heights, visual_types, placement_plan):
     return resets
 
 
-def stage_invasion(source, template, output, *, protected_roots=()):
+def stage_invasion(source, template, output, *, protected_roots=(), active_size=400):
     """Publish one new intermediate map for a separately validated native replay.
 
     Inputs must stay fixed through preparation and writing. No live-game
     paths are written. The caller provides a clean native invasion template
     and owns the execution and verification of the returned placement steps.
     """
+    if type(active_size) is not int or active_size not in (300, 400):
+        raise ValueError("Invasion conversion supports only active sizes 300 and 400.")
+    size_options = {"active_size": active_size} if active_size != 400 else {}
     source = maps.plain(Path(source))
     template = maps.plain(Path(template))
     if any(Path(path).suffix.casefold() != ".map" for path in (source, template, output)):
         raise ValueError("Select separate source, target template and output .map files.")
-    physical = terrain.inspect_physical_terrain(source)
+    physical = terrain.inspect_physical_terrain(source, **size_options)
     sea = None
     river = None
+    if active_size == 300 and not physical["admitted"]:
+        raise terrain.PhysicalTerrainAdmissionError(physical)
     if not physical["admitted"]:
         # Choose one typed family; mixed water and other exclusions never fall
         # through to a different planner or a visual-only conversion.
@@ -92,17 +97,20 @@ def stage_invasion(source, template, output, *, protected_roots=()):
                 raise ValueError("The source changed during river placement preparation.")
         else:
             raise terrain.PhysicalTerrainAdmissionError(physical)
-    entities = plan_placements(source)
+    entities = plan_placements(source, **size_options)
     if not entities["plan_available"]:
         raise ValueError(entities["reason"])
+
+    if active_size == 300 and [op["mapper"] for op in entities["native_operations"]] != [60]:
+        raise ValueError("Active-300 replay supports only the player-one keep.")
 
     if sea is not None and (entities["recognized_woodcutters"] or entities["recognized_stonewalls"]):
         raise ValueError("Sea replay is qualified only with the player-one keep placement.")
     if river is not None and (entities["recognized_woodcutters"] or entities["recognized_stonewalls"]):
         raise ValueError("River replay is qualified only with the player-one keep placement.")
 
-    heights, height_info, source_signature, target_signature = height.prepare_heights(source, template)
-    land, land_info = terrain.prepare_terrain(source, template)
+    heights, height_info, source_signature, target_signature = height.prepare_heights(source, template, **size_options)
+    land, land_info = terrain.prepare_terrain(source, template, **size_options)
     events, event_info, event_source, event_target = objectives.prepare_objectives(
         source, template, include_starting_gold=True, preserve_start_date=True)
     if (physical["source_signature"] != source_signature
@@ -155,6 +163,8 @@ def stage_invasion(source, template, output, *, protected_roots=()):
               "objectives": event_info, "placement_plan": entities,
               "native_surface_resets": surface_resets,
               "native_replay_required": True, "gameplay_verified": False}
+    if active_size == 300:
+        result["active_size"] = 300
     if sea is not None:
         result["sea_replay"] = sea.as_dict()
     if river is not None:
@@ -170,13 +180,14 @@ def main(argv=None):
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--template", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--active-size", type=int, choices=(300, 400), default=400)
     args = parser.parse_args(argv)
     try:
         games = discover_installs()
         roots = [Path(path) for path in games.get("sh1de", ())]
         for path in games.get("shcde", ()):
             roots.extend(protected_roots(shc_root=Path(path)))
-        receipt = stage_invasion(args.source, args.template, args.output, protected_roots=roots)
+        receipt = stage_invasion(args.source, args.template, args.output, protected_roots=roots, active_size=args.active_size)
     except (ValueError, OSError) as error:
         print(json.dumps({"error": str(error), "output_written": False}))
         return 1

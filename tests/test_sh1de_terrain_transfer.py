@@ -24,6 +24,7 @@ from test_sh1de_map_inventory import fixture as source_fixture
 from test_sh1de_map_payload import compressed
 from sh1de_map_payload import SectionReader
 from test_shcde_map_rewrite import fixture as target_fixture, changed
+from test_sh1de_river_plan import frame_bytes
 
 
 SOURCE_CELLS = 80400
@@ -417,5 +418,147 @@ class PhysicalTerrainAdmissionTests(unittest.TestCase):
         self.assertEqual(set(self.root.iterdir()), {self.source, template})
         self.assert_pure(before)
 
+
+class Terrain300Tests(unittest.TestCase):
+    """Explicit300 clipping keeps fixed storage and the default400 contract."""
+    @classmethod
+    def setUpClass(cls):
+        visual = bytearray(SOURCE_CELLS)
+        for ordinal in (0, 32418, 52484, SOURCE_CELLS - 1):
+            visual[ordinal] = 2
+        cls.visual = bytes(visual)
+        cls.physical = struct.pack("<I", 32768) * SOURCE_CELLS
+        cls.target_visual = b"\x07" * TARGET_CELLS
+        cls.source_bytes = cls.source_map()
+        cls.template_bytes = cls.target_map()
+
+    @classmethod
+    def source_map(cls, *, visual=None, physical=None, active=300):
+        return frame_bytes({1003: cls.physical if physical is None else physical,
+                            1037: cls.visual if visual is None else visual}, active=active)
+
+    @classmethod
+    def target_map(cls, *, visual=None, active=300, header_active=300):
+        return frame_bytes({1003: struct.pack("<I", 32768) * TARGET_CELLS,
+                            1037: cls.target_visual if visual is None else visual},
+                           target=True, active=active, header_active=header_active)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.source, self.template, self.output = (self.root / name for name in ("source.map", "template.map", "output.map"))
+        self.source.write_bytes(self.source_bytes)
+        self.template.write_bytes(self.template_bytes)
+
+    def test_centered300_copies45300_cells_and_preserves275500_outer_cells(self):
+        source = bytes((0, 2)) * (SOURCE_CELLS // 2)
+        target = bytes((i * 13 + 7) & 255 for i in range(TARGET_CELLS))
+        result = terrain.convert_terrain_layer(source, target, active_size=300)
+        source_starts, start = [], 0
+        for row in range(400):
+            source_starts.append(start)
+            start += row_width(400, row)
+        target_start = transferred = preserved = 0
+        for row in range(800):
+            width = row_width(800, row)
+            before, after = target[target_start:target_start + width], result[target_start:target_start + width]
+            if 250 <= row < 550:
+                active_width = row_width(300, row - 250)
+                source_y = row - 200
+                source_start = source_starts[source_y] + (row_width(400, source_y) - active_width) // 2
+                pad = (width - active_width) // 2
+                self.assertEqual(after[pad:pad + active_width], source[source_start:source_start + active_width])
+                self.assertEqual(after[:pad], before[:pad])
+                self.assertEqual(after[pad + active_width:], before[pad + active_width:])
+                transferred += active_width
+                preserved += width - active_width
+            else:
+                self.assertEqual(after, before)
+                preserved += width
+            target_start += width
+        self.assertEqual((len(result), transferred, preserved), (TARGET_CELLS, 45300, 275500))
+        self.assertEqual(source, bytes((0, 2)) * (SOURCE_CELLS // 2))
+        self.assertEqual(terrain.convert_terrain_layer(source, target),
+                         terrain.convert_terrain_layer(source, target, active_size=400))
+
+    def test_size_is_explicit_strict_and300_visual_domain_applies_to_all_storage(self):
+        for unsupported in (1, 16, 64, 255):
+            values = bytes((unsupported,)) + bytes(SOURCE_CELLS - 1)
+            with self.subTest(outside_active_word=unsupported), self.assertRaises(ValueError):
+                terrain.convert_terrain_layer(values, self.target_visual, active_size=300)
+        for active in (160, 200, 301, True, False, 300.0, "300", None):
+            with self.subTest(active=active), self.assertRaises(ValueError):
+                terrain.convert_terrain_layer(self.visual, self.target_visual, active_size=active)
+        for active in (True, 160, 200):
+            for operation in (terrain.prepare_terrain, inspect_physical_terrain, require_physical_terrain_admission, terrain.transfer_terrain):
+                with self.subTest(active=active, operation=operation.__name__), self.assertRaises(ValueError):
+                    if operation is terrain.prepare_terrain:
+                        operation(self.source, self.template, active_size=active)
+                    elif operation is terrain.transfer_terrain:
+                        operation(self.source, self.template, self.output, active_size=active)
+                    else:
+                        operation(self.source, active_size=active)
+                self.assertFalse(self.output.exists())
+        with self.assertRaises(ValueError):
+            terrain.prepare_terrain(self.source, self.template)
+        self.assertEqual(self.source.read_bytes(), self.source_bytes)
+        self.assertEqual(self.template.read_bytes(), self.template_bytes)
+
+    def test_prepare_and_transaction_bind300_and_preserve_other_stored_sections(self):
+        prepared, metadata = terrain.prepare_terrain(self.source, self.template, active_size=300)
+        self.assertEqual(set(prepared), {3037})
+        self.assertEqual((metadata["active_size"], metadata["transferred_cells"], metadata["outer_target_cells_preserved"]),
+                         (300, 45300, 275500))
+        self.assertEqual(metadata["source_signature"], inventory.signature(self.source.lstat()))
+        self.assertEqual(metadata["target_signature"], inventory.signature(self.template.lstat()))
+        self.assertFalse(self.output.exists())
+        result = terrain.transfer_terrain(self.source, self.template, self.output, active_size=300)
+        self.assertEqual(result["map"]["replaced_sections"], [3037])
+        self.assertEqual(rewrite.read_section(self.output, 3037), prepared[3037])
+        before, after = section(self.template_bytes, 3003, True), section(self.output.read_bytes(), 3003, True)
+        self.assertEqual(self.template_bytes[before["absolute_offset"]:before["absolute_offset"] + before["stored_bytes"]],
+                         self.output.read_bytes()[after["absolute_offset"]:after["absolute_offset"] + after["stored_bytes"]])
+        self.assertEqual(self.source.read_bytes(), self.source_bytes)
+        self.assertEqual(self.template.read_bytes(), self.template_bytes)
+        self.assertEqual(list(self.root.rglob(".shc-rewrite-*")), [])
+
+    def test_physical_exclusions_still_scan80400_even_outside_active300(self):
+        for word, name in ((1, "sea"), (1 << 20, "river"), (128, "impassable_bit_0x80")):
+            physical = bytearray(self.physical)
+            struct.pack_into("<I", physical, 0, word)
+            before = self.source_map(physical=bytes(physical))
+            self.source.write_bytes(before)
+            with self.subTest(name=name):
+                report = inspect_physical_terrain(self.source, active_size=300)
+                self.assertEqual((report["active_size"], report["examined_cells"]), (300, SOURCE_CELLS))
+                self.assertEqual(report["refusal_names"], [name])
+                self.assertEqual(report["unsupported_feature_counts"][name], 1)
+                with self.assertRaises(PhysicalTerrainAdmissionError):
+                    require_physical_terrain_admission(self.source, active_size=300)
+                self.assertEqual(self.source.read_bytes(), before)
+        self.assertFalse(self.output.exists())
+
+    def test_300_keeps_full_crc_extents_and_matching_raw_header_dimensions(self):
+        for identity, operation in ((1037, terrain.prepare_terrain), (1003, inspect_physical_terrain)):
+            info = section(self.source_bytes, identity)
+            at = info["absolute_offset"] + 8
+            invalid = changed(self.source_bytes, at, struct.unpack_from("<I", self.source_bytes, at)[0] ^ 1)
+            self.source.write_bytes(invalid)
+            with self.subTest(crc_section=identity), self.assertRaises(ValueError):
+                operation(self.source, self.template, active_size=300) if identity == 1037 else operation(self.source, active_size=300)
+        for before, operation in ((self.source_map(visual=bytes(45300)), terrain.prepare_terrain),
+                                  (self.source_map(physical=struct.pack("<I", 32768) * 45300), inspect_physical_terrain)):
+            self.source.write_bytes(before)
+            with self.subTest(operation=operation.__name__), self.assertRaises(ValueError):
+                operation(self.source, self.template, active_size=300) if operation is terrain.prepare_terrain else operation(self.source, active_size=300)
+        self.source.write_bytes(self.source_bytes)
+        for target in (self.target_map(active=400), self.target_map(header_active=400), self.target_map(visual=bytes(45300))):
+            self.template.write_bytes(target)
+            with self.assertRaises(ValueError):
+                terrain.prepare_terrain(self.source, self.template, active_size=300)
+            self.assertEqual(self.template.read_bytes(), target)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(self.root.rglob(".shc-rewrite-*")), [])
 if __name__ == "__main__":
     unittest.main()

@@ -27,9 +27,9 @@ def plan():
                 "guarded_editor_tick_after_each":True}]}
 
 
-def invasion_map():
-    sixth=bytearray(112);struct.pack_into("<I",sixth,80,400)
-    data,_=fixture([(1050,0,struct.pack("<I",400))],sixth=bytes(sixth))
+def invasion_map(active_size=400):
+    sixth=bytearray(112);struct.pack_into("<I",sixth,80,active_size)
+    data,_=fixture([(1050,0,struct.pack("<I",active_size))],sixth=bytes(sixth))
     position=4
     for _ in range(4):
         position+=4+struct.unpack_from("<I",data,position)[0]
@@ -399,3 +399,137 @@ class RiverReplayTests(unittest.TestCase):
                 self.assertEqual(result["river_replay"],river.as_dict());self.assertIsNone(result["sea_replay"])
                 self.assertEqual([call.args[0] for call in verify.call_args_list],[out/"converted.map",out/"reopened.map"])
                 sea.assert_not_called()
+
+
+class Active300ReplayTests(unittest.TestCase):
+    def test_explicit_size_binds_the_centered_diamond_and_keep_only_plan(self):
+        candidate = plan()
+        candidate["active_size"] = 300
+        self.assertEqual(sum(replay.validate_plan(candidate, active_size=300).values()), 9)
+        # Same storage coordinates, but the selected active diamond is smaller.
+        replay._active_coordinate(400, 200)
+        with self.assertRaises(ValueError):
+            replay._active_coordinate(400, 200, active_size=300)
+        for size in (True, 160, 200, 301):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                replay.validate_plan(candidate, active_size=size)
+        candidate["native_operations"].append(dict(candidate["native_operations"][0], mapper=51))
+        with self.assertRaisesRegex(ValueError, "only the player-one keep"):
+            replay.validate_plan(candidate, active_size=300)
+
+    def test_exact_camera_operands_and_focused_ticks_keep_the_original_budget(self):
+        call = Mock(return_value=0)
+        editor = Mock()
+        editor.bind.return_value = call
+        ticks = replay._Ticks(editor, active_size=300)
+        ticks.run("settle", focus=(418, 379))
+        values = dict(zip(replay._TICK_ORDER, call.call_args.args))
+        self.assertEqual([values[key] for key in ("screenCentrePosX", "screenCentrePosY",
+                         "scrBoundsLeft", "scrBoundsRight", "scrBoundsTop", "scrBoundsBottom")],
+                         [188, 152, 88, 100, 131, 218])
+        self.assertEqual((values["mouseOverX"], values["mouseOverY"]), (418, 379))
+        ticks.run("asymmetric", focus=(373, 433))
+        values = dict(zip(replay._TICK_ORDER, call.call_args.args))
+        self.assertEqual([values[key] for key in ("screenCentrePosX", "screenCentrePosY",
+                         "scrBoundsLeft", "scrBoundsRight", "scrBoundsTop", "scrBoundsBottom")],
+                         [90, 143, 39, 51, 140, 227])
+        with self.assertRaisesRegex(ValueError, "require the admitted keep focus"):
+            ticks.run("unfocused")
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(ticks.tick_limit, 13)
+        ticks.log *= 7
+        with self.assertRaisesRegex(ValueError, "budget"):
+            ticks.run("too-many", focus=(418, 379))
+
+    def test_native_save_uses_selected_size_center_without_overwriting(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            editor = object.__new__(replay.NativeEditor)
+            editor.active_size = 300
+            editor.root = root
+            editor.drafts = root / "drafts"
+            editor.drafts.mkdir()
+            data = invasion_map(300)
+            def save(argument, length, *operands):
+                self.assertEqual(operands, (150, 150, -1, -1, 0, 0, 1))
+                Path(argument[:length].decode("utf-16-le")).write_bytes(data)
+                return 1
+            editor.save_map = Mock(side_effect=save)
+            editor.save("converted.map")
+            self.assertEqual((root / "converted.map").read_bytes(), data)
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                editor.save("converted.map")
+            self.assertEqual(editor.save_map.call_count, 1)
+
+    def test_perimeter_is_exact_zero_to_eight_independently_of_default_heights(self):
+        perimeter = set()
+        for row in range(300):
+            width = 2 * min(row + 1, 300 - row)
+            start = replay.geometry.crusader_cell_ordinal(400 - width // 2, row + 250)
+            perimeter.update((start, start + 1, start + width - 2, start + width - 1))
+        self.assertEqual(len(perimeter), 1196)
+        before = bytearray([8]) * 320800
+        defaults = bytearray(before)
+        for number, index in enumerate(sorted(perimeter)):
+            before[index] = 0
+            defaults[index] = 8 + number % 5
+        after = bytes([8]) * 320800
+        table = {("staged", 3005): bytes(before), ("saved", 3005): after, ("reopened", 3005): after}
+        table.update({(path, 3045): bytes(defaults) for path in ("staged", "saved", "reopened")})
+        with patch.object(replay.crusader, "read_section", side_effect=lambda path, section: table[path, section]):
+            self.assertEqual(replay.check_saved_ground("staged", "saved", "reopened", active_size=300), 1196)
+            with self.assertRaisesRegex(ValueError, "beyond"):
+                replay.check_saved_ground("staged", "saved", "reopened")
+            changed = bytearray(after)
+            changed[min(perimeter)] = 0
+            table["saved", 3005] = table["reopened", 3005] = bytes(changed)
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                replay.check_saved_ground("staged", "saved", "reopened", active_size=300)
+            table["saved", 3005] = table["reopened", 3005] = after
+            changed = bytearray(after)
+            changed[replay.geometry.crusader_cell_ordinal(400, 400)] = 9
+            table["saved", 3005] = table["reopened", 3005] = bytes(changed)
+            with self.assertRaisesRegex(ValueError, "beyond"):
+                replay.check_saved_ground("staged", "saved", "reopened", active_size=300)
+
+    def test_worker_checks_both_platforms_and_records_six_focused_ticks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            out = root / "owned"
+            staged = root / "staged.map"
+            staged.write_bytes(b"synthetic stage")
+            candidate = plan()
+            candidate.update(active_size=300, keep_platform_observations=[{"source_x": 222, "channel1006": 8}])
+            expected = replay.validate_plan(candidate, active_size=300)
+            admitted = {"working_dir": out, "native": {}, "source": {}, "staged": {"path": str(staged)},
+                        "plan": candidate, "expected": expected, "sea": None}
+            editor = Mock()
+            editor.start_action.return_value = 60
+            editor.action.return_value = -1
+            def save(name):
+                path = out / name
+                path.write_bytes(b"synthetic native output")
+                return {"path": str(path), "bytes": path.stat().st_size, "sha256": "c" * 64}
+            editor.save.side_effect = save
+            ticks = Mock()
+            ticks.log = []
+            ticks.run.side_effect = lambda label, **kwargs: ticks.log.append(
+                {"label": label, "canaries": True, "focus": list(kwargs["focus"])})
+            with patch.object(replay, "_require_windows_x64"), patch.object(replay, "prepare_replay", return_value=admitted), \
+                 patch.object(replay, "NativeEditor", return_value=editor) as constructor, \
+                 patch.object(replay, "_Ticks", return_value=ticks), \
+                 patch.object(replay, "_isolated_working_directory", side_effect=lambda path: nullcontext()), \
+                 patch.object(replay.crusader, "read_section", return_value=b"opaque"), \
+                 patch.object(replay, "active_buildings", return_value=expected), \
+                 patch.object(replay, "check_saved_ground", return_value=1196), \
+                 patch.object(replay, "check_placement_layers"), patch.object(replay, "check_keep_platform300") as verify, \
+                 patch.object(replay, "_unchanged"):
+                result = replay.replay_staged_invasion(game_root=root, source=root / "source.map",
+                    expected_source_sha256="a" * 64, staged=staged, expected_staged_sha256="b" * 64,
+                    working_dir=out, active_size=300)
+            constructor.assert_called_once_with(root, out, active_size=300)
+            self.assertEqual([call.args[0] for call in verify.call_args_list], [out / "converted.map", out / "reopened.map"])
+            self.assertEqual([row["focus"] for row in result["ticks"]], [[418, 379]] * 6)
+            self.assertEqual(result["verified_keep_platform_cells"], 25)
+            self.assertEqual(result["active_size"], 300)
+            self.assertFalse(result["gameplay_verified"])

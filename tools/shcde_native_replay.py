@@ -5,7 +5,8 @@ with a fresh owned working directory, and retire that process on success or erro
 The DLL is process-lifetime state: no safe unload/reuse is claimed. Internal tick
 budgets cannot interrupt a stuck native call; the external owner must contain it.
 Importing this module performs no native load, subprocess, file write or network I/O.
-Only v202 source, v236/tag4036 target, active400 and scenario/subtype(3,1) qualify.
+Only v202 source, v236/tag4036 target and scenario/subtype(3,1) qualify.
+Active400 is the default. Explicit active300 supports only a dry player-one keep.
 Supported plans are keep60, optional single woodcutter51 and isolated stonewall25.
 An exact singleton, horizontal straight3 or measured L5 may precede a sole keep60.
 One river center or a horizontal straight3 may precede the same sole keep.
@@ -31,7 +32,7 @@ if __name__ == "__main__":
 import sh1de_map_inventory as maps
 import sh1de_gold_objectives as objectives
 import sh1de_height_transfer as geometry
-from sh1de_keep_plan import plan_placements
+from sh1de_keep_plan import plan_placements, check_keep_platform300
 # Keep the existing worker validation call names for callers that replace pure
 # validation. The dispatchers preserve singleton behavior and add connected plans.
 from sh1de_sea_plan import (SeaPlan, ConnectedSeaPlan, prepare_sea_replay as prepare_sea,
@@ -84,19 +85,29 @@ def _native_pin(game_root):
     return pin
 
 
-def _active_coordinate(x,y):
+def _require_active_size(active_size):
+    need(type(active_size) is int and active_size in (300, 400),
+         "Invasion replay supports only active sizes 300 and 400")
+
+
+def _active_coordinate(x, y, *, active_size=400):
+    _require_active_size(active_size)
     need(type(x) is int and type(y) is int, "Placement coordinates must be integers")
-    xx,yy=x-200,y-200
-    need(0<=yy<400, "Placement is outside the active400 source domain")
-    width=2*(yy+1) if yy<200 else 2*(400-yy)
-    need(200-width//2<=xx<200+width//2, "Placement is outside the active diamond")
-    return geometry.crusader_cell_ordinal(x,y)
+    margin = (800 - active_size) // 2
+    row = y - margin
+    need(0 <= row < active_size, "Placement is outside the selected active domain")
+    width = 2 * min(row + 1, active_size - row)
+    need(400 - width // 2 <= x < 400 + width // 2, "Placement is outside the active diamond")
+    return geometry.crusader_cell_ordinal(x, y)
 
 
-def validate_plan(plan):
+def validate_plan(plan, *, active_size=400):
     """Pure fail-closed validation of the current original-invasion operation shape."""
     need(isinstance(plan,dict) and plan.get("plan_available") is True and plan.get("native_replay_required") is True,
          "A qualified original placement plan is required")
+    _require_active_size(active_size)
+    if active_size == 300:
+        need(type(plan.get("active_size")) is int and plan["active_size"] == 300, "Missing active-300 placement witness")
     operations=plan.get("native_operations")
     need(isinstance(operations,list) and 1<=len(operations)<=3, "Unsupported placement operation count")
     fields={"mapper","player","native_x","native_y","brush_size","in_game_not_editor","constructing_only","mouse_states","guarded_editor_tick_after_each"}
@@ -107,8 +118,9 @@ def validate_plan(plan):
         need(op["in_game_not_editor"] is False and op["constructing_only"] is False
              and op["guarded_editor_tick_after_each"] is True
              and op["mouse_states"]==[1,2,2,3] and all(type(x) is int for x in op["mouse_states"]), "Unsupported editor action semantics")
-        _active_coordinate(op["native_x"],op["native_y"])
+        _active_coordinate(op["native_x"],op["native_y"], active_size=active_size)
     mappers=[x["mapper"] for x in operations]
+    need(active_size != 300 or mappers == [60], "Active-300 replay supports only the player-one keep")
     need(mappers in ([60],[60,51],[60,25],[60,51,25]), "Only the audited original keep/woodcutter/wall order is supported")
     need(len(plan.get("recognized_woodcutters",[]))==mappers.count(51)
          and len(plan.get("recognized_stonewalls",[]))==mappers.count(25), "Plan diagnostics disagree with operations")
@@ -118,7 +130,7 @@ def validate_plan(plan):
     for row in rows:
         need(isinstance(row,dict) and set(row)=={"type","owner","x","y"}
              and all(type(row[k]) is int for k in row) and row["owner"]==1, "Invalid expected building identity")
-        _active_coordinate(row["x"],row["y"])
+        _active_coordinate(row["x"],row["y"], active_size=active_size)
         expected[row["type"],row["owner"],row["x"],row["y"]]+=1
     kinds=Counter(row["type"] for row in rows)
     need(kinds==Counter({40:1,71:1,72:1,73:1,55:1,10:4,**({3:1} if 51 in mappers else {})}), "Unsupported building kinds")
@@ -139,8 +151,10 @@ def active_buildings(data):
     return rows
 
 
-def prepare_replay(*,game_root,source,expected_source_sha256,staged,expected_staged_sha256,working_dir):
+def prepare_replay(*,game_root,source,expected_source_sha256,staged,expected_staged_sha256,working_dir,active_size=400):
     """Read/validate exact inputs only; no directory creation or native load."""
+    _require_active_size(active_size)
+    size_options = {"active_size": active_size} if active_size != 400 else {}
     for digest in (expected_source_sha256,expected_staged_sha256):
         need(type(digest) is str and len(digest)==64 and all(c in "0123456789abcdef" for c in digest),
              "Both admitted input SHA-256 pins are mandatory")
@@ -151,21 +165,31 @@ def prepare_replay(*,game_root,source,expected_source_sha256,staged,expected_sta
     need(source.suffix.casefold()==staged.suffix.casefold()==".map", "Only separate original invasion .map files qualify")
     objectives._require_invasion(source,source_pin["signature"])
     objectives._require_invasion(staged,staged_pin["signature"])
-    geometry._target_size(staged,staged_pin["signature"])
+    geometry._target_size(staged,staged_pin["signature"], **size_options)
     with source.open("rb") as stream:
         layout=maps.inspect_stream(stream,source_pin["bytes"])
         need(layout["directory_version"]==202, "Unsupported source invasion version")
-        # Source geometry is the audited raw1050=400 plus fixed layer extents
+        # Source geometry is the selected raw1050 size plus fixed layer extents
         # checked by plan_placements. Its preamble is NOT the v236 target layout.
-    plan=plan_placements(source)
+    plan=plan_placements(source, **size_options)
     need(plan["source_sha256"]==expected_source_sha256, "Source changed during plan preparation")
-    expected=validate_plan(plan)
+    expected=validate_plan(plan, **size_options)
     # Recompute the source terrain plan against the exact staged reset rather
     # than trusting a receipt or accepting an arbitrary water bypass flag.
-    physical=terrain.inspect_physical_terrain(source)
+    physical=terrain.inspect_physical_terrain(source, **size_options)
     sea=None
     river=None
-    if physical["unsupported_feature_counts"]["river"]:
+    if active_size == 300:
+        need(physical["admitted"], "Active-300 replay requires qualified dry terrain")
+        heights, _, source_signature, target_signature = geometry.prepare_heights(source, staged, active_size=300)
+        visual, visual_info = terrain.prepare_terrain(source, staged, active_size=300)
+        need(source_signature == source_pin["signature"] == visual_info["source_signature"]
+             and target_signature == staged_pin["signature"] == visual_info["target_signature"],
+             "Active-300 source or staged layers changed during preparation")
+        for identity, data in {**heights, **visual}.items():
+            need(data == crusader.read_section(staged, identity),
+                 "Active-300 staged height/visual layers differ from the pinned source")
+    elif physical["unsupported_feature_counts"]["river"]:
         river=prepare_river(source,staged)
         need(isinstance(river,RiverPlan), "A typed admitted river plan is required")
         need([op["mapper"] for op in plan["native_operations"]]==[60],
@@ -194,11 +218,15 @@ class NativeEditor:
     """One process-lifetime editor. Caller must externally bound/retire this isolated process.
 
     All native writable paths are owned scratch paths. Loading/saving is limited
-    to v236 custom invasions of active size400. Never construct in the GUI/import
-    process or reuse this module for a second native lifetime.
+    to v236 custom invasions of the selected active size (400 by default).
+    Never construct in the GUI/import process or reuse this module for a second native lifetime.
     """
-    def __init__(self,game_root,working_dir):
+    active_size = 400
+
+    def __init__(self,game_root,working_dir,*,active_size=400):
         global _loaded_once
+        _require_active_size(active_size)
+        self.active_size = active_size
         need(os.name=="nt" and sizeof(c_void_p)==8 and sizeof(c_int16)==2 and sizeof(c_int32)==4, "Native replay requires Windows x64")
         need(not _loaded_once, "Retire the isolated process after its one native editor lifetime")
         self.pin=_native_pin(game_root)
@@ -231,12 +259,12 @@ class NativeEditor:
     def load(self,path):
         pin=_pin(Path(path));path=Path(pin["path"])
         objectives._require_invasion(path,pin["signature"])
-        geometry._target_size(path,pin["signature"])
+        geometry._target_size(path,pin["signature"], active_size=self.active_size)
         reply=_GuardedBuffer(c_int32,128)
         self.pre_init(160,0,0,0,reply.pointer);reply.check()
         argument=str(path).encode("utf-16-le")
         status=int(self.load_map(argument,len(argument),reply.pointer,1));reply.check()
-        need(status>0 and reply.pointer[1]==400, "Native editor refused the qualified invasion geometry")
+        need(status>0 and reply.pointer[1]==self.active_size, "Native editor refused the qualified invasion geometry")
         _unchanged(pin)
         self.set_mode(11,0);self.set_player(1)
 
@@ -247,11 +275,11 @@ class NativeEditor:
         draft_dir=self.drafts/uuid.uuid4().hex;draft_dir.mkdir()
         draft=draft_dir/name
         argument=str(draft).encode("utf-16-le")
-        status=int(self.save_map(argument,len(argument),200,200,-1,-1,0,0,1))
+        status=int(self.save_map(argument,len(argument),self.active_size//2,self.active_size//2,-1,-1,0,0,1))
         need(status>0 and draft.is_file(), "Native editor save failed")
         pin=_pin(draft)
         objectives._require_invasion(draft,pin["signature"])
-        geometry._target_size(draft,pin["signature"])
+        geometry._target_size(draft,pin["signature"], active_size=self.active_size)
         # Publish only the completed native file and atomically refuse a racing
         # existing output. The caller owns every draft, including failed ones.
         os.link(draft,final)
@@ -297,7 +325,10 @@ def _river_tick_limit(river=None):
 
 
 class _Ticks:
-    def __init__(self, editor, *, river=None):
+    def __init__(self, editor, *, river=None, active_size=400):
+        _require_active_size(active_size)
+        need(active_size != 300 or river is None, "River replay is not qualified on active-300 maps")
+        self.active_size = active_size
         self.tick_limit = _river_tick_limit(river)
         self.spec = _TICK_SPEC
         self.buffers = {
@@ -340,7 +371,7 @@ class _Ticks:
                           scrBoundsTop=184, scrBoundsBottom=271)
         if focus is not None:
             need(isinstance(focus,tuple) and len(focus)==2, "Expected one typed SEA4 focus coordinate")
-            _active_coordinate(*focus)
+            _active_coordinate(*focus, active_size=self.active_size)
             # Exact focused North-camera operands from the matched SEA4 native
             # controls. The ordinary placement path above remains unchanged.
             a,b=focus[0]-200,focus[1]-200
@@ -354,6 +385,21 @@ class _Ticks:
                           screenCentreTileX=focus[0],screenCentreTileY=focus[1],
                           scrBoundsLeft=max(1,col-6),scrBoundsRight=min(400,col+6),
                           scrBoundsTop=max(1,row-17),scrBoundsBottom=min(400,row+70))
+        if self.active_size == 300:
+            need(focus is not None, "Active-300 ticks require the admitted keep focus")
+            # The measured active300 camera uses truncation toward zero. The
+            # existing active400 operand calculation above is deliberately kept.
+            a, b = focus[0] - 250, focus[1] - 250
+            diagonal = a + b - 150
+            signed_half = diagonal // 2 if diagonal >= 0 else -((-diagonal) // 2)
+            north = 300 - diagonal
+            tile_x = a - signed_half + north // 2 - 1
+            tile_y = north + 150 - tile_x - 2
+            row, col = 449 - tile_x - tile_y, (tile_x - tile_y + 150) // 2
+            need(1 <= row <= 300 and 1 <= col < 150, "Active-300 focus is outside the witnessed interior")
+            values.update(screenCentrePosX=2*col, screenCentrePosY=300-row,
+                          scrBoundsLeft=max(1, col-6), scrBoundsRight=min(150, col+6),
+                          scrBoundsTop=max(1, row-17), scrBoundsBottom=min(300, row+70))
         need(set(values) == set(self.spec["order"]), "Unexpected tick operand")
         count = int(self.call(*(values[name] for name in self.spec["order"])))
         for buffer in self.buffers.values():
@@ -368,7 +414,9 @@ class _Ticks:
         return count
 
 
-def check_saved_ground(staged, saved, reloaded, walls=(), sea=None, *, river=None):
+def check_saved_ground(staged, saved, reloaded, walls=(), sea=None, *, river=None, active_size=400):
+    _require_active_size(active_size)
+    need(active_size != 300 or (not walls and sea is None and river is None), "Active-300 ground replay supports only a dry keep")
     need(river is None or isinstance(river,RiverPlan), "A typed river ground plan is required")
     need(sea is None or river is None, "Mixed sea/river ground replay is not qualified")
     before = crusader.read_section(staged, 3005)
@@ -376,6 +424,9 @@ def check_saved_ground(staged, saved, reloaded, walls=(), sea=None, *, river=Non
     defaults = crusader.read_section(staged, 3045)
     saved_defaults=crusader.read_section(saved,3045)
     reopened_defaults=crusader.read_section(reloaded,3045)
+    need(all(len(data) == geometry.TARGET_CELLS for data in
+             (before, canonical, defaults, saved_defaults, reopened_defaults)),
+         "Native height/default layer extent differs")
     sea_cells=set()
     if sea is None:
         need(saved_defaults==defaults==reopened_defaults,
@@ -397,19 +448,21 @@ def check_saved_ground(staged, saved, reloaded, walls=(), sea=None, *, river=Non
              "River did not restore the exact staged current-height center while retaining default8")
     need(canonical == crusader.read_section(reloaded, 3005), "Fresh editor reopen changed native heights")
     perimeter = set()
-    for row in range(200, 600):
-        width = 2 * min(row + 1, 800 - row)
-        active_width = width - 400
-        row_start = row * (row + 1) if row < 400 else 320800 - (800 - row) * (801 - row)
-        start = row_start + 200
+    margin = (800 - active_size) // 2
+    for local_row in range(active_size):
+        row = margin + local_row
+        active_width = 2 * min(local_row + 1, active_size - local_row)
+        start = geometry.crusader_cell_ordinal(400 - active_width // 2, row)
         perimeter.update((start, start + 1, start + active_width - 2, start + active_width - 1))
     wall_cells = {geometry.crusader_cell_ordinal(wall["x"] + 200, wall["y"] + 200) for wall in walls}
     need(all((before[index], canonical[index], defaults[index]) == (8, 98, 8) for index in wall_cells),
          "Isolated stonewall did not build from the qualified base height")
     changes = [index for index, (source, target) in enumerate(zip(before, canonical))
                if source != target and index not in wall_cells and index not in sea_cells and index not in river_cells]
-    need(all(index in perimeter and before[index] == 0 and canonical[index] == defaults[index] for index in changes),
+    need(all(index in perimeter and before[index] == 0 and canonical[index] == (8 if active_size == 300 else defaults[index]) for index in changes),
          "Native placement or save changed heights beyond the witnessed perimeter normalization")
+    if active_size == 300:
+        need(set(changes) == perimeter and len(perimeter) == 1196, "Active-300 native perimeter normalization is incomplete")
     return len(changes)
 
 
@@ -492,7 +545,7 @@ def _apply_river(editor,ticks,river):
     return actions
 
 
-def _apply_operations(editor,ticks,plan):
+def _apply_operations(editor,ticks,plan,*,active_size=400):
     actions=[]
     for op in plan["native_operations"]:
         mapper=op["mapper"];editor.set_player(op["player"])
@@ -502,7 +555,10 @@ def _apply_operations(editor,ticks,plan):
             # The qualified editor returns -1 even for successful strokes;
             # this is not a status code. Saved semantic readback decides.
             actions.append({"mapper":mapper,"state":state,"result":value})
-            ticks.run(f"place-{mapper}-{index}")
+            if active_size == 300:
+                ticks.run(f"place-{mapper}-{index}", focus=(op["native_x"], op["native_y"]))
+            else:
+                ticks.run(f"place-{mapper}-{index}")
     return actions
 
 
@@ -524,7 +580,7 @@ def _require_windows_x64():
     need(os.name=="nt" and sizeof(c_void_p)==8, "Native replay requires an isolated Windows x64 worker")
 
 
-def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expected_staged_sha256,working_dir):
+def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expected_staged_sha256,working_dir,active_size=400):
     """Replay exact admitted files in one caller-owned isolated process.
 
     Hashes come from the existing stage receipt. working_dir must not exist and
@@ -533,23 +589,29 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
     No native call can be timed out safely in-process: the owner must assign OS
     memory/CPU/deadline containment before this call and retire the process after it.
     """
+    _require_active_size(active_size)
+    size_options = {"active_size": active_size} if active_size != 400 else {}
     _require_windows_x64()
     game_root=maps.plain(Path(game_root))
     prepared=prepare_replay(game_root=game_root,source=source,expected_source_sha256=expected_source_sha256,
-        staged=staged,expected_staged_sha256=expected_staged_sha256,working_dir=working_dir)
+        staged=staged,expected_staged_sha256=expected_staged_sha256,working_dir=working_dir, **size_options)
     out=prepared["working_dir"];out.mkdir()
     staged=Path(prepared["staged"]["path"]);plan=prepared["plan"];sea=prepared["sea"];river=prepared.get("river")
     need(sea is None or river is None, "Mixed sea/river replay is not qualified")
     with _isolated_working_directory(out):
-        editor=NativeEditor(game_root,out)
+        editor=NativeEditor(game_root,out, **size_options)
         editor.load(staged);editor.set_mode(14,10)
-        ticks=_Ticks(editor,river=river) if river is not None else _Ticks(editor)
+        ticks=_Ticks(editor,river=river) if river is not None else _Ticks(editor, **size_options)
         _native_lifetime.append(ticks)
-        ticks.run("settle-staged-invasion")
+        focus_options = {}
+        if active_size == 300:
+            keep = plan["native_operations"][0]
+            focus_options["focus"] = (keep["native_x"], keep["native_y"])
+        ticks.run("settle-staged-invasion", **focus_options)
         actions=_apply_sea(editor,ticks,sea)
         if river is not None:
             actions.extend(_apply_river(editor,ticks,river))
-        actions.extend(_apply_operations(editor,ticks,plan))
+        actions.extend(_apply_operations(editor,ticks,plan, **size_options))
         saved=editor.save("converted.map");saved_path=Path(saved["path"])
         need(active_buildings(crusader.read_section(saved_path,4013))==prepared["expected"], "Native building identities differ from the admitted plan")
         editor.load(saved_path)
@@ -559,6 +621,9 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
         if river is not None:
             editor.set_mode(14,10)
             ticks.run("reopen-river14",focus=river.target_cells[-1][:2])
+        if active_size == 300:
+            editor.set_mode(14,10)
+            ticks.run("reopen-active300", **focus_options)
         reopened=editor.save("reopened.map");reopened_path=Path(reopened["path"])
         need(active_buildings(crusader.read_section(reopened_path,4013))==prepared["expected"], "Native reopen changed building identities")
         for identity in (1056,1057,1058,1062,1063,3037):
@@ -567,9 +632,11 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
         if river is not None:
             normalized=check_saved_ground(staged,saved_path,reopened_path,plan["recognized_stonewalls"],river=river)
         else:
-            normalized=check_saved_ground(staged,saved_path,reopened_path,plan["recognized_stonewalls"],sea)
+            normalized=check_saved_ground(staged,saved_path,reopened_path,plan["recognized_stonewalls"],sea, **size_options)
         for path in (saved_path,reopened_path):
             check_placement_layers(path,plan)
+            if active_size == 300:
+                check_keep_platform300(path, plan)
             if sea is not None:
                 check_sea_profile(path,sea)
             if river is not None:
@@ -586,6 +653,9 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
         "sea_replay":sea.as_dict() if sea is not None else None,
         "ticks":ticks.log,"actions":actions,"inputs_unchanged":True,
         "result_file":str(out/"replay-result.json")}
+    if active_size == 300:
+        result.update(active_size=300, verified_keep_platform_cells=25,
+                      keep_platform_observations=plan["keep_platform_observations"])
     if river is not None:
         result.update(recognized_river_cells=len(river.target_cells),verified_river_neighborhoods=len(river.target_cells),
                       river_replay=river.as_dict())
@@ -609,10 +679,11 @@ def main(argv=None):
     for flag in ("game-root","source","staged","working-dir"):
         parser.add_argument("--"+flag,type=Path,required=True)
     parser.add_argument("--source-sha256",required=True);parser.add_argument("--staged-sha256",required=True)
+    parser.add_argument("--active-size",type=int,choices=(300,400),default=400)
     args=parser.parse_args(argv)
     try:
         result=replay_staged_invasion(game_root=args.game_root,source=args.source,expected_source_sha256=args.source_sha256,
-            staged=args.staged,expected_staged_sha256=args.staged_sha256,working_dir=args.working_dir)
+            staged=args.staged,expected_staged_sha256=args.staged_sha256,working_dir=args.working_dir,active_size=args.active_size)
     except (ValueError,OSError,RuntimeError) as error:
         print(json.dumps({"native_replay_verified":False,"error":str(error),"requires_process_retirement":True}),file=sys.stderr)
         return 1

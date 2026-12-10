@@ -10,6 +10,9 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
 import sh1de_keep_plan as keep
 from sh1de_map_payload import encode_dcl_runs
 from test_sh1de_map_inventory import fixture
+from test_sh1de_river_plan import wrapped_words
+from test_shcde_map_rewrite import fixture as target_fixture, changed
+from test_sh1de_height_transfer import section
 
 BUNDLE = ((40,0,0),(71,2,7),(73,3,7),(72,4,7),(55,0,8),(10,7,2),(10,10,2),(10,7,5),(10,10,5))
 
@@ -193,3 +196,224 @@ class KeepPlanTests(unittest.TestCase):
         result=self.placement_plan(self.bundle(),layers)
         self.assertFalse(result["plan_available"])
         self.assertEqual(len(result["unsupported_wall_candidates"]),2)
+
+
+class Keep300Tests(unittest.TestCase):
+    """Original keep-only300 fixtures, retaining the observed channel8 edge."""
+    PROFILE = (
+        (7,2,1282,18,0,6,2,0),(8,2,1282,18,0,6,2,0),(9,2,258,18,0,0,2,0),
+        (10,2,1282,18,0,7,2,0),(11,2,1282,18,8,7,2,0),
+        (7,3,1282,18,0,6,2,0),(8,3,34050,18,0,6,2,0),(9,3,33026,18,0,0,2,0),
+        (10,3,34050,18,0,7,2,0),(11,3,1282,18,10,7,2,0),
+        (7,4,258,18,0,0,2,0),(8,4,33026,18,0,0,2,0),(9,4,33026,18,0,0,2,0),
+        (10,4,33026,18,0,0,2,0),(11,4,258,18,10,0,2,0),
+        (7,5,1282,18,0,8,2,0),(8,5,34050,18,0,8,2,0),(9,5,33026,18,0,0,2,0),
+        (10,5,34050,18,0,9,2,0),(11,5,1282,18,10,9,2,0),
+        (7,6,1282,18,10,8,2,0),(8,6,1282,18,10,8,2,0),(9,6,258,18,10,0,2,0),
+        (10,6,1282,18,10,9,2,0),(11,6,1282,18,10,9,2,0))
+    WIDTHS = {1003:4,1005:1,1006:1,1012:2,1037:1,1043:1}
+
+    @staticmethod
+    def bundle(x=215,y=176):
+        return [(kind,1,x+dx,y+dy) for kind,dx,dy in BUNDLE]
+
+    @staticmethod
+    def ordinal(x,y,size=400):
+        width=2*min(y+1,size-y)
+        first=(size-width)//2
+        if not 0<=y<size or not first<=x<first+width:
+            raise ValueError("Synthetic coordinate outside storage diamond")
+        start=sum(2*min(row+1,size-row) for row in range(y))
+        return start+x-first
+
+    @classmethod
+    def set_word(cls,layers,identity,x,y,value,*,target=False):
+        logical=identity-2000 if target else identity
+        width=cls.WIDTHS[logical]
+        at=cls.ordinal(x,y,800 if target else 400)*width
+        layers[identity][at:at+width]=value.to_bytes(width,"little")
+
+    @classmethod
+    def source_layers(cls,x=215,y=176):
+        values={1003:bytearray(struct.pack("<I",0x8000)*80400),1005:bytearray(b"\x08"*80400),
+                1006:bytearray(80400),1012:bytearray(80400*2),1037:bytearray(80400),1043:bytearray(80400)}
+        for dx,dy,logic,height,channel,reference,visual,owner in cls.PROFILE:
+            for identity,value in zip(cls.WIDTHS,(logic,height,channel,reference,visual,owner)):
+                cls.set_word(values,identity,x+dx,y+dy,value)
+        return values
+
+    @classmethod
+    def make_source(cls,records=None,layers=None,*,size=300,mismatch=False):
+        records=cls.bundle() if records is None else records
+        layers=cls.source_layers() if layers is None else layers
+        raw=bytearray(712*2000)
+        for index,(kind,owner,x,y) in enumerate(records,1):
+            at=index*712
+            struct.pack_into("<HH",raw,at+0xD0,2,kind)
+            struct.pack_into("<H",raw,at+0xD6,owner)
+            struct.pack_into("<HH",raw,at+0xEE,x,y)
+        legacy=bytes(raw[:712000])
+        if mismatch:
+            legacy=legacy[:-1]+bytes((legacy[-1]^1,))
+        payloads=[(1013,legacy,1),(2013,bytes(raw),1)]
+        payloads.extend((identity,bytes(data),cls.WIDTHS[identity]) for identity,data in layers.items())
+        entries=[(1050,0,4,struct.pack("<I",size))]
+        entries.extend((identity,1,len(data),wrapped_words(data,width)) for identity,data,width in payloads)
+        return fixture(version=202,entries=entries)[0]
+
+    @classmethod
+    def target_fixture(cls,plan):
+        slots=(105,11,90,32,77,54,14,88,6)
+        records=bytearray(812*4000)
+        identities={}
+        for slot,row in zip(slots,plan["expected_target_buildings"]):
+            at=slot*812
+            struct.pack_into("<HH",records,at+0xD0,2,row["type"])
+            struct.pack_into("<H",records,at+0xD6,row["owner"])
+            struct.pack_into("<HH",records,at+0xEE,row["x"],row["y"])
+            identities[(row["type"],row["owner"],row["x"],row["y"])]=slot
+        values={3003:bytearray(struct.pack("<I",0x8000)*320800),3005:bytearray(b"\x08"*320800),
+                3006:bytearray(320800),3012:bytearray(320800*2),3037:bytearray(320800),3043:bytearray(320800)}
+        for row in plan["keep_platform_observations"]:
+            ref=row["reference"]
+            reference=0 if ref is None else identities[(ref["type"],ref["owner"],ref["x"]+200,ref["y"]+200)]
+            for identity,value in zip(values,(row["logic"],row["height"],row["channel1006"],reference,row["visual_type"],row["stored_owner"])):
+                cls.set_word(values,identity,row["source_x"]+200,row["source_y"]+200,value,target=True)
+        return {identity:bytes(data) for identity,data in values.items()},bytes(records)
+
+    @classmethod
+    def make_target(cls,values,records,*,size=300):
+        payloads=[(identity,data,cls.WIDTHS[identity-2000]) for identity,data in values.items()]+[(4013,records,1)]
+        entries=[(1050,0,struct.pack("<I",size))]+[(identity,0,wrapped_words(data,width)) for identity,data,width in payloads]
+        data,directory=target_fixture(entries=entries,sixth=bytes(80)+struct.pack("<I",size))
+        data=bytearray(data)
+        for index,(_,raw,_) in enumerate(payloads,1):
+            struct.pack_into("<I",data,directory+32+index*4,len(raw))
+            struct.pack_into("<I",data,directory+32+(3*200+index)*4,1)
+        return bytes(data)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.source_bytes=cls.make_source()
+
+    def setUp(self):
+        temporary=tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root=Path(temporary.name).resolve()
+        self.source=self.root/"source.map"
+        self.source.write_bytes(self.source_bytes)
+
+    def plan300(self):
+        before=self.source.read_bytes()
+        plan=keep.plan_placements(self.source,active_size=300)
+        self.assertEqual(self.source.read_bytes(),before)
+        self.assertTrue(plan["plan_available"])
+        return plan
+
+    def test_public300_keep_captures25_semantic_observations_and_preserves400_default(self):
+        plan=self.plan300()
+        self.assertEqual(keep.plan_keep(self.source,active_size=300),plan)
+        self.assertEqual(plan["active_size"],300)
+        self.assertEqual(plan["accounted_keep_platform_cells"],25)
+        self.assertEqual(plan["wall_candidate_count"],0)
+        self.assertEqual(plan["recognized_stonewalls"],[])
+        self.assertEqual([op["mapper"] for op in plan["native_operations"]],[60])
+        self.assertEqual((plan["native_operations"][0]["native_x"],plan["native_operations"][0]["native_y"]),(418,379))
+        self.assertEqual({tuple(row[key] for key in ("type","owner","x","y")) for row in plan["expected_target_buildings"]},
+                         {(kind,owner,x+200,y+200) for kind,owner,x,y in self.bundle()})
+        observed={(row["source_x"],row["source_y"]):row for row in plan["keep_platform_observations"]}
+        self.assertEqual(len(observed),25)
+        for dx,dy,logic,height,channel,reference,visual,owner in self.PROFILE:
+            row=observed[215+dx,176+dy]
+            self.assertEqual((row["logic"],row["height"],row["channel1006"],row["visual_type"],row["stored_owner"]),
+                             (logic,height,channel,visual,owner))
+            expected=None
+            if reference:
+                kind,player,x,y=self.bundle()[reference-1]
+                expected=dict(type=kind,owner=player,x=x,y=y)
+            self.assertEqual(row["reference"],expected)
+        self.assertEqual(observed[226,178]["channel1006"],8)
+        default=self.root/"default400.map"
+        default.write_bytes(source_map(self.bundle()))
+        old=keep.plan_keep(default)
+        self.assertEqual(keep.plan_keep(default,active_size=400),old)
+        self.assertTrue(old["plan_available"])
+        self.assertNotIn("active_size",old)
+        self.assertNotIn("keep_platform_observations",old)
+        self.assertEqual(self.source.read_bytes(),self.source_bytes)
+
+    def test_actual_platform_validator_captures_channels_and_rejects_other_field_drift(self):
+        plan=self.plan300()
+        values=self.source_layers()
+        self.set_word(values,1006,226,178,10)
+        cells,observations=keep._keep_platform300({key:bytes(data) for key,data in values.items()},plan)
+        self.assertEqual(len(cells),25)
+        self.assertEqual(next(row for row in observations if (row["source_x"],row["source_y"])==(226,178))["channel1006"],10)
+        for identity,value in ((1003,1283),(1005,19),(1012,7),(1037,0),(1043,1)):
+            values=self.source_layers()
+            self.set_word(values,identity,222,178,value)
+            with self.subTest(field=identity):
+                self.assertEqual(keep._keep_platform300({key:bytes(data) for key,data in values.items()},plan),(set(),[]))
+        self.assertEqual(self.source.read_bytes(),self.source_bytes)
+
+    def test_300_refuses_extra_placements_outside_active_footprints_and_bad_sizes(self):
+        for active in (True,300.0,160,200):
+            for operation in (keep.plan_keep,keep.plan_placements):
+                with self.subTest(active=active,operation=operation.__name__),self.assertRaises(ValueError):
+                    operation(self.source,active_size=active)
+        cases=[("outside300",self.bundle(70,150),self.source_layers(70,150)),
+               ("wood",self.bundle()+[(3,1,191,211)],self.source_layers())]
+        for name,identity,point,value in (("sea",1003,(199,0),1),("river",1003,(199,0),0x100000),
+                                          ("impassable",1003,(199,0),128),("footprint",1012,(199,0),6)):
+            values=self.source_layers()
+            self.set_word(values,identity,*point,value)
+            cases.append((name,self.bundle(),values))
+        values=self.source_layers()
+        for identity,value in zip(self.WIDTHS,(0x100,98,90,0,0,0)):
+            self.set_word(values,identity,202,206,value)
+        cases.append(("wall",self.bundle(),values))
+        for name,records,values in cases:
+            before=self.make_source(records,values)
+            self.source.write_bytes(before)
+            with self.subTest(name=name):
+                result=keep.plan_placements(self.source,active_size=300)
+                self.assertFalse(result["plan_available"])
+                self.assertEqual(result["native_operations"],[])
+                self.assertEqual(self.source.read_bytes(),before)
+        self.source.write_bytes(self.make_source(mismatch=True))
+        with self.assertRaises(ValueError):
+            keep.plan_keep(self.source,active_size=300)
+
+    def test_target_checker_resolves_relocated_slots_and_exact_channels_references_identity(self):
+        plan=self.plan300()
+        values,records=self.target_fixture(plan)
+        self.assertIsNone(keep._check_keep_platform300_layers(values,records,plan))
+        at=self.ordinal(422,378,800)
+        self.assertNotEqual(struct.unpack_from("<H",values[3012],at*2)[0],6)
+        target=self.root/"target.map"
+        before=self.make_target(values,records)
+        target.write_bytes(before)
+        self.assertIsNone(keep.check_keep_platform300(target,plan))
+        self.assertEqual(target.read_bytes(),before)
+        for identity,point,value in ((3003,(426,378),1283),(3005,(426,378),19),(3006,(426,378),10),
+                                     (3037,(426,378),0),(3043,(426,378),1),(3012,(422,378),14),(3012,(424,378),54)):
+            changed_values=dict(values)
+            changed_values[identity]=bytearray(values[identity])
+            self.set_word(changed_values,identity,*point,value,target=True)
+            changed_values[identity]=bytes(changed_values[identity])
+            with self.subTest(field=identity,point=point),self.assertRaises(ValueError):
+                keep._check_keep_platform300_layers(changed_values,records,plan)
+        changed_records=bytearray(records)
+        struct.pack_into("<H",changed_records,54*812+0xD6,2)
+        with self.assertRaises(ValueError):
+            keep._check_keep_platform300_layers(values,bytes(changed_records),plan)
+        info=section(before,4013,True)
+        at=info["absolute_offset"]+8
+        invalid=changed(before,at,struct.unpack_from("<I",before,at)[0]^1)
+        target.write_bytes(invalid)
+        with self.assertRaises(ValueError):
+            keep.check_keep_platform300(target,plan)
+        target.write_bytes(self.make_target(values,records,size=400))
+        with self.assertRaises(ValueError):
+            keep.check_keep_platform300(target,plan)
+        self.assertEqual(self.source.read_bytes(),self.source_bytes)

@@ -18,6 +18,9 @@ import hashlib
 import os
 import struct
 
+import sh1de_height_transfer as geometry
+import shcde_map_rewrite as crusader
+
 import sh1de_map_inventory as maps
 from sh1de_map_payload import SectionReader
 
@@ -36,22 +39,38 @@ def _inside(x, y):
     return 200 - width // 2 <= x < 200 + width // 2
 
 
-def _plan_buildings(source, *, allow_woodcutter=False):
+def _validate_active_size(active_size):
+    maps.require(type(active_size) is int and active_size in (300, 400),
+                 "Keep planning requires active size 300 or 400.", "unsupported")
+
+
+def _inside_active(x, y, active_size):
+    if active_size == 400:
+        return _inside(x, y)
+    local_y = y - 50
+    if not 0 <= local_y < 300:
+        return False
+    width = 2 * min(local_y + 1, 300 - local_y)
+    return 200 - width // 2 <= x < 200 + width // 2
+
+
+def _plan_buildings(source, *, allow_woodcutter=False, active_size=400):
     """Return source record evidence and, for the audited subset, one native plan.
 
-    Requires v202 active-size 400 and CRC-verified extended/legacy building arrays
+    Requires v202 requested active-size 300/400 and CRC-verified extended/legacy building arrays
     with an exact legacy prefix. Unsupported or unaudited building records produce
     a refused subset plan, with no native operations. Other entity categories can
     still exist even when all active BUILDING records are accounted for.
     No execution, map output, settings, environment or runtime readiness changes.
     """
+    _validate_active_size(active_size)
     source = maps.plain(source)
     signature = maps.signature(source.lstat())
     with SectionReader(source) as reader:
         maps.require(reader.directory_version == 202, "Keep planning requires audited Stronghold version 202.", "unsupported")
         size = reader.read(1050)
-        maps.require(size.raw_size_validated and size.data == struct.pack("<I",400),
-                     "Keep planning requires raw active size 400.", "unsupported")
+        maps.require(size.raw_size_validated and size.data == struct.pack("<I",active_size),
+                     f"Keep planning requires raw active size {active_size}.", "unsupported")
         extended, legacy = reader.read(2013), reader.read(1013)
         maps.require(extended.crc_verified and legacy.crc_verified
                      and len(extended.data) == RECORD_BYTES * RECORD_COUNT
@@ -86,6 +105,8 @@ def _plan_buildings(source, *, allow_woodcutter=False):
               "unchecked_placement_categories":list(UNCHECKED_PLACEMENTS),"native_operations":[],
               "native_replay_required":True,"full_conversion_verified":False,"gameplay_verified":False,
               "runtime_readiness_checked":False,"output_written":False}
+    if active_size == 300:
+        result["active_size"] = 300
     keeps = [row for row in rows if row["type"] == 40 and row["owner"] == 1]
     if unsupported_states or len(keeps) != 1:
         return dict(result,reason="Expected one Player1 keep-one and only audited lifecycle states 0/2.")
@@ -103,11 +124,11 @@ def _plan_buildings(source, *, allow_woodcutter=False):
     missing = list((expected-actual).elements())
     result.update(unsupported_building_records=[dict(type=k,owner=o,x=xx,y=yy) for k,o,xx,yy in extra],
                   missing_keep_bundle_records=[dict(type=k,owner=o,x=xx,y=yy) for k,o,xx,yy in missing])
-    if extra or missing or not all(_inside(xx,yy) for _,_,xx,yy in expected):
+    if extra or missing or not all(_inside_active(xx,yy,active_size) for _,_,xx,yy in expected):
         return dict(result,reason="Active building records differ from the audited nine-record keep bundle or exceed source bounds.")
     result.update(plan_available=True,supported_keep_subset=True,all_active_buildings_accounted=True,
                   source_keep_anchor=[x,y],target_keep_anchor=[x+200,y+200],
-                  target_precondition="Fresh Crusader 400 invasion editor; no cross-loaded source occupancy",
+                  target_precondition=f"Fresh Crusader {active_size} invasion editor; no cross-loaded source occupancy",
                   native_operations=[{"mapper":60,"player":1,"native_x":x+203,"native_y":y+203,
                                       "brush_size":1,"in_game_not_editor":False,"constructing_only":False,
                                       "mouse_states":[1,2,2,3],"guarded_editor_tick_after_each":True}],
@@ -116,12 +137,18 @@ def _plan_buildings(source, *, allow_woodcutter=False):
 
 
 
-def plan_keep(source):
+def plan_keep(source, *, active_size=400):
     """Plan only the exact nine-record keep bundle; preserve the initial contract.
 
     See plan_placements for the separately qualified woodcutter and isolated-wall
-    subset. Neither function claims all map placements or gameplay are accounted.
+    subset. The explicit active_size300 scope requires the keep-only platform
+    layers and captures25 source observations for exact native readback; default
+    400 retains the initial building-record-only contract. Neither function claims
+    all map placements or gameplay are accounted.
     """
+    _validate_active_size(active_size)
+    if active_size == 300:
+        return _plan_placements300(source)
     return _plan_buildings(source)
 
 
@@ -183,7 +210,7 @@ def _keep_platform_cells(layers,result):
     return cells
 
 
-def plan_placements(source):
+def plan_placements(source, *, active_size=400):
     """Plan the witnessed keep, optional single woodcutter and isolated stonewall.
 
     This is metadata for guarded native editor replay on a fresh target. The
@@ -194,7 +221,12 @@ def plan_placements(source):
     Dirt/grass wall underlays, extra wall flags/heights/owners and adjoining walls
     remain unsupported. No layer bytes or opaque object fields are transplanted.
     Troops, other walls, vegetation, rocks and other layers remain unchecked.
+    Explicit active_size300 accepts only the keep and observed platform; it
+    refuses independent walls, woodcutters and known water/impassable features.
     """
+    _validate_active_size(active_size)
+    if active_size == 300:
+        return _plan_placements300(source)
     result = _plan_buildings(source,allow_woodcutter=True)
     result.update(placement_subset="keep-one/one-woodcutter/one-isolated-flat-base-stonewall",
                   recognized_woodcutters=[],recognized_stonewalls=[],unsupported_wall_candidates=[])
@@ -248,3 +280,136 @@ def plan_placements(source):
     maps.require(maps.signature(maps.plain(result["source"]).lstat())==tuple(result["source_signature"]),
                  "Source changed during placement planning.","source_changed")
     return result
+
+
+def _keep_platform300(layers, result):
+    """Observe channels only after the known 25-cell keep fields validate.
+
+    The 300 native witness has an edge channel8 where the 400 profile has10.
+    Every channel is captured and must match the target; no cliff formula or
+    coordinate exception is inferred. References carry semantic identities.
+    """
+    x, y = result["source_keep_anchor"]
+    goods = {(row["x"] - x, row["y"] - y): row for row in result["active_buildings"] if row["type"] == 10}
+    cells, observations = set(), []
+    for dy in range(2, 7):
+        for dx in range(7, 12):
+            xx, yy = x + dx, y + dy
+            if not _inside_active(xx, yy, 300):
+                return set(), []
+            reference = goods[(7 if dx < 9 else 10, 2 if dy < 4 else 5)] if dx != 9 and dy != 4 else None
+            logic = 0x102 | (0x400 if reference else 0) | (0x8000 if 8 <= dx <= 10 and 3 <= dy <= 5 else 0)
+            index = _ordinal(xx, yy)
+            actual = _cell(layers, index)
+            if (actual[0], actual[1], actual[3], actual[4], actual[5]) != (logic, 18, reference["record_index"] if reference else 0, 2, 0):
+                return set(), []
+            observations.append(dict(source_x=xx, source_y=yy, logic=logic, height=18,
+                channel1006=actual[2], reference={key: reference[key] for key in ("type", "owner", "x", "y")} if reference else None,
+                visual_type=2, stored_owner=0))
+            cells.add(index)
+    return cells, observations
+
+
+def _plan_placements300(source):
+    result = _plan_buildings(source, active_size=300)
+    result.update(placement_subset="keep-one/active300", recognized_woodcutters=[], recognized_stonewalls=[],
+                  unsupported_wall_candidates=[], keep_platform_observations=[], accounted_keep_platform_cells=0,
+                  wall_classification_complete=False)
+    if not result["plan_available"]:
+        return result
+    layers = _placement_layers(result["source"], result["source_signature"])
+    reason = None
+    if any(word & (0x1 | 0x100000 | 0x80) for word, in struct.iter_unpack("<I", layers[1003])):
+        reason = "Active300 keep replay excludes sea, river and the known impassable bit."
+    platform, observations = _keep_platform300(layers, result)
+    if len(platform) != 25:
+        reason = "Active300 keep requires its exact 25-cell platform fields and references."
+    records = {row["record_index"] for row in result["active_buildings"]}
+    for index, (reference,) in enumerate(struct.iter_unpack("<H", layers[1012])):
+        if reference and (reference not in records or not _inside_active(*_coordinates(index), 300)):
+            reason = "Active300 building footprint exceeds the active diamond or known keep records."
+            break
+    candidates = [index for index, (word,) in enumerate(struct.iter_unpack("<I", layers[1003]))
+                  if index not in platform and (word & 0x100 or layers[1006][index] == 90)]
+    result["wall_candidate_count"] = len(candidates)
+    if candidates:
+        reason = "Active300 independent walls are not qualified."
+    if reason:
+        return dict(result, plan_available=False, all_active_buildings_accounted=False,
+                    native_operations=[], reason=reason)
+    result["accounted_keep_platform_cells"] = 25
+    result["keep_platform_observations"] = observations
+    maps.require(maps.signature(maps.plain(result["source"]).lstat()) == tuple(result["source_signature"]),
+                 "Source changed during active300 placement planning.", "source_changed")
+    return result
+
+
+def _check_keep_platform300_layers(layers, records, plan):
+    """Check CRC/extent-verified target bytes against the source-bound plan."""
+    maps.require(type(plan.get("active_size")) is int and plan["active_size"] == 300
+                 and plan.get("plan_available") is True, "Expected an admitted active300 keep plan.")
+    widths = ((3003, 4), (3005, 1), (3006, 1), (3012, 2), (3037, 1), (3043, 1))
+    maps.require(isinstance(records, bytes) and len(records) == 812 * 4000
+                 and all(isinstance(layers.get(identity), bytes) and len(layers[identity]) == geometry.TARGET_CELLS * width
+                         for identity, width in widths), "Active300 target platform extents differ.")
+    slots = {}
+    for index in range(4000):
+        at = index * 812
+        alive, kind = struct.unpack_from("<HH", records, at + 0xD0)
+        maps.require(alive in (0, 2), "Target building lifecycle is unaudited.")
+        if alive == 2:
+            owner, = struct.unpack_from("<H", records, at + 0xD6)
+            x, y = struct.unpack_from("<HH", records, at + 0xEE)
+            slots[index] = (kind, owner, x, y)
+    expected = Counter((row["type"], row["owner"], row["x"], row["y"]) for row in plan["expected_target_buildings"])
+    maps.require(len(expected) == 9 and Counter(slots.values()) == expected, "Target keep building identities differ.")
+    observations = plan.get("keep_platform_observations")
+    maps.require(isinstance(observations, list) and len(observations) == 25
+                 and all(isinstance(row, dict) for row in observations),
+                 "Expected 25 active300 platform observations.")
+    x, y = plan["source_keep_anchor"]
+    maps.require([(row.get("source_x"), row.get("source_y")) for row in observations]
+                 == [(x + dx, y + dy) for dy in range(2, 7) for dx in range(7, 12)],
+                 "Active300 platform observation coordinates differ.")
+    for row in observations:
+        maps.require(all(type(row.get(key)) is int for key in ("source_x", "source_y", "logic", "height", "channel1006", "visual_type", "stored_owner"))
+                     and _inside_active(row["source_x"], row["source_y"], 300) and 0 <= row["channel1006"] <= 255,
+                     "Invalid active300 platform observation.")
+        index = geometry.crusader_cell_ordinal(row["source_x"] + 200, row["source_y"] + 200)
+        physical, = struct.unpack_from("<I", layers[3003], index * 4)
+        reference, = struct.unpack_from("<H", layers[3012], index * 2)
+        actual = (physical, layers[3005][index], layers[3006][index], layers[3037][index], layers[3043][index])
+        maps.require(actual == (row["logic"], row["height"], row["channel1006"], row["visual_type"], row["stored_owner"]),
+                     "Target active300 platform fields differ from source observations.")
+        wanted = row["reference"]
+        if wanted is None:
+            maps.require(reference == 0, "Target active300 platform null reference differs.")
+        else:
+            maps.require(isinstance(wanted, dict) and set(wanted) == {"type", "owner", "x", "y"}
+                         and all(type(value) is int for value in wanted.values()), "Invalid active300 platform reference identity.")
+            maps.require(reference != 0 and slots.get(reference) == (wanted["type"], wanted["owner"], wanted["x"] + 200, wanted["y"] + 200),
+                         "Target active300 platform reference identity differs.")
+
+
+def check_keep_platform300(path, plan):
+    """Read-only exact platform check after native save/reopen at active size300.
+
+    The source-bound plan comes from plan_placements(..., active_size=300).
+    Six fields match exactly; references resolve actual target812-byte records
+    without assuming source712-byte record slots survived reconstruction. Both
+    target size fields, selected full CRC/extents and signature bookends bind.
+    """
+    path = maps.plain(path)
+    signature = maps.signature(path.lstat())
+    geometry._target_size(path, signature, 300)
+    layers = {}
+    for identity, width in ((3003, 4), (3005, 1), (3006, 1), (3012, 2), (3037, 1), (3043, 1)):
+        data, info = crusader.read_section(path, identity, max_section_bytes=geometry.TARGET_CELLS * width, with_info=True)
+        maps.require(info["crc_verified"] and len(data) == geometry.TARGET_CELLS * width,
+                     "Expected CRC-verified active300 target platform layers.")
+        layers[identity] = data
+    records, info = crusader.read_section(path, 4013, max_section_bytes=812 * 4000, with_info=True)
+    maps.require(info["crc_verified"] and len(records) == 812 * 4000, "Expected CRC-verified target building array.")
+    _check_keep_platform300_layers(layers, records, plan)
+    maps.require(maps.signature(maps.plain(path).lstat()) == signature,
+                 "Target changed during active300 platform check.", "source_changed")
