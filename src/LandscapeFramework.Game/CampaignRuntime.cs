@@ -60,6 +60,10 @@ internal sealed class CampaignRuntime
         internal bool StartRetired;
         internal GameData.Scenarios? DeferredScenario;
         internal int DeferredResult;
+        // One read lease follows the actual map session, independently of whether
+        // this map can still advance campaign progress (completed replay cannot).
+        internal FileStream? VerifiedInput;
+        internal long ExpectedRestartSession, RestartSourceSession;
     }
 
     private readonly ManualLogSource log;
@@ -69,6 +73,8 @@ internal sealed class CampaignRuntime
     private readonly IMissionLifecycleCapability lifecycle;
     private CampaignMissionRequest? launching;
     private CampaignMissionRequest? current;
+    private CampaignMissionRequest? retainedMap;
+    private CampaignMissionRequest? restarting;
 
     internal CampaignRuntime(ManualLogSource log, SynchronizationContext context, string profileDirectory)
     {
@@ -88,16 +94,32 @@ internal sealed class CampaignRuntime
 
     private bool OnUnity() => Thread.CurrentThread.ManagedThreadId == unityThread;
 
+    // Diagnostic readback only, called by the explicit runner-owned batch test.
+    // A retained file for a completed/pending replay is NOT an admitted attempt.
+    internal bool TryReadAdmittedAttempt(long sessionId, out Guid attempt, out bool active)
+    {
+        attempt = Guid.Empty;
+        active = false;
+        var mission = current;
+        if (!OnUnity() || mission == null || mission.SessionId != sessionId || sessionId <= 0
+            || !ReferenceEquals(retainedMap, mission) || !ReferenceEquals(lifecycle.Current, mission.StartReceipt)
+            || mission.StartRetired || mission.VerifiedInput?.CanRead != true) return false;
+        attempt = mission.Attempt;
+        active = mission.Progress.HasActiveAttempt;
+        return true;
+    }
+
     internal bool ReadyForStartup(out bool occupied)
     {
         if (!OnUnity()) throw new InvalidOperationException("Check campaign startup readiness on Unity.");
-        occupied = lifecycle.Current != null || launching != null || current?.Progress.VictoryPending == true;
+        occupied = lifecycle.Current != null || launching != null || restarting != null || retainedMap != null
+            || current?.Progress.VictoryPending == true;
         return !occupied && launcher.ReadyForStartup();
     }
 
     internal bool TryContinue(string manifestPath, string profileId, out string reason)
     {
-        if (!OnUnity() || lifecycle.Current != null || launching != null)
+        if (!OnUnity() || lifecycle.Current != null || launching != null || restarting != null || retainedMap != null)
         {
             reason = "Continue a campaign from the standalone front end on Unity.";
             return false;
@@ -128,18 +150,17 @@ internal sealed class CampaignRuntime
             reason = "This campaign is complete.";
             return false;
         }
+        // Ownership passes to the admitted native session; failures close it.
+        // FileShare.Read in OpenVerifiedMap excludes writes/replacement on Windows.
+        var input = files.OpenVerifiedMap(map);
         CampaignMissionRequest? request = null;
         bool admitted = false;
         try
         {
-            // Hold the exact hashed input through the stock loader. Complete
-            // disposal before admission, so any I/O failure still refuses cleanly.
-            using (var input = files.OpenVerifiedMap(map))
-            {
-                request = new CampaignMissionRequest(files, profileId, previous, progress, map, input.Name);
-                launching = request;
-                if (!launcher.TryStart(request.File, out reason)) return false;
-            }
+            request = new CampaignMissionRequest(files, profileId, previous, progress, map, input.Name)
+                { VerifiedInput = input };
+            launching = request;
+            if (!launcher.TryStart(request.File, out reason)) return false;
             var receipt = request.StartReceipt;
             if (receipt == null || request.StartRetired || !ReferenceEquals(lifecycle.Current, receipt)
                 || !request.Progress.TryAdmitAttempt(request.Map, receipt.SessionId, request.Attempt))
@@ -148,23 +169,9 @@ internal sealed class CampaignRuntime
                 return false;
             }
             request.SessionId = receipt.SessionId;
-            current = request;
+            retainedMap = current = request;
             admitted = true;
-            // Admission is now committed. As with an isolated lifecycle observer,
-            // a diagnostic/result delivery error must not report a failed start
-            // after publishing the admitted request. Pending saves remain retryable.
-            try { log.LogInfo("LF_CAMPAIGN admitted mission=" + request.Map.Id + " session=" + request.SessionId); }
-            catch { } // diagnostics cannot suppress a genuine deferred outcome
-            try
-            {
-                if (request.DeferredScenario != null)
-                    ConsumeResult(request, request.DeferredScenario, request.DeferredResult);
-            }
-            catch (Exception error)
-            {
-                try { log.LogError("Campaign post-admission observation failed: " + error.Message); }
-                catch { } // do not let a logging listener change the committed start result
-            }
+            ObserveAdmission(request);
             reason = "";
             return true;
         }
@@ -178,16 +185,43 @@ internal sealed class CampaignRuntime
                 {
                     request.StartRetired = true;
                     request.StartReceipt = null;
+                    request.VerifiedInput = null;
                 }
             }
+            if (!admitted) input.Dispose();
         }
+    }
+
+    private void ObserveAdmission(CampaignMissionRequest request)
+    {
+        // Admission is committed. A diagnostic listener cannot turn it into a
+        // failed start or suppress delivery of a validated synchronous outcome.
+        try { log.LogInfo("LF_CAMPAIGN admitted mission=" + request.Map.Id + " session=" + request.SessionId); }
+        catch { }
+        try
+        {
+            if (request.DeferredScenario != null)
+                ConsumeResult(request, request.DeferredScenario, request.DeferredResult);
+        }
+        catch (Exception error)
+        {
+            try { log.LogError("Campaign post-admission observation failed: " + error.Message); }
+            catch { }
+        }
+        finally { request.DeferredScenario = null; request.DeferredResult = 0; }
     }
 
     private void OnMissionStart(MissionLifecycleNotification notification)
     {
+        if (!OnUnity()) return;
+        if (launching == null && restarting != null)
+        {
+            AdoptRestart(notification);
+            return;
+        }
         var candidate = launching;
         var mission = notification.Context;
-        if (!OnUnity() || candidate == null || candidate.StartRetired || notification.IsReplay
+        if (candidate == null || candidate.StartRetired || notification.IsReplay
             || mission.SessionId <= 0 || mission.IsEditor || mission.IsSave
             || mission.MapType != MissionMapType.Invasion || string.IsNullOrEmpty(mission.FilePath) ||
             !string.Equals(Path.GetFullPath(mission.FilePath), candidate.File, StringComparison.OrdinalIgnoreCase))
@@ -203,6 +237,38 @@ internal sealed class CampaignRuntime
     private void OnMissionEnd(MissionLifecycleNotification notification)
     {
         if (!OnUnity()) return;
+        var pendingRestart = restarting;
+        if (pendingRestart?.ExpectedRestartSession == notification.Context.SessionId)
+        {
+            restarting = null;
+            ReleaseMap(pendingRestart);
+        }
+        var source = retainedMap;
+        if (source?.SessionId == notification.Context.SessionId)
+        {
+            retainedMap = null;
+            var replacement = notification.ReplacementContext;
+            try
+            {
+                if (notification.EndReason == MissionEndReason.Replaced && replacement != null
+                    && replacement.IsRestart && replacement.RestartedFromSessionId == source.SessionId
+                    && replacement.SessionId > source.SessionId && MatchesMapPath(source, replacement)
+                    // ReplacementContext precedes the native load. Its subtype
+                    // can be Unknown until the ready notification confirms Invasion.
+                    && replacement.MapType is MissionMapType.Unknown or MissionMapType.Invasion
+                    && source.VerifiedInput?.CanRead == true && restarting == null)
+                {
+                    restarting = new CampaignMissionRequest(source.Files, source.ProfileId, source.Previous,
+                        source.Progress, source.Map, source.File) {
+                        VerifiedInput = source.VerifiedInput,
+                        ExpectedRestartSession = replacement.SessionId,
+                        RestartSourceSession = source.SessionId
+                    };
+                    source.VerifiedInput = null; // transfer before the source is retired
+                }
+            }
+            finally { ReleaseMap(source); }
+        }
         var provisional = launching;
         if (provisional?.StartReceipt?.SessionId == notification.Context.SessionId)
         {
@@ -216,10 +282,74 @@ internal sealed class CampaignRuntime
         if (!mission.Progress.VictoryPending) current = null;
     }
 
+    private static bool MatchesMapPath(CampaignMissionRequest request, MissionContext mission)
+    {
+        if (mission.IsEditor || mission.IsSave || string.IsNullOrEmpty(mission.FilePath)) return false;
+        try { return string.Equals(Path.GetFullPath(mission.FilePath), request.File, StringComparison.OrdinalIgnoreCase); }
+        catch (ArgumentException) { return false; }
+        catch (NotSupportedException) { return false; }
+        catch (PathTooLongException) { return false; }
+    }
+
+    private bool MatchesRestart(CampaignMissionRequest request, MissionContext mission) =>
+        mission.SessionId == request.ExpectedRestartSession && mission.IsRestart
+        && mission.RestartedFromSessionId == request.RestartSourceSession
+        && mission.MapType == MissionMapType.Invasion && MatchesMapPath(request, mission)
+        && request.VerifiedInput?.CanRead == true;
+
+    private void AdoptRestart(MissionLifecycleNotification notification)
+    {
+        var request = restarting!;
+        var mission = notification.Context;
+        if (notification.IsReplay || mission.SessionId != request.ExpectedRestartSession) return;
+        restarting = null;
+        if (request.StartRetired || !ReferenceEquals(lifecycle.Current, mission) || !MatchesRestart(request, mission)
+            || (request.StartReceipt != null && !ReferenceEquals(request.StartReceipt, mission)))
+        { ReleaseMap(request); return; }
+        // Ready is published only after the complete stock confirmation action
+        // returned successfully. Keep the file even for a completed-map replay.
+        request.StartReceipt = mission;
+        request.SessionId = mission.SessionId;
+        retainedMap = request;
+        if (request.Progress.TryAdmitAttempt(request.Map, mission.SessionId, request.Attempt))
+        {
+            current = request;
+            ObserveAdmission(request);
+        }
+        else
+        {
+            // A pending victory keeps its original save/CAS owner. A completed
+            // map is still playable through stock Restart, but earns no new step.
+            request.DeferredScenario = null;
+            request.DeferredResult = 0;
+        }
+    }
+
+    private void ReleaseMap(CampaignMissionRequest request)
+    {
+        var input = request.VerifiedInput;
+        request.VerifiedInput = null;
+        request.StartRetired = true;
+        request.DeferredScenario = null;
+        request.DeferredResult = 0;
+        try { input?.Dispose(); }
+        catch (Exception error)
+        {
+            try { log.LogWarning("Campaign map read lease could not close: " + error.Message); }
+            catch { }
+        }
+    }
+
     private void OnMissionResult(MissionOverPostEventArgs observation)
     {
         if (!OnUnity()) return;
-        var provisional = launching;
+        var provisional = launching ?? restarting;
+        // Another start observer can observe a genuine terminal result before
+        // our queued Start callback. Current already proves managed readiness.
+        var ready = lifecycle.Current;
+        if (provisional == restarting && provisional != null && !provisional.StartRetired
+            && provisional.StartReceipt == null && ready != null && MatchesRestart(provisional, ready))
+            provisional.StartReceipt = ready;
         var mission = provisional != null && !provisional.StartRetired && provisional.StartReceipt != null
             && ReferenceEquals(lifecycle.Current, provisional.StartReceipt) ? provisional : current;
         if (mission == null || !ReferenceEquals(lifecycle.Current, mission.StartReceipt) ||

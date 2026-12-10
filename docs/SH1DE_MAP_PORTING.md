@@ -205,9 +205,11 @@ still require separate Crusader conversion work.
 A second same-edition control used an installed version 201 standalone
 invasion with five events. Saving and reopening it as version 202 preserved
 the selected geometry, starting state and complete ordered event table.
-A full decoded audit found other changed sections, including object data,
-and changes in two preamble blocks. The production converter leaves legacy
-maps gated while those differences and the Crusader mappings are investigated.
+A full decoded audit found changes in two preamble blocks and in other
+sections, including bytes in the building tables. Both legacy controls
+retained their indexed building types, owners and positions. The production
+converter still requires version 202 while those differences and the
+Crusader mappings are investigated.
 
 ## Convert and verify a native invasion
 
@@ -260,6 +262,15 @@ through 16,384 ticks each. Native readback marked the clock-start event done
 in the second control, and the February event remained pending in both.
 The unmodified stock Rockhold scenario also remained in January after
 16,384 ticks through the same native loader used by those controls.
+The built-in map flag produced the same result through 15,434 ticks.
+The original authored map also stayed in January through 7,053 ticks
+in the Stronghold engine.
+The windowless full game admitted Rockhold through the normal briefing
+and Continue action. Across 149 observations, time advanced from tick 2
+to 13,105 and population reached 10, while the date remained January
+1181 and the scenario stayed active. The game exited normally after the
+diagnostic timed out. This establishes the same calendar behavior for
+the stock map in the tested launch path.
 
 ## Author and launch a campaign
 
@@ -293,7 +304,9 @@ required. The private game rig combines Script Extender 2.15.2 with the
 APIShared 0.87.0 build of PR 203. The adapter consumes the stock result
 setter for the exact admitted gameplay session. Other mods must preserve
 that result path. Between-mission continuation uses campaign progress.
-Stock restart and mid-mission save adoption still need separate bindings.
+Stock Restart uses the owning map's verified read lease and a fresh attempt
+for the replacement gameplay session. Mid-mission save adoption still needs
+a separate binding.
 
 ## Full-game campaign acceptance
 
@@ -302,6 +315,12 @@ the stock briefing and persisted its victory. Another process read that
 profile, selected the second converted invasion and recorded campaign
 completion. Two launches of a separate losing mission both returned the
 native defeat result and left the second mission locked.
+
+In another full-game run, the stock Restart confirmation opened a second
+briefing for the same converted mission. The replacement session linked
+to the first and used a different attempt ID. Both sessions returned
+native defeat and the campaign profile stayed empty. The game exited
+normally and the test rig verified its restored files.
 
 A separate run used a manifest created by the author command. The test
 passed its manifest and profile options through the production startup

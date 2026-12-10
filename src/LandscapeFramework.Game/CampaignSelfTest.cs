@@ -22,6 +22,7 @@ namespace LandscapeFramework.Game;
 internal sealed class CampaignSelfTest
 {
     private const string Flag = CampaignStartupArguments.VerificationFlag;
+    private const string StockRestartFlag = "--landscape-campaign-stock-restart";
     private const double MaximumSeconds = 180;
     private const double StartupCommandSeconds = 10;
     private static bool scheduled;
@@ -33,19 +34,58 @@ internal sealed class CampaignSelfTest
     private string[] beforeCompleted = Array.Empty<string>(), afterCompleted = Array.Empty<string>();
     private bool beforePresent, afterPresent, briefingObserved, continueUsed, finished, introSkipUsed;
     private bool startupCommandObserved;
+    private readonly bool verifyStockRestart;
+    private bool restartConfirmationUsed, restartBriefingObserved, restartContinueUsed, restartAdopted, restartVerified;
+    private long firstSession, restartSession, restartedFromSession;
+    private Guid firstAttempt, restartAttempt;
+    private int firstOutcome, restartOutcome;
     private double nextFrontEndObservation;
     private string frontEndLastState = "";
     private readonly List<string> frontEndObservations = new();
+    private const int MaximumCalendarSamples = 192;
+    private readonly List<CalendarObservation> calendarSamples = new();
+    private IMissionLifecycleCapability? calendarLifecycle;
+    private GameData.Scenarios? calendarScenario;
+    private double nextCalendarSample;
+    private bool calendarSamplesTruncated;
+    private int calendarReadFailures;
+
+    // Diagnostic values copied from one managed-published PlayState. No packet,
+    // native pointer or reusable game object is retained in a sample.
+    private sealed class CalendarObservation
+    {
+        public double elapsed_seconds { get; }
+        public string boundary { get; }
+        public string phase { get; }
+        public long session_id { get; }
+        public int game_time { get; }
+        public int month { get; }
+        public int year { get; }
+        public int app_mode { get; }
+        public int app_sub_mode { get; }
+        public int force_app_mode { get; }
+        public int population { get; }
+        public int housing_cap { get; }
+
+        internal CalendarObservation(double elapsed, string boundary, string phase, long session,
+            EngineInterface.PlayState state)
+        {
+            elapsed_seconds = elapsed; this.boundary = boundary; this.phase = phase;
+            session_id = session; game_time = state.game_time; month = state.month; year = state.year;
+            app_mode = state.app_mode; app_sub_mode = state.app_sub_mode; force_app_mode = state.force_app_mode;
+            population = state.population; housing_cap = state.housing_cap;
+        }
+    }
     private long session;
     private int outcome, passes, failures;
     private GameObject? owner;
 
     private CampaignSelfTest(ManualLogSource log, string manifest, string profile, string mission,
-        string expectedOutcome, string result, string profiles)
+        string expectedOutcome, string result, string profiles, bool verifyStockRestart)
     {
         this.log = log; this.manifest = manifest; this.profile = profile;
         expectedMission = mission; this.expectedOutcome = expectedOutcome;
-        this.result = result; this.profiles = profiles;
+        this.result = result; this.profiles = profiles; this.verifyStockRestart = verifyStockRestart;
     }
 
     /// <summary>
@@ -69,6 +109,10 @@ internal sealed class CampaignSelfTest
             string expected = Value(args, "--landscape-campaign-outcome");
             if (expected != "victory" && expected != "defeat")
                 throw new ArgumentException("Expected outcome must be victory or defeat.");
+            int restartFlag = Array.IndexOf(args, StockRestartFlag);
+            bool stockRestart = restartFlag >= 0;
+            if (stockRestart && (Array.LastIndexOf(args, StockRestartFlag) != restartFlag || expected != "defeat"))
+                throw new ArgumentException("Stock Restart verification requires one flag and an expected defeat fixture.");
             string result = CanonicalPath(Value(args, "--landscape-campaign-result"));
             string profiles = PlainDirectory(profileDirectory);
             string output = Path.GetDirectoryName(result)!;
@@ -83,7 +127,7 @@ internal sealed class CampaignSelfTest
                     throw new ArgumentException("Do not run editor and campaign diagnostics together.");
                 if (arg.StartsWith("--landscape-campaign-", StringComparison.Ordinal)
                     && arg != "--landscape-campaign-profile" && arg != "--landscape-campaign-mission"
-                    && arg != "--landscape-campaign-outcome" && arg != "--landscape-campaign-result")
+                    && arg != "--landscape-campaign-outcome" && arg != "--landscape-campaign-result" && arg != StockRestartFlag)
                     throw new ArgumentException("Unknown campaign diagnostic argument: " + arg);
             }
             if (Directory.Exists(output))
@@ -97,7 +141,7 @@ internal sealed class CampaignSelfTest
             var context = System.Threading.SynchronizationContext.Current;
             if (context == null || context.GetType().FullName != "UnityEngine.UnitySynchronizationContext")
                 throw new InvalidOperationException("Schedule campaign verification on Unity.");
-            var test = new CampaignSelfTest(log, manifest, profile, mission, expected, result, profiles);
+            var test = new CampaignSelfTest(log, manifest, profile, mission, expected, result, profiles, stockRestart);
             scheduled = true;
             log.LogInfo("LF_CAMPAIGN_TEST stage=scheduled output=" + output + " exit=runner");
             // As with the existing editor diagnostic, wait past the startup sweep.
@@ -188,6 +232,12 @@ internal sealed class CampaignSelfTest
         session = current!.SessionId;
         Require(session > 0, "positive mission session identity");
         startupCommandObserved = true;
+        if (verifyStockRestart)
+        {
+            firstSession = session;
+            Require(runtime.TryReadAdmittedAttempt(session, out firstAttempt, out bool active) && active,
+                "first session has an active admitted campaign attempt");
+        }
         var scenario = GameData.scenario ?? throw new InvalidOperationException("The loaded scenario is unavailable.");
         Require(scenario.getGameOverState() == 0, "new scenario has no prior outcome");
 
@@ -200,9 +250,11 @@ internal sealed class CampaignSelfTest
         Note("stock opening briefing observed for session " + session);
         Deadline();
         SameScenario(lifecycle, scenario);
+        SampleCalendar(lifecycle, scenario, force: true, boundary: "before-continue");
         MainViewModel.Instance.ButtonBriefingResume(null!);
         continueUsed = true;
         phase = "playing";
+        SampleCalendar(lifecycle, scenario, force: true, boundary: "after-continue");
         while (MainViewModel.Instance.Show_HUD_Briefing || Director.instance.Paused)
         { SameScenario(lifecycle, scenario); Deadline(); yield return null; }
         SameScenario(lifecycle, scenario);
@@ -214,6 +266,7 @@ internal sealed class CampaignSelfTest
         }
         SameScenario(lifecycle, scenario);
         outcome = scenario.getGameOverState();
+        SampleCalendar(lifecycle, scenario, force: true, boundary: "terminal");
         Note("actual scenario outcome " + outcome);
         Require(expectedOutcome == "victory" ? outcome == 1 : outcome > 1,
             "actual scenario outcome is " + outcome + " (expected " + expectedOutcome + ")");
@@ -242,6 +295,102 @@ internal sealed class CampaignSelfTest
             "defeat left persisted campaign progress unchanged");
         using (var input = reread.OpenVerifiedMap(map))
             Require(string.Equals(input.Name, selectedFile, StringComparison.OrdinalIgnoreCase), "selected map remained hash-verified");
+        if (verifyStockRestart)
+        {
+            firstOutcome = outcome;
+            Require(firstOutcome > 1, "first native defeat observed before stock retry");
+            Require(runtime.TryReadAdmittedAttempt(session, out Guid defeatedAttempt, out bool firstActive)
+                && !firstActive && defeatedAttempt == firstAttempt,
+                "first defeat retired only its admitted campaign attempt");
+            SameScenario(lifecycle, scenario);
+            var vm = MainViewModel.Instance;
+            var restart = vm.HUDIngameMenu.restartMapInfo;
+            Require(GameData.Instance.game_type != 0 && GameData.Instance.game_type != 3
+                && restart != null && restart.missionType == Enums.StartUpUIPanels.Invasion
+                && restart.selectedHeader != null
+                && string.Equals(Path.GetFullPath(restart.selectedHeader.filePath), selectedFile, StringComparison.OrdinalIgnoreCase),
+                "stock restart owner still names this exact standalone invasion");
+            Require(!vm.Show_HUD_Confirmation && !vm.Show_HUD_ConfirmationMP
+                && !vm.Show_HUD_ConfirmationSM && !vm.Show_HUD_ConfirmationSands,
+                "no unrelated confirmation is open before restart");
+            phase = "restart-confirmation";
+            vm.HUDIngameMenu.ButtonIngameMenuFunction(5);
+            Require(vm.Show_HUD_Confirmation, "stock Restart opened its normal confirmation");
+            // Stock popup instances share mutable callbacks. Confirm our own
+            // synchronous popup before yielding to another frame/notification.
+            Deadline(); SameScenario(lifecycle, scenario);
+            var popup = vm.HUDConfirmationPopup ?? throw new InvalidOperationException("The stock Restart popup is unavailable.");
+            var restartHeader = restart?.selectedHeader;
+            Require(vm.Show_HUD_Confirmation && restartHeader != null
+                && ReferenceEquals(vm.HUDIngameMenu.restartMapInfo, restart)
+                && string.Equals(Path.GetFullPath(restartHeader.filePath), selectedFile, StringComparison.OrdinalIgnoreCase),
+                "restart confirmation still belongs to the unchanged source session and map");
+            popup.ConfirmationClicked(1);
+            restartConfirmationUsed = true;
+            phase = "restart-ready";
+            double readyDeadline = clock.Elapsed.TotalSeconds + 30;
+            while (lifecycle.Current == null)
+            {
+                if (clock.Elapsed.TotalSeconds >= readyDeadline)
+                    throw new TimeoutException("Stock Restart did not publish a ready session within 30 seconds.");
+                Deadline(); yield return null;
+            }
+            var next = lifecycle.Current;
+            Require(next != null && next.SessionId > firstSession && next.IsRestart
+                && next.RestartedFromSessionId == firstSession && !next.IsEditor && !next.IsSave
+                && next.MapType == MissionMapType.Invasion && !string.IsNullOrEmpty(next.FilePath)
+                && string.Equals(Path.GetFullPath(next.FilePath), selectedFile, StringComparison.OrdinalIgnoreCase),
+                "stock restart produced the exact linked fresh invasion session");
+            restartSession = session = next!.SessionId;
+            restartedFromSession = next.RestartedFromSessionId!.Value;
+            scenario = GameData.scenario ?? throw new InvalidOperationException("Restarted scenario unavailable.");
+            Require(scenario.getGameOverState() == 0, "restart initialized an unresolved native scenario");
+            Require(runtime.TryReadAdmittedAttempt(session, out restartAttempt, out bool restartActive)
+                && restartActive && restartAttempt != Guid.Empty && restartAttempt != firstAttempt,
+                "managed campaign runtime adopted the fresh restart attempt");
+            restartAdopted = true;
+            using (var input = reread.OpenVerifiedMap(map))
+                Require(string.Equals(input.Name, selectedFile, StringComparison.OrdinalIgnoreCase),
+                    "same restart map remains hash-verified");
+            phase = "restart-briefing";
+            while (!vm.Show_HUD_Briefing || !vm.BriefingFromStory)
+            { SameScenario(lifecycle, scenario); Deadline(); yield return null; }
+            SameScenario(lifecycle, scenario);
+            Require(Director.instance.Paused, "stock restart briefing paused the simulation");
+            restartBriefingObserved = true;
+            SampleCalendar(lifecycle, scenario, force: true, boundary: "before-restart-continue");
+            vm.ButtonBriefingResume(null!);
+            restartContinueUsed = true;
+            phase = "restart-playing";
+            SampleCalendar(lifecycle, scenario, force: true, boundary: "after-restart-continue");
+            while (vm.Show_HUD_Briefing || Director.instance.Paused)
+            { SameScenario(lifecycle, scenario); Deadline(); yield return null; }
+            SameScenario(lifecycle, scenario);
+            Require(Director.instance.SimRunning, "normal restart briefing Continue resumed simulation");
+            while (scenario.getGameOverState() <= 0)
+            { SameScenario(lifecycle, scenario); Deadline(); yield return null; }
+            SameScenario(lifecycle, scenario);
+            restartOutcome = outcome = scenario.getGameOverState();
+            SampleCalendar(lifecycle, scenario, force: true, boundary: "restart-terminal");
+            Require(restartOutcome > 1, "second legitimate native defeat observed");
+            yield return null;
+            Deadline(); SameScenario(lifecycle, scenario);
+            Require(runtime.TryReadAdmittedAttempt(session, out Guid secondDefeated, out bool secondActive)
+                && !secondActive && secondDefeated == restartAttempt,
+                "second defeat retired the adopted restart attempt");
+            phase = "restart-profile-readback";
+            var finalFiles = CampaignProfileFiles.Open(manifest, profiles, Paths.GameRootPath);
+            Require(finalFiles.Definition.ManifestFingerprint == manifestHash, "restart manifest remained byte-identical");
+            var finalProgress = finalFiles.LoadProgress(profile);
+            afterPresent = finalProgress != null;
+            afterCompleted = Copy(finalProgress?.CompletedMapIds);
+            Require(beforePresent == afterPresent && Equal(beforeCompleted, afterCompleted),
+                "both defeats left exact durable progress and profile presence unchanged");
+            using (var input = finalFiles.OpenVerifiedMap(map))
+                Require(string.Equals(input.Name, selectedFile, StringComparison.OrdinalIgnoreCase),
+                    "map remained hash-verified after the second defeat");
+            restartVerified = true;
+        }
         phase = "complete";
     }
 
@@ -249,6 +398,48 @@ internal sealed class CampaignSelfTest
     {
         if (lifecycle.Current?.SessionId != session || !ReferenceEquals(scenario, GameData.scenario))
             throw new InvalidOperationException("The selected mission session or scenario is no longer current.");
+        SampleCalendar(lifecycle, scenario);
+    }
+
+    private void SampleCalendar(IMissionLifecycleCapability lifecycle, GameData.Scenarios scenario,
+        bool force = false, string boundary = "periodic")
+    {
+        calendarLifecycle = lifecycle;
+        calendarScenario = scenario;
+        SampleCalendar(force, boundary);
+    }
+
+    // The explicit self-test runs on Unity. Capture scalar observations at most
+    // once per second, plus named boundaries, without changing game state. Missing
+    // or replaced context grants no sample; telemetry failure cannot change the
+    // existing launch/outcome/profile verdict. A timeout still retains prior data.
+    private void SampleCalendar(bool force, string boundary)
+    {
+        double elapsed = clock.Elapsed.TotalSeconds;
+        if (!force && elapsed < nextCalendarSample) return;
+        nextCalendarSample = elapsed + 1;
+        if (!force && calendarSamples.Count >= MaximumCalendarSamples)
+        { calendarSamplesTruncated = true; return; }
+        var lifecycle = calendarLifecycle;
+        var scenario = calendarScenario;
+        try
+        {
+            if (lifecycle == null || scenario == null || session <= 0
+                || lifecycle.Current?.SessionId != session || !ReferenceEquals(scenario, GameData.scenario)) return;
+            var state = GameData.Instance.lastGameState;
+            if (state == null) return;
+            var sample = new CalendarObservation(elapsed, boundary, phase, session, state);
+            if (lifecycle.Current?.SessionId != session || !ReferenceEquals(scenario, GameData.scenario)) return;
+            if (calendarSamples.Count == MaximumCalendarSamples)
+            {
+                // Keep the first observation and latest forced terminal/failure
+                // boundary without growing the bounded report.
+                calendarSamplesTruncated = true;
+                calendarSamples[MaximumCalendarSamples - 1] = sample;
+            }
+            else calendarSamples.Add(sample);
+        }
+        catch { if (calendarReadFailures < MaximumCalendarSamples) calendarReadFailures++; }
     }
 
     private static bool FrontEndReady()
@@ -338,7 +529,12 @@ internal sealed class CampaignSelfTest
     }
 
     private void Note(string observation) { if (notes.Count < 24) notes.Add(Bounded(observation)); }
-    private void Failure(Exception error) { failures++; Note(phase + ": " + error.GetType().Name + ": " + error.Message); }
+    private void Failure(Exception error)
+    {
+        SampleCalendar(force: true, boundary: "failure");
+        failures++;
+        Note(phase + ": " + error.GetType().Name + ": " + error.Message);
+    }
 
     private void Finish()
     {
@@ -356,9 +552,19 @@ internal sealed class CampaignSelfTest
                 profile_before_present = beforePresent, profile_after_present = afterPresent,
                 completed_before = beforeCompleted, completed_after = afterCompleted, notes,
                 shared_startup_command_observed = startupCommandObserved,
+                stock_restart_requested = verifyStockRestart, stock_restart_verified = restartVerified,
+                stock_restart_confirmation_used = restartConfirmationUsed, runtime_restart_adopted = restartAdopted,
+                restart_briefing_observed = restartBriefingObserved, normal_restart_briefing_continue_used = restartContinueUsed,
+                first_session_id = firstSession, restart_session_id = restartSession, restart_from_session_id = restartedFromSession,
+                first_attempt_id = firstAttempt.ToString("D"), restart_attempt_id = restartAttempt.ToString("D"),
+                first_outcome = firstOutcome, restart_outcome = restartOutcome,
                 briefing_observed = briefingObserved, normal_briefing_continue_used = continueUsed,
                 stock_intro_escape_used = introSkipUsed, front_end_last_state = frontEndLastState,
                 front_end_observations = frontEndObservations,
+                calendar_source = "managed-published-PlayState",
+                calendar_samples = calendarSamples,
+                calendar_samples_truncated = calendarSamplesTruncated,
+                calendar_read_failures = calendarReadFailures,
                 exit_owner = "runner", campaign_entry_outcome_and_profile_verified = success
             };
             byte[] json = JsonSerializer.SerializeToUtf8Bytes(data, new JsonSerializerOptions { WriteIndented = true });
