@@ -122,7 +122,8 @@ class DatedObjectiveTests(unittest.TestCase):
             return (value, {"raw_size_validated": True}) if with_info else value
 
         with tempfile.TemporaryDirectory(prefix="lf-dated-objective-") as temporary:
-            source, target = Path(temporary) / "original.map", Path(temporary) / "template.map"
+            directory = Path(temporary).resolve(strict=True)
+            source, target = directory / "original.map", directory / "template.map"
             source.write_bytes(b"original")
             target.write_bytes(b"template")
             with patch.object(objectives, "SectionReader", return_value=Reader()), \
