@@ -1,11 +1,12 @@
-"""Read-only plan for one exact isolated native SEA4 stroke.
+"""Read-only plans for narrowly verified native SEA4 replay.
 
-This recognizes the seven-layer singleton witnessed by matched SH1/Crusader
-native editor controls and a keep/objective composition. It does not convert
-water payloads, execute a stroke, or qualify connected sea, rivers or arbitrary
-terrain. The existing visual-only tools are unchanged.
+The original singleton APIs retain their exact seven-layer profile contract.
+The additive observed dispatcher admits only the measured horizontal straight3
+and L5 orientation. It neither copies water payloads nor executes native calls;
+other water and mixed terrain remain unsupported.
 """
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 import struct
 
@@ -255,4 +256,211 @@ def check_sea_profile(path, plan):
         raise ValueError("SEA4 plan geometry is inconsistent.")
     layers = _read_target(path, signature)
     _check_surface(layers, plan.target_x, plan.target_y, 800, sea=True)
+    _same(path, signature)
+
+
+def _connected_shape(points):
+    """Only the measured orientation, translated freely; no rotation inference."""
+    points = tuple(sorted(points, key=lambda p: (p[1], p[0])))
+    if len(set(points)) != len(points) or len(points) not in (3, 5):
+        raise ValueError('Connected sea requires one measured straight3 or L5 component.')
+    left, top = (min((x for x, y in points)), min((y for x, y in points)))
+    offsets = tuple(((x - left, y - top) for x, y in points))
+    if offsets == ((0, 0), (1, 0), (2, 0)):
+        return 'straight3'
+    if offsets == ((0, 0), (1, 0), (2, 0), (2, 1), (2, 2)):
+        return 'L5'
+    raise ValueError('Connected sea shape/orientation is not the measured straight3 or L5.')
+
+def _comparison_cells(points):
+    """Union the old 5x5 scopes, including all measured connected effects."""
+    cells = {
+        (x + dx, y + dy)
+        for x, y in points
+        for dx in range(-2, 3)
+        for dy in range(-2, 3)
+    }
+    return tuple(sorted(cells, key=lambda point: (point[1], point[0])))
+
+def _observation_effects(cells, observations):
+    baselines = {identity: baseline for identity, width, baseline, profile in _LAYERS}
+    return tuple(
+        (identity, tuple(xy for xy, value in zip(cells, values) if value != baselines[identity]))
+        for identity, width, values in observations
+    )
+
+@dataclass(frozen=True)
+class ConnectedSeaPlan:
+    """Measured straight3/L5 replay with immutable actual source observations.
+
+    The seven source fields are read at their full extent with CRC, then captured
+    over the union of the cells' existing 5x5 comparison domains. The exact
+    nonbaseline effect coordinates are retained too. No shape-specific target
+    postprofile, display-bit normalization or alternate replay order is used.
+    Signatures remain caller bookends and are omitted from the semantic receipt.
+    """
+    source_signature: tuple
+    target_signature: tuple
+    shape: str
+    source_cells: tuple
+    target_cells: tuple
+    comparison_cells: tuple
+    observations: tuple
+    effect_cells: tuple
+
+    def __post_init__(self):
+        for signature in (self.source_signature, self.target_signature):
+            if (type(signature) is not tuple or len(signature) != 4
+                    or any(type(value) is not int or value < 0 for value in signature)):
+                raise ValueError('Connected sea signatures must be immutable identity tuples.')
+        if type(self.source_cells) is not tuple or type(self.target_cells) is not tuple:
+            raise ValueError('Connected sea cells must be immutable tuples.')
+        for cell in (*self.source_cells, *self.target_cells):
+            if type(cell) is not tuple or len(cell) != 3 or any((type(v) is not int for v in cell)):
+                raise ValueError('Connected sea cells require exact integer geometry.')
+        points = tuple(((x, y) for x, y, ordinal in self.source_cells))
+        if points != tuple(sorted(points, key=lambda p: (p[1], p[0]))) or self.shape != _connected_shape(points):
+            raise ValueError('Connected sea cells are not in the measured deterministic order.')
+        expected_source = tuple(((x, y, _ordinal(x, y, 400)) for x, y in points))
+        expected_target = tuple(
+            (x + 200, y + 200, geometry.crusader_cell_ordinal(x + 200, y + 200))
+            for x, y in points
+        )
+        if self.source_cells != expected_source or self.target_cells != expected_target:
+            raise ValueError('Connected sea source/target geometry is inconsistent.')
+        for x, y in points:
+            for dx in (-8, 8):
+                for dy in (-8, 8):
+                    _ordinal(x + dx, y + dy, 400)
+        if type(self.comparison_cells) is not tuple or self.comparison_cells != _comparison_cells(points):
+            raise ValueError('Connected sea comparison domain is incomplete.')
+        if type(self.observations) is not tuple or len(self.observations) != len(_LAYERS):
+            raise ValueError('Connected sea needs all seven immutable source observations.')
+        for observation, (identity, width, baseline, profile) in zip(self.observations, _LAYERS):
+            if type(observation) is not tuple or len(observation) != 3:
+                raise ValueError('Connected sea observation must be immutable.')
+            observed_id, observed_width, values = observation
+            field_matches = (type(observed_id) is int and type(observed_width) is int
+                             and (observed_id, observed_width) == (identity, width))
+            values_match = (
+                type(values) is tuple and len(values) == len(self.comparison_cells)
+                and all(type(value) is int and 0 <= value < (1 << (8 * width)) for value in values)
+            )
+            if not field_matches or not values_match:
+                raise ValueError('Connected sea observation field/extent differs.')
+        if (type(self.effect_cells) is not tuple
+                or self.effect_cells != _observation_effects(self.comparison_cells, self.observations)):
+            raise ValueError('Connected sea exact effect union differs from observations.')
+
+    def as_dict(self):
+        """Stable semantic witness; values are bound by exact little-endian hashes."""
+        fields = {
+            str(identity): hashlib.sha256(
+                b''.join(value.to_bytes(width, 'little') for value in values)
+            ).hexdigest()
+            for identity, width, values in self.observations
+        }
+        return {
+            'kind': 'connected_sea4', 'shape': self.shape, 'mapper': 4,
+            'source': [{'x': x, 'y': y, 'ordinal': ordinal} for x, y, ordinal in self.source_cells],
+            'target': [{'x': x, 'y': y, 'ordinal': ordinal} for x, y, ordinal in self.target_cells],
+            'comparison': {
+                'source_coordinates': [{'x': x, 'y': y} for x, y in self.comparison_cells],
+                'source_fields_sha256': fields,
+                'source_effect_coordinates': {
+                    str(identity): [{'x': x, 'y': y} for x, y in cells]
+                    for identity, cells in self.effect_cells
+                },
+            },
+        }
+
+def _check_connected_occupancy(layers, points, size):
+    for x, y in points:
+        for dy in range(-8, 9):
+            for dx in range(-8, 9):
+                ordinal = _ordinal(x + dx, y + dy, size)
+                if any((_word(layers[identity], ordinal, 2) for identity in _OCCUPANCY)):
+                    raise ValueError('Connected sea safety neighborhood is occupied.')
+
+def prepare_sea_replay(source, template):
+    """Add observed straight3/L5 plans; retain the original singleton callable.
+
+    Only freely translated measured orientations are admitted, with one exact
+    sea component, flat nonsea height/default8 and visual0 around it, and empty
+    occupancy neighborhoods. Unsupported shapes, square9, mixed words, rivers
+    and shared0x80 refuse. The target must have the exact dry replay precondition.
+    This neither writes data nor executes native code.
+    """
+    source = maps.plain(Path(source))
+    template = maps.plain(Path(template))
+    if source.suffix.casefold() != '.map' or template.suffix.casefold() != '.map':
+        raise ValueError('SEA4 planning requires source and template .map files.')
+    physical = terrain.inspect_physical_terrain(source)
+    counts = physical['unsupported_feature_counts']
+    if counts['sea'] in (0, 1):
+        return prepare_sea(source, template)
+    if counts['river'] or counts['impassable_bit_0x80'] or counts['sea'] not in (3, 5):
+        raise ValueError('Only isolated sea, measured straight3 or L5 are supported; other water refuses.')
+    source_signature = tuple(physical['source_signature'])
+    target_signature = maps.signature(template.lstat())
+    source_layers = _read_source(source, source_signature)
+    ordinals = []
+    for ordinal, (word,) in enumerate(struct.iter_unpack('<I', source_layers[1003])):
+        if word & 1:
+            if word != 1:
+                raise ValueError('Connected sea centers require the exact uncombined word1.')
+            ordinals.append(ordinal)
+    points = tuple(sorted((_coordinates(o) for o in ordinals), key=lambda p: (p[1], p[0])))
+    if len(points) != counts['sea']:
+        raise ValueError('Source changed during connected sea enumeration.')
+    shape = _connected_shape(points)
+    cells = _comparison_cells(points)
+    _check_connected_occupancy(source_layers, points, 400)
+    centers = set(points)
+    for x, y in cells:
+        ordinal = _ordinal(x, y, 400)
+        expected_height = 0 if (x, y) in centers else 8
+        surface = tuple(_word(source_layers[identity], ordinal, 1) for identity in (1005, 1045, 1037))
+        if surface != (expected_height, expected_height, 0):
+            raise ValueError('Connected sea requires the measured flat source height/default/visual domain.')
+        if _word(source_layers[1003], ordinal, 4) not in ((1,) if (x, y) in centers else (0, 32768)):
+            raise ValueError('Connected sea comparison domain has an unmeasured physical word.')
+    observations = tuple(
+        (identity, width, tuple(_word(source_layers[identity], _ordinal(x, y, 400), width) for x, y in cells))
+        for identity, width, baseline, profile in _LAYERS
+    )
+    target_layers = _read_target(template, target_signature)
+    _check_connected_occupancy(target_layers, tuple(((x + 200, y + 200) for x, y in points)), 800)
+    for x, y in cells:
+        ordinal = geometry.crusader_cell_ordinal(x + 200, y + 200)
+        if any(_word(target_layers[identity], ordinal, width) != baseline
+               for identity, width, baseline, profile in _LAYERS):
+            raise ValueError('Connected sea target differs from the exact dry staged reset.')
+    _same(source, source_signature)
+    _same(template, target_signature)
+    return ConnectedSeaPlan(
+        source_signature, tuple(target_signature), shape,
+        tuple((x, y, _ordinal(x, y, 400)) for x, y in points),
+        tuple((x + 200, y + 200, geometry.crusader_cell_ordinal(x + 200, y + 200)) for x, y in points),
+        cells, observations, _observation_effects(cells, observations),
+    )
+
+def check_sea_replay(path, plan):
+    """Compare observed connected fields exactly; never mask display differences."""
+    if isinstance(plan, SeaPlan):
+        return check_sea_profile(path, plan)
+    if not isinstance(plan, ConnectedSeaPlan):
+        raise ValueError('An immutable admitted sea plan is required.')
+    path = maps.plain(Path(path))
+    signature = maps.signature(path.lstat())
+    layers = _read_target(path, signature)
+    _check_connected_occupancy(layers, tuple(((x, y) for x, y, ordinal in plan.target_cells)), 800)
+    for identity, width, values in plan.observations:
+        for (x, y), expected in zip(plan.comparison_cells, values):
+            actual = _word(layers[identity], geometry.crusader_cell_ordinal(x + 200, y + 200), width)
+            if actual != expected:
+                raise ValueError(
+                    f'Connected sea source/target field mismatch in section {identity + 2000} '
+                    f'at ({x + 200},{y + 200}).'
+                )
     _same(path, signature)

@@ -7,7 +7,8 @@ budgets cannot interrupt a stuck native call; the external owner must contain it
 Importing this module performs no native load, subprocess, file write or network I/O.
 Only v202 source, v236/tag4036 target, active400 and scenario/subtype(3,1) qualify.
 Supported plans are keep60, optional single woodcutter51 and isolated stonewall25.
-An exact isolated SEA4 profile may precede a sole keep60; general water refuses.
+An exact singleton, horizontal straight3 or measured L5 may precede a sole keep60.
+Other water refuses. Connected fields are compared to actual source observations.
 This worker verifies editor save/reopen, not rendering, gameplay or a complete port.
 """
 from collections import Counter
@@ -30,7 +31,10 @@ import sh1de_map_inventory as maps
 import sh1de_gold_objectives as objectives
 import sh1de_height_transfer as geometry
 from sh1de_keep_plan import plan_placements
-from sh1de_sea_plan import SeaPlan, prepare_sea, check_sea_profile
+# Keep the existing worker validation call names for callers that replace pure
+# validation. The dispatchers preserve singleton behavior and add connected plans.
+from sh1de_sea_plan import (SeaPlan, ConnectedSeaPlan, prepare_sea_replay as prepare_sea,
+                            check_sea_replay as check_sea_profile)
 from sh1de_output_paths import checked_output
 import shcde_map_rewrite as crusader
 
@@ -157,7 +161,7 @@ def prepare_replay(*,game_root,source,expected_source_sha256,staged,expected_sta
     # than trusting a receipt or accepting an arbitrary water bypass flag.
     sea=prepare_sea(source,staged)
     if sea is not None:
-        need(isinstance(sea,SeaPlan), "A typed isolated SEA4 plan is required")
+        need(isinstance(sea,(SeaPlan,ConnectedSeaPlan)), "A typed admitted SEA4 plan is required")
         need([op["mapper"] for op in plan["native_operations"]]==[60],
              "SEA4 currently requires the independently qualified sole keep composition")
         need(sea.source_signature==source_pin["signature"] and sea.target_signature==staged_pin["signature"],
@@ -347,14 +351,13 @@ def check_saved_ground(staged, saved, reloaded, walls=(), sea=None):
         need(saved_defaults==defaults==reopened_defaults,
              "Native placement or reopen changed the prepared default height")
     else:
-        index=sea.target_ordinal
+        sea_cells={sea.target_ordinal} if isinstance(sea,SeaPlan) else {cell[2] for cell in sea.target_cells}
         need(all(len(data)==geometry.TARGET_CELLS for data in (before,canonical,defaults,saved_defaults,reopened_defaults)),
              "SEA4 height/default layer extent differs")
-        need((before[index],canonical[index],defaults[index],saved_defaults[index])==(8,0,8,0),
+        need(all((before[index],canonical[index],defaults[index],saved_defaults[index])==(8,0,8,0) for index in sea_cells),
              "SEA4 did not restore the exact staged height/default center")
-        need(saved_defaults==reopened_defaults and all(a==b for i,(a,b) in enumerate(zip(defaults,saved_defaults)) if i!=index),
-             "Native SEA4 changed default heights outside its center or on reopening")
-        sea_cells.add(index)
+        need(saved_defaults==reopened_defaults and all(a==b for i,(a,b) in enumerate(zip(defaults,saved_defaults)) if i not in sea_cells),
+             "Native SEA4 changed default heights outside its centers or on reopening")
     need(canonical == crusader.read_section(reloaded, 3005), "Fresh editor reopen changed native heights")
     perimeter = set()
     for row in range(200, 600):
@@ -406,6 +409,20 @@ def check_placement_layers(path, plan):
 def _apply_sea(editor,ticks,sea):
     if sea is None:
         return []
+    if isinstance(sea,ConnectedSeaPlan):
+        # Qualified batching retains every complete stroke, but defers the tick
+        # until the bounded measured component ends. Singleton cadence below is
+        # deliberately unchanged.
+        editor.set_player(1)
+        actions=[]
+        for x,y,ordinal in sea.target_cells:
+            _active_coordinate(x,y)
+            need(int(editor.start_action(4))==4, "Native connected SEA4 mapper did not start")
+            for state in (1,2,2,3):
+                value=int(editor.action(4,x,y,1,1,0,0,state))
+                actions.append({"mapper":4,"state":state,"result":value,"native_x":x,"native_y":y})
+        ticks.run("sea4-connected-commit",focus=sea.target_cells[-1][:2])
+        return actions
     need(isinstance(sea,SeaPlan), "A typed isolated SEA4 plan is required")
     focus=(sea.target_x,sea.target_y)
     _active_coordinate(*focus)
@@ -479,7 +496,7 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
         editor.load(saved_path)
         if sea is not None:
             editor.set_mode(14,10)
-            ticks.run("reopen-sea4",focus=(sea.target_x,sea.target_y))
+            ticks.run("reopen-sea4",focus=(sea.target_x,sea.target_y) if isinstance(sea,SeaPlan) else sea.target_cells[-1][:2])
         reopened=editor.save("reopened.map");reopened_path=Path(reopened["path"])
         need(active_buildings(crusader.read_section(reopened_path,4013))==prepared["expected"], "Native reopen changed building identities")
         for identity in (1056,1057,1058,1062,1063,3037):
@@ -497,7 +514,8 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
         "native_sha256":NATIVE_SHA256,"converted":saved,"reopened":reopened,
         "verified_buildings":sum(prepared["expected"].values()),"normalized_perimeter_cells":normalized,
         "recognized_woodcutters":len(plan["recognized_woodcutters"]),"recognized_stonewalls":len(plan["recognized_stonewalls"]),
-        "recognized_sea_cells":int(sea is not None),"verified_sea_neighborhoods":int(sea is not None),
+        "recognized_sea_cells":len(sea.target_cells) if isinstance(sea,ConnectedSeaPlan) else int(sea is not None),
+        "verified_sea_neighborhoods":len(sea.target_cells) if isinstance(sea,ConnectedSeaPlan) else int(sea is not None),
         "sea_replay":sea.as_dict() if sea is not None else None,
         "ticks":ticks.log,"actions":actions,"inputs_unchanged":True,
         "result_file":str(out/"replay-result.json")}

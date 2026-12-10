@@ -15,7 +15,7 @@ This document records requirements, not a claim that the complete port works.
 | Knight appearance: Crusader / European | Independent cosmetic selection | Mapping, runtime adapter and menu pending |
 | Music: Crusader / SH1 | Selects the music source independently of sound effects/voices | Local music import implemented; playback routing and menu pending |
 | Audio: Crusader / SH1 | Selects supported effects/voices independently of music | Local media import and FSB5 Vorbis WAV export implemented; in-game routing and menu pending |
-| SH1 campaigns/trails | Play compatible converted maps in campaign order with objectives and progression | Conversion and progression pending; original maps can be imported locally |
+| SH1 scenarios and campaigns | Play converted invasions in authored mission order with persistent progress | A limited invasion converter and campaign launcher are verified against authored fixtures. Legacy maps and general scenario rules remain open. |
 
 Appearance selectors must map idle, movement, attack, death, facing, owner colour
 and previews correctly. They must preserve Crusader unit identities, combat
@@ -70,8 +70,8 @@ maps, invasions, campaigns, unit appearances or audio playback in Crusader.
 
 ## Gameplay conversion acceptance
 
-See the [map and scenario porting plan](SH1DE_MAP_PORTING.md) for observed
-container families, the source preflight and native acceptance fixtures.
+See the [map and scenario porting guide](SH1DE_MAP_PORTING.md) for supported
+terrain, placements, objectives, campaign startup and native acceptance results.
 
 Map conversion needs explicit source/target format readers, version detection,
 validated terrain/object/building/unit mappings and target serialization. Preserve

@@ -366,3 +366,141 @@ class SeaPlanTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+def connected_layers(points, *, target=False):
+    """Original synthetic observations, not a claimed native postprofile."""
+    value=layers(target=target)
+    shift=200 if target else 0
+    for x,y in points:
+        for identity,word in ((1003,1),(1005,0),(1045,0)):
+            put(value,identity,(x+shift,y+shift),word,target=target)
+    x,y=points[0][0]-1,points[0][1]-1
+    for identity,word in ((1003,0),(1006,8),(1007,0x123),(1030,247)):
+        put(value,identity,(x+shift,y+shift),word,target=target)
+    return value
+
+
+def connected_test_plan(shape="straight3", *, source_signature=(1,2,3,4),target_signature=(5,6,7,8)):
+    points=((173,233),(174,233),(175,233))
+    if shape=="L5":
+        points+=((175,234),(175,235))
+    value=connected_layers(points)
+    cells=tuple(sorted({(x+dx,y+dy) for x,y in points for dx in range(-2,3) for dy in range(-2,3)},key=lambda p:(p[1],p[0])))
+    observed=tuple((identity,WIDTHS[identity],tuple(struct.unpack_from(FORMATS[WIDTHS[identity]],value[identity],ordinal(x,y,400)*WIDTHS[identity])[0] for x,y in cells)) for identity in PROFILE)
+    effects=tuple((identity,tuple(xy for xy,word in zip(cells,words) if word!=BASELINE[identity])) for identity,width,words in observed)
+    return sea.ConnectedSeaPlan(source_signature,target_signature,shape,
+        tuple((x,y,ordinal(x,y,400)) for x,y in points),tuple((x+200,y+200,ordinal(x+200,y+200,800)) for x,y in points),cells,observed,effects)
+
+
+class ConnectedSeaPlanTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dry_target=map_bytes(layers(target=True),target=True)
+
+    def setUp(self):
+        temporary=tempfile.TemporaryDirectory();self.addCleanup(temporary.cleanup)
+        self.root=Path(temporary.name).resolve()
+        self.source=self.root/"source.map";self.target=self.root/"template.map";self.saved=self.root/"saved.map"
+        self.target.write_bytes(self.dry_target)
+
+    def test_dynamic_observations_translate_and_original_singleton_callable_stays_strict(self):
+        for anchor,shape in (((173,233),"straight3"),((219,179),"L5")):
+            points=tuple((anchor[0]+dx,anchor[1]+dy) for dx,dy in (((0,0),(1,0),(2,0)) if shape=="straight3" else ((0,0),(1,0),(2,0),(2,1),(2,2))))
+            self.source.write_bytes(map_bytes(connected_layers(points)))
+            self.saved.write_bytes(map_bytes(connected_layers(points,target=True),target=True))
+            plan=sea.prepare_sea_replay(self.source,self.target)
+            self.assertIsInstance(plan,sea.ConnectedSeaPlan)
+            self.assertEqual(plan.shape,shape)
+            self.assertEqual(len(plan.comparison_cells),35 if shape=="straight3" else 45)
+            self.assertEqual([(x,y) for x,y,o in plan.source_cells],list(points))
+            self.assertEqual([(x,y) for x,y,o in plan.target_cells],[(x+200,y+200) for x,y in points])
+            self.assertIsNone(sea.check_sea_replay(self.saved,plan))
+            with self.assertRaisesRegex(ValueError,"exactly one"):sea.prepare_sea(self.source,self.target)
+            receipt=plan.as_dict();self.assertEqual(receipt["kind"],"connected_sea4")
+            self.assertEqual(set(receipt["comparison"]["source_fields_sha256"]),set(str(k) for k in PROFILE))
+            self.assertNotIn("signature",str(receipt));self.assertNotIn(str(self.root),str(receipt))
+            receipt["source"][0]["x"]=-1;self.assertEqual(plan.source_cells[0][0],anchor[0])
+            with self.assertRaises(FrozenInstanceError):plan.shape="square9"
+
+    def test_each_observed_field_is_exact_and_display_plus16_is_not_normalized(self):
+        points=((173,233),(174,233),(175,233),(175,234),(175,235))
+        self.source.write_bytes(map_bytes(connected_layers(points)))
+        plan=sea.prepare_sea_replay(self.source,self.target)
+        self.saved.write_bytes(map_bytes(connected_layers(points,target=True),target=True))
+        valid=connected_layers(points,target=True)
+        for identity in PROFILE:
+            altered={k:bytes(v) for k,v in valid.items()}
+            data=bytearray(altered[identity]);index=ordinal(372,432,800)*WIDTHS[identity]
+            old=struct.unpack_from(FORMATS[WIDTHS[identity]],data,index)[0]
+            struct.pack_into(FORMATS[WIDTHS[identity]],data,index,old+(16 if identity==1007 else 1))
+            altered[identity]=bytes(data)
+            with self.subTest(section=identity),patch.object(sea,"_read_target",return_value=altered):
+                with self.assertRaisesRegex(ValueError,"field mismatch"):sea.check_sea_replay(self.saved,plan)
+        altered=connected_layers(points,target=True);put(altered,1012,(381,441),1,target=True)
+        with patch.object(sea,"_read_target",return_value={k:bytes(v) for k,v in altered.items()}):
+            with self.assertRaisesRegex(ValueError,"occupied"):sea.check_sea_replay(self.saved,plan)
+
+    def test_other_components_or_orientations_and_square9_refuse_without_writes(self):
+        shapes=(((173,233),(173,234),(173,235)),
+                ((173,233),(174,233),(176,233)),
+                ((173,233),(174,233),(175,233),(173,234),(173,235)),
+                tuple((x,y) for y in range(233,236) for x in range(173,176)))
+        for points in shapes:
+            data=map_bytes(connected_layers(points));self.source.write_bytes(data)
+            with self.subTest(points=points),self.assertRaises(ValueError):sea.prepare_sea_replay(self.source,self.target)
+            self.assertEqual(self.source.read_bytes(),data)
+            self.assertEqual(self.target.read_bytes(),self.dry_target)
+
+    def test_connected_source_and_target_still_require_full_crc_extent_and_dry_reset(self):
+        points=((173,233),(174,233),(175,233))
+        original=map_bytes(connected_layers(points));self.source.write_bytes(original)
+        row=section(original,1007,False)
+        corrupt=changed(original,row["absolute_offset"]+8,struct.unpack_from("<I",original,row["absolute_offset"]+8)[0]^1)
+        self.source.write_bytes(corrupt)
+        with self.assertRaises(ValueError):sea.prepare_sea_replay(self.source,self.target)
+        short=connected_layers(points);short[1030]=short[1030][:-1]
+        self.source.write_bytes(map_bytes(short))
+        with self.assertRaises(ValueError):sea.prepare_sea_replay(self.source,self.target)
+        self.source.write_bytes(original)
+        for identity in PROFILE:
+            target=layers(target=True)
+            put(target,identity,(373,433),BASELINE[identity]^1,target=True)
+            with self.subTest(dry_field=identity),patch.object(sea,"_read_target",return_value={k:bytes(v) for k,v in target.items()}):
+                with self.assertRaisesRegex(ValueError,"dry staged reset"):sea.prepare_sea_replay(self.source,self.target)
+        plan=sea.prepare_sea_replay(self.source,self.target)
+        with self.assertRaises(ValueError):replace(plan,comparison_cells=plan.comparison_cells[:-1])
+        with self.assertRaises(ValueError):replace(plan,effect_cells=())
+        with self.assertRaises(ValueError):replace(plan,shape="square9")
+
+
+    def test_stage_resets_only_connected_water_centers_and_retains_the_observed_witness(self):
+        import sh1de_stage_invasion as stage
+        points=((173,233),(174,233),(175,233))
+        source_values=connected_layers(points)
+        self.source.write_bytes(map_bytes(source_values))
+        source_signature=inventory.signature(self.source.lstat());target_signature=inventory.signature(self.target.lstat())
+        prepared={3005:sea.geometry.embed_height_layer(bytes(source_values[1005]),bytes([8])*320800),
+                  3045:sea.geometry.embed_height_layer(bytes(source_values[1045]),bytes([8])*320800)}
+        original=prepared.copy()
+        entities={"plan_available":True,"recognized_woodcutters":[],"recognized_stonewalls":[],"source_signature":source_signature}
+        metadata={"source_signature":source_signature,"target_signature":target_signature}
+        with patch.object(stage,"plan_placements",return_value=entities),patch.object(stage.height,"prepare_heights",return_value=(prepared,{},source_signature,target_signature)),patch.object(stage.terrain,"prepare_terrain",return_value=({3037:bytes(320800)},metadata)),patch.object(stage.objectives,"prepare_objectives",return_value=({}, {}, source_signature,target_signature)),patch.object(stage.crusader,"rewrite_map",return_value={}) as writer:
+            result=stage.stage_invasion(self.source,self.target,self.root/"out.map")
+        replacements=writer.call_args.args[2]
+        centers={ordinal(x+200,y+200,800) for x,y in points}
+        for identity in (3005,3045):
+            expected=bytearray(original[identity])
+            for index in centers:expected[index]=8
+            self.assertEqual(replacements[identity],bytes(expected))
+        self.assertEqual(result["sea_replay"]["shape"],"straight3")
+        self.assertEqual(len(result["sea_replay"]["source"]),3)
+        self.assertFalse((self.root/"out.map").exists())
+        square=tuple((x,y) for y in range(233,236) for x in range(173,176))
+        self.source.write_bytes(map_bytes(connected_layers(square)))
+        with patch.object(stage.crusader,"rewrite_map") as writer:
+            with self.assertRaises(stage.terrain.PhysicalTerrainAdmissionError):
+                stage.stage_invasion(self.source,self.target,self.root/"square.map")
+            writer.assert_not_called()
+        self.assertFalse((self.root/"square.map").exists())

@@ -18,7 +18,7 @@ import sh1de_height_transfer as height
 from sh1de_keep_plan import plan_placements
 import sh1de_map_inventory as maps
 from sh1de_map_payload import encode_dcl_runs
-from sh1de_sea_plan import prepare_sea
+from sh1de_sea_plan import SeaPlan, prepare_sea_replay
 import sh1de_terrain_transfer as terrain
 import shcde_map_rewrite as crusader
 
@@ -77,11 +77,11 @@ def stage_invasion(source, template, output, *, protected_roots=()):
     physical = terrain.inspect_physical_terrain(source)
     sea = None
     if not physical["admitted"]:
-        # Only the independently verified single-sea recipe can reconstruct
-        # physical terrain in this pipeline. Leave all other exclusions in force.
-        if physical["refusal_names"] != ["sea"] or physical["unsupported_feature_counts"]["sea"] != 1:
+        # Only measured singleton/straight3/L5 plans can reconstruct water.
+        # The typed source planner retains all other physical exclusions.
+        if physical["refusal_names"] != ["sea"] or physical["unsupported_feature_counts"]["sea"] not in (1, 3, 5):
             raise terrain.PhysicalTerrainAdmissionError(physical)
-        sea = prepare_sea(source, template)
+        sea = prepare_sea_replay(source, template)
         if sea is None:
             raise ValueError("The source changed during sea placement preparation.")
     entities = plan_placements(source)
@@ -89,7 +89,7 @@ def stage_invasion(source, template, output, *, protected_roots=()):
         raise ValueError(entities["reason"])
 
     if sea is not None and (entities["recognized_woodcutters"] or entities["recognized_stonewalls"]):
-        raise ValueError("The isolated sea replay is qualified with the player-one keep placement.")
+        raise ValueError("Sea replay is qualified only with the player-one keep placement.")
 
     heights, height_info, source_signature, target_signature = height.prepare_heights(source, template)
     land, land_info = terrain.prepare_terrain(source, template)
@@ -104,13 +104,17 @@ def stage_invasion(source, template, output, *, protected_roots=()):
     visual_types = land[terrain.TARGET_SECTION]
     surface_resets = _stage_stonewall_surface(template, heights, visual_types, entities)
     if sea is not None:
-        index = sea.target_ordinal
-        if (heights[3005][index], heights[3045][index], visual_types[index]) != (0, 0, 0):
-            raise ValueError("The transferred sea cell differs from the verified native stroke.")
-        # Replay starts on dry ground. The native stroke restores the sea
-        # heights and recomputes its coupled logic, display and path fields.
+        cells = ((sea.target_x, sea.target_y, sea.target_ordinal),) if isinstance(sea, SeaPlan) else sea.target_cells
+        for _, _, index in cells:
+            if (heights[3005][index], heights[3045][index], visual_types[index]) != (0, 0, 0):
+                raise ValueError("The transferred sea cell differs from the verified native stroke.")
+        # Reset only water centers. Native replay restores them and computes all
+        # coupled fields; no source logic/display/path bytes are transplanted.
         for layer in (3005, 3045):
-            heights[layer] = heights[layer][:index] + bytes([8]) + heights[layer][index + 1:]
+            restored = bytearray(heights[layer])
+            for _, _, index in cells:
+                restored[index] = 8
+            heights[layer] = bytes(restored)
 
     replacements = {}
     for component in (heights, land, events):

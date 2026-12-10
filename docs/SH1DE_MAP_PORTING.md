@@ -75,17 +75,22 @@ sizes and choose a fresh output file.
 python tools/sh1de_height_transfer.py --source source.map --template crusader-template.map --output heights.map
 ```
 
-The default active size is 400. Pass `--active-size 300` for a 300-tile source
-and template. The tool verifies both size fields in the template and all four
-input layer CRCs. The active area contributes 80,400 or 45,300 cells per layer
-at the same coordinate offset. The remaining cells in Crusader's 320,800-cell
-storage and the template's other sections retain their bytes.
+The default active size is 400. Pass `--active-size 160`, `200` or `300` for a
+matching smaller source and template. The tool verifies both size fields in
+the template and all four input layer CRCs. The active area maps at the same
+coordinate offset. The remaining cells in Crusader's 320,800-cell storage
+and the template's other sections retain their bytes.
 
 Three asymmetric native brush markers verified the coordinate mapping and the
 height values. Crusader loaded and reopened all three converted maps. Its
 native save restored 1,596 zero perimeter heights to the corresponding
 defaults in each control. All other height bytes and the complete default
 layer survived that save and reopen.
+
+Native reopen of the 160- and 200-tile outputs retained the transferred
+height marker and the full default layer. Crusader set the current height
+to 8 in 636 and 796 perimeter cells respectively. At some of those cells,
+the preserved default height was 9 or 10.
 
 ## Transfer the verified gold objectives
 
@@ -164,14 +169,14 @@ The native editor rebuilds the sea fields and verifies seven layers before
 and after reopening. The placement check covers a clear 17-by-17 area.
 Rivers, beaches and known impassable terrain still require their own mappings.
 
-Three adjacent sea cells and an L-shaped group of five matched across
-the seven compared layers after save and reopen in both editors. The
-three-cell result also matched when the native worker settled the strokes
-together. A separate reconstruction of the L-shaped group preserved the keep
-and seven terrain layers through a fresh editor reopen. The Crusader simulation
-reached the authored victory objective. A 3-by-3 square matched six checked
-layers and differed in four display words. The production converter currently
-admits the separately verified isolated-cell profile.
+The converter also accepts a horizontal row of three sea cells and the
+verified five-cell L orientation with a sole player-one keep. It compares
+all seven layers in the affected area with the original Stronghold map after
+each Crusader editor save. Both production outputs reopened and won their
+authored objectives in native play. A 3-by-3 square differed in four display
+words and was refused before native replay or output publication. The two
+positive controls and the refusal completed in 18.7 seconds with 233 MiB
+peak job commit.
 
 One-cell and three-cell river controls kept the source height, default
 height, cliff, display, path and visual values at the checked tiles.
@@ -229,9 +234,9 @@ check took 26.2 seconds and peaked at 230 MiB of job commit with two CPU
 cores.
 
 The native converter requires the supported Windows DLL cohort. The
-portable inventory and staging commands also run on Linux. Physical water,
-resource placement, additional scenario actions and older source formats
-need individual mappings and runtime controls.
+portable inventory and staging commands also run on Linux. Other water
+shapes, resource placement, additional scenario actions and older source
+formats need individual mappings and runtime controls.
 
 ## Campaign progression controls
 
@@ -253,6 +258,8 @@ while the date stayed January 1066 and the February objective remained
 pending. Two directly authored Crusader controls also stayed in January
 through 16,384 ticks each. Native readback marked the clock-start event done
 in the second control, and the February event remained pending in both.
+The unmodified stock Rockhold scenario also remained in January after
+16,384 ticks through the same native loader used by those controls.
 
 ## Author and launch a campaign
 

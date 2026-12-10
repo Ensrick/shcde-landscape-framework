@@ -103,11 +103,22 @@ def _verified_output(row, expected_path):
 
 
 def _verify_sea_receipt(receipt, sea_replay, placement_plan):
+    connected = isinstance(sea_replay, dict) and sea_replay.get("kind") == "connected_sea4"
     expected_count = 0 if sea_replay is None else 1
+    if connected:
+        expected_count = {"straight3": 3, "L5": 5}.get(sea_replay.get("shape"))
+        require(expected_count is not None and type(sea_replay.get("mapper")) is int and sea_replay["mapper"] == 4,
+                "Unsupported connected sea witness.")
+        for field in ("source", "target"):
+            cells = sea_replay.get(field)
+            require(isinstance(cells, list) and len(cells) == expected_count
+                    and all(isinstance(cell, dict) and set(cell) == {"x", "y", "ordinal"}
+                            and all(type(cell[key]) is int for key in cell) for cell in cells),
+                    "Connected sea witness has invalid cell geometry.")
     for field in ("recognized_sea_cells", "verified_sea_neighborhoods"):
         count = receipt.get(field, 0)
         require(type(count) is int and count == expected_count,
-                "Worker sea counts differ from the admitted singleton plan.")
+                "Worker sea counts differ from the admitted sea plan.")
 
     observed = receipt.get("sea_replay")
     actions = receipt.get("actions", [])
@@ -118,19 +129,26 @@ def _verify_sea_receipt(receipt, sea_replay, placement_plan):
                 "Worker reported sea replay for a land-only plan.")
         return
 
-    # Compare the JSON values with their types intact. Numeric equality in Python
-    # alone would accept a boolean or float in place of an integer coordinate.
+    # JSON comparison retains numeric types and all dynamic observation hashes.
+    # A staged witness is still checked against original files below for connected
+    # plans; a matching invented receipt is not publication authority.
     require(isinstance(sea_replay, dict) and isinstance(observed, dict)
             and json.dumps(observed, sort_keys=True) == json.dumps(sea_replay, sort_keys=True),
-            "Worker sea witness differs from the staged singleton plan.")
+            "Worker sea witness differs from the staged sea plan.")
     require([op["mapper"] for op in placement_plan["native_operations"]] == [60],
-            "Singleton sea replay requires the qualified keep-only placement.")
+            "Sea replay requires the qualified keep-only placement.")
     states = (1, 2, 2, 3)
-    expected = [(mapper, state) for mapper in (4, 60) for state in states]
+    expected = [(4, state) for _ in range(expected_count) for state in states] + [(60, state) for state in states]
     require(all(isinstance(action, dict) and all(type(action.get(key)) is int for key in ("mapper", "state", "result"))
                 for action in actions)
             and [(action["mapper"], action["state"]) for action in actions] == expected,
-            "Worker did not replay the four sea actions before the four keep actions.")
+            "Worker did not replay the sea actions before the four keep actions.")
+    if connected:
+        for number, cell in enumerate(sea_replay["target"]):
+            require(all(type(action.get("native_x")) is int and type(action.get("native_y")) is int
+                        and (action["native_x"], action["native_y"]) == (cell["x"], cell["y"])
+                        for action in actions[4 * number:4 * number + 4]),
+                    "Worker connected sea action coordinates differ from the admitted order.")
 
 
 def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=None):
@@ -146,7 +164,7 @@ def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=No
             and receipt.get("source_sha256") == source.sha256
             and receipt.get("staged_sha256") == staged.sha256
             and receipt.get("native_sha256") == native.NATIVE_SHA256, "Worker receipt does not bind the admitted inputs.")
-    _verified_output(receipt.get("converted"), working_dir / "converted.map")
+    converted = _verified_output(receipt.get("converted"), working_dir / "converted.map")
     reopened = _verified_output(receipt.get("reopened"), working_dir / "reopened.map")
 
     # Recheck the portion that this pipeline promises to publish using the
@@ -156,6 +174,17 @@ def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=No
     geometry._target_size(reopened.path, reopened.signature)
     expected_buildings = native.validate_plan(placement_plan)
     _verify_sea_receipt(receipt, sea_replay, placement_plan)
+    if isinstance(sea_replay, dict) and sea_replay.get("kind") == "connected_sea4":
+        # Independently re-read full CRC/extent source and staged arrays after
+        # worker retirement, then compare actual fields in both output files.
+        observed_plan = native.prepare_sea(source.path, staged.path)
+        require(isinstance(observed_plan, native.ConnectedSeaPlan)
+                and observed_plan.source_signature == source.signature
+                and observed_plan.target_signature == staged.signature
+                and json.dumps(observed_plan.as_dict(), sort_keys=True) == json.dumps(sea_replay, sort_keys=True),
+                "Connected sea witness differs from the pinned source/staged observations.")
+        native.check_sea_profile(converted.path, observed_plan)
+        native.check_sea_profile(reopened.path, observed_plan)
     require(type(receipt.get("verified_buildings")) is int and receipt["verified_buildings"] == sum(expected_buildings.values()),
             "Worker building count differs from the admitted placement plan.")
     require(native.active_buildings(crusader.read_section(reopened.path, 4013)) == expected_buildings,

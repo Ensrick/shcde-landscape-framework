@@ -12,6 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import sh1de_convert_invasion as convert
 from test_shcde_map_rewrite import fixture
+from test_sh1de_sea_plan import connected_test_plan
 
 
 def digest(data):
@@ -82,7 +83,7 @@ class ConvertInvasionTests(unittest.TestCase):
                         output_sha256=digest(self.staged_bytes), output_bytes=len(self.staged_bytes)),
         }
         if sea:
-            receipt["sea_replay"] = singleton_sea()
+            receipt["sea_replay"] = connected_test_plan(sea).as_dict() if isinstance(sea,str) else singleton_sea()
         return receipt
 
     def worker(self, game_root, source, staged, working_dir, case, sea=False):
@@ -103,9 +104,17 @@ class ConvertInvasionTests(unittest.TestCase):
                        reopened=saved("reopened.map"), verified_buildings=len(self.buildings),
                        gameplay_verified=False, rendering_verified=False, full_conversion_verified=False)
         if sea or case == "unexpected-sea":
-            receipt.update(sea_replay=singleton_sea(), recognized_sea_cells=1, verified_sea_neighborhoods=1,
-                           actions=[dict(mapper=mapper, state=state, result=-1)
-                                    for mapper in (4, 60) for state in (1, 2, 2, 3)])
+            if isinstance(sea,str):
+                plan=connected_test_plan(sea)
+                actions=[dict(mapper=4,state=state,result=-1,native_x=x,native_y=y)
+                         for x,y,o in plan.target_cells for state in (1,2,2,3)]
+                actions += [dict(mapper=60,state=state,result=-1) for state in (1,2,2,3)]
+                receipt.update(sea_replay=plan.as_dict(),recognized_sea_cells=len(plan.source_cells),
+                               verified_sea_neighborhoods=len(plan.source_cells),actions=actions)
+            else:
+                receipt.update(sea_replay=singleton_sea(), recognized_sea_cells=1, verified_sea_neighborhoods=1,
+                               actions=[dict(mapper=mapper, state=state, result=-1)
+                                        for mapper in (4, 60) for state in (1, 2, 2, 3)])
         elif case == "land-receipt":
             receipt.update(sea_replay=None, recognized_sea_cells=0, verified_sea_neighborhoods=0,
                            actions=[dict(mapper=60, state=state, result=-1) for state in (1, 2, 2, 3)])
@@ -134,6 +143,15 @@ class ConvertInvasionTests(unittest.TestCase):
             receipt["verified_buildings"] -= 1
         elif case == "sea-action-land-only":
             receipt["actions"] = [dict(mapper=4, state=1, result=-1)]
+        elif case == "connected-hash":
+            receipt["sea_replay"]["comparison"]["source_fields_sha256"]["1007"]="0"*64
+        elif case == "connected-order":
+            actions=receipt["actions"]
+            receipt["actions"]=actions[4:8]+actions[:4]+actions[8:]
+        elif case == "connected-partial":
+            receipt["actions"].pop(1)
+        elif case == "connected-count":
+            receipt["verified_sea_neighborhoods"]=1
         (working_dir / "replay-result.json").write_text(json.dumps(receipt), encoding="utf-8")
 
     def convert(self, case="good", output=None, *, sea=False):
@@ -143,7 +161,9 @@ class ConvertInvasionTests(unittest.TestCase):
             return self.stage(*args, sea=sea, **kwargs)
 
         with patch.object(convert, "_require_windows"), patch.object(convert, "stage_invasion", stage), \
-             patch.object(convert, "_run_worker", side_effect=lambda *args: self.worker(*args, case=case, sea=sea)):
+             patch.object(convert, "_run_worker", side_effect=lambda *args: self.worker(*args, case=case, sea=sea)), \
+             patch.object(convert.native,"prepare_sea",side_effect=lambda src,stg: None if case=="connected-proof" else connected_test_plan(sea,source_signature=convert.maps.signature(src.lstat()),target_signature=convert.maps.signature(stg.lstat()))), \
+             patch.object(convert.native,"check_sea_profile",side_effect=ValueError("connected readback refused") if case=="connected-readback" else None):
             return convert.convert_invasion(self.source, self.template, output, game_root=self.game, scratch_dir=self.scratch)
 
     def test_publishes_byte_exact_native_reopen_and_cleans_scratch(self):
@@ -228,6 +248,30 @@ class ConvertInvasionTests(unittest.TestCase):
         self.assertEqual(options["creationflags"], 0x08000000)
         self.assertEqual(options["cwd"], self.scratch)
         self.assertEqual(options["env"]["TEMP"], str(self.scratch))
+
+
+    def test_connected_witness_actions_and_independent_readback_precede_publication(self):
+        for shape,count in (("straight3",3),("L5",5)):
+            with self.subTest(shape=shape):
+                output=self.root/(shape+".map")
+                result=self.convert(sea=shape,output=output)
+                self.assertEqual(result["sea_replay"],connected_test_plan(shape).as_dict())
+                self.assertEqual(result["recognized_sea_cells"],count)
+                self.assertEqual(result["verified_sea_neighborhoods"],count)
+                self.assertEqual(output.read_bytes(),self.reopened_bytes)
+                self.assertEqual(list(self.scratch.iterdir()),[])
+
+    def test_connected_receipt_inventions_and_field_refusals_cannot_publish(self):
+        for case,reason in (("connected-hash","sea witness differs"),("connected-order","action coordinates"),
+                            ("connected-partial","sea actions before"),("connected-count","sea counts differ"),
+                            ("connected-proof","pinned source/staged observations"),("connected-readback","connected readback refused")):
+            with self.subTest(case=case),self.assertRaisesRegex(ValueError,reason):
+                self.convert(case,sea="L5")
+            self.assertFalse(self.output.exists())
+            self.assertEqual(list(self.scratch.iterdir()),[])
+        square={"kind":"connected_sea4","shape":"square9","mapper":4,"source":[],"target":[]}
+        with self.assertRaisesRegex(ValueError,"Unsupported connected"):
+            convert._verify_sea_receipt({},square,{"native_operations":[{"mapper":60}]})
 
 
 if __name__ == "__main__":

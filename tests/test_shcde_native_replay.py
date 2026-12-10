@@ -228,10 +228,14 @@ class SingletonSeaReplayTests(unittest.TestCase):
     def test_direct_worker_orders_sea_before_keep_and_verifies_both_native_outputs(self):
         # Native I/O is replaced; the real worker orchestrator and action paths
         # run. Actual binary profiles/CRC admission live in SeaPlan's own tests.
-        for has_sea in (False,True):
-            with self.subTest(sea=has_sea),tempfile.TemporaryDirectory() as temporary:
+        from test_sh1de_sea_plan import connected_test_plan
+        for kind in ("none","single","straight3","L5"):
+            has_sea=kind!="none"
+            with self.subTest(sea=kind),tempfile.TemporaryDirectory() as temporary:
                 root=Path(temporary).resolve();out=root/"owned";staged=root/"staged.map";staged.write_bytes(b"synthetic")
-                sea=sea_plan() if has_sea else None;candidate=plan();expected=replay.validate_plan(candidate)
+                sea=(sea_plan() if kind=="single" else connected_test_plan(kind)) if has_sea else None
+                count=len(sea.target_cells) if isinstance(sea,replay.ConnectedSeaPlan) else int(has_sea)
+                candidate=plan();expected=replay.validate_plan(candidate)
                 admitted={"working_dir":out,"native":{},"source":{},"staged":{"path":str(staged)},"plan":candidate,"expected":expected,"sea":sea}
                 editor=Mock();editor.start_action.side_effect=lambda mapper:mapper;editor.action.return_value=-1
                 def save(name):
@@ -241,10 +245,40 @@ class SingletonSeaReplayTests(unittest.TestCase):
                 with patch.object(replay,"_require_windows_x64"),patch.object(replay,"prepare_replay",return_value=admitted),patch.object(replay,"NativeEditor",return_value=editor),patch.object(replay,"_Ticks",return_value=ticks),patch.object(replay,"_isolated_working_directory",side_effect=lambda p:nullcontext()),patch.object(replay.crusader,"read_section",return_value=b"opaque"),patch.object(replay,"active_buildings",return_value=expected),patch.object(replay,"check_saved_ground",return_value=0),patch.object(replay,"check_placement_layers"),patch.object(replay,"check_sea_profile") as verify,patch.object(replay,"_unchanged"):
                     result=replay.replay_staged_invasion(game_root=root,source=root/"source.map",expected_source_sha256="a"*64,
                         staged=staged,expected_staged_sha256="b"*64,working_dir=out)
-                self.assertEqual([item["mapper"] for item in result["actions"]],([4]*4 if has_sea else [])+[60]*4)
+                self.assertEqual([item["mapper"] for item in result["actions"]],[4]*(4*count)+[60]*4)
                 self.assertEqual(result["sea_replay"],sea.as_dict() if has_sea else None)
-                self.assertEqual(result["recognized_sea_cells"],int(has_sea))
-                self.assertEqual(result["verified_sea_neighborhoods"],int(has_sea))
+                self.assertEqual(result["recognized_sea_cells"],count)
+                self.assertEqual(result["verified_sea_neighborhoods"],count)
                 self.assertEqual([call.args[0] for call in verify.call_args_list],[out/"converted.map",out/"reopened.map"] if has_sea else [])
                 self.assertEqual(json.loads((out/"replay-result.json").read_bytes())["sea_replay"],result["sea_replay"])
                 self.assertEqual(result["verified_buildings"],9)
+
+
+
+class ConnectedSeaReplayTests(unittest.TestCase):
+    def test_verified_batch_preserves_every_stroke_and_defers_one_tick(self):
+        from test_sh1de_sea_plan import connected_test_plan
+        for shape,count in (("straight3",3),("L5",5)):
+            sea=connected_test_plan(shape);editor=Mock();ticks=Mock()
+            editor.start_action.return_value=4;editor.action.return_value=-1
+            actions=replay._apply_sea(editor,ticks,sea)
+            self.assertEqual(len(actions),4*count)
+            self.assertEqual([call.args for call in editor.action.call_args_list],
+                [(4,x,y,1,1,0,0,state) for x,y,o in sea.target_cells for state in (1,2,2,3)])
+            self.assertEqual([(a["native_x"],a["native_y"]) for a in actions],[(x,y) for x,y,o in sea.target_cells for _ in range(4)])
+            self.assertTrue(all(a["result"]==-1 for a in actions))
+            ticks.run.assert_called_once_with("sea4-connected-commit",focus=sea.target_cells[-1][:2])
+
+    def test_ground_allows_only_the_exact_connected_center_set(self):
+        from test_sh1de_sea_plan import connected_test_plan
+        sea=connected_test_plan("L5");centers={cell[2] for cell in sea.target_cells}
+        before=bytes([8])*320800;after=bytearray(before)
+        for index in centers:after[index]=0
+        data={(p,k):before for p in ("staged","saved","reopened") for k in (3005,3045)}
+        for p in ("saved","reopened"):
+            for k in (3005,3045):data[p,k]=bytes(after)
+        with patch.object(replay.crusader,"read_section",side_effect=lambda p,k:data[str(p),k]):
+            self.assertEqual(replay.check_saved_ground("staged","saved","reopened",sea=sea),0)
+            altered=bytearray(after);altered[min(centers)-1]=0
+            data["saved",3045]=data["reopened",3045]=bytes(altered)
+            with self.assertRaisesRegex(ValueError,"outside"):replay.check_saved_ground("staged","saved","reopened",sea=sea)

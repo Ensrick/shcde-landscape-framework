@@ -1,7 +1,7 @@
 """Transfer verified SH1:DE height layers into a separate Crusader map.
 
 Accepts v202 SH1 and v236/tag4036 Crusader maps with matching active size
-400 or 300. Both height layers follow native-authored coordinate witnesses.
+160, 200, 300 or 400. Both height layers follow native-authored coordinate witnesses.
 Terrain types, logic, objects, events and other template sections are
 unchanged. A successful height transfer does not establish playability.
 """
@@ -23,7 +23,7 @@ import shcde_map_rewrite as crusader
 SOURCE_CELLS = 80400
 TARGET_CELLS = 320800
 ACTIVE_SIZE = 400
-SUPPORTED_ACTIVE_SIZES = (300, ACTIVE_SIZE)
+SUPPORTED_ACTIVE_SIZES = (160, 200, 300, ACTIVE_SIZE)
 HEIGHT_SECTIONS = ((1005, 3005), (1045, 3045))
 
 
@@ -41,7 +41,7 @@ def crusader_cell_ordinal(x, y):
 
 def _validate_active_size(active_size):
     if type(active_size) is not int or active_size not in SUPPORTED_ACTIVE_SIZES:
-        raise ValueError("Height transfer requires active size 300 or 400.")
+        raise ValueError("Height transfer requires active size 160, 200, 300 or 400.")
 
 
 def _source_cell_ordinal(x, y):
@@ -53,7 +53,7 @@ def _source_cell_ordinal(x, y):
 def embed_height_layer(source, target, *, active_size=ACTIVE_SIZE):
     """Copy only the centered active diamond into an immutable target layer.
 
-    Stronghold and Crusader store their full 400- and 800-row diamonds at both
+    Stronghold and Crusader store their full 400- and 800-row diamonds at all
     qualified sizes. Native asymmetric markers used the same (+200,+200)
     offset. Inactive Crusader cells retain the template bytes.
     """
