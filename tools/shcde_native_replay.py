@@ -6,6 +6,8 @@ The DLL is process-lifetime state: no safe unload/reuse is claimed. Internal tic
 budgets cannot interrupt a stuck native call; the external owner must contain it.
 Importing this module performs no native load, subprocess, file write or network I/O.
 Default invasion replay admits only v202 source, v236/tag4036 target and scenario/subtype(3,1).
+Explicit legacy-river-stock/fresh roles own a partial nativeRiver14 stage and
+require separate first/fresh/independent-reference verification before completion.
 An explicit legacy-numeric-close role performs one partial original201/active300
 numeric close only; its caller owns the ordered pair verification and other holds.
 Active400 is the default. Explicit active300 supports only a dry player-one keep.
@@ -350,12 +352,29 @@ def _river_tick_limit(river=None):
     return 18 if len(river.target_cells)==3 else 13
 
 
+def _focus300(focus):
+    """Pure existing North-camera operands shared by legacy preflight and ticks."""
+    _active_coordinate(*focus,active_size=300)
+    a,b=focus[0]-250,focus[1]-250
+    diagonal=a+b-150
+    signed_half=diagonal//2 if diagonal>=0 else -((-diagonal)//2)
+    north=300-diagonal
+    tile_x=a-signed_half+north//2-1
+    tile_y=north+150-tile_x-2
+    row,col=449-tile_x-tile_y,(tile_x-tile_y+150)//2
+    need(1<=row<=300 and 1<=col<150,"Active-300 focus is outside the witnessed interior")
+    return dict(screenCentrePosX=2*col,screenCentrePosY=300-row,
+        scrBoundsLeft=max(1,col-6),scrBoundsRight=min(150,col+6),
+        scrBoundsTop=max(1,row-17),scrBoundsBottom=min(300,row+70))
+
+
 class _Ticks:
     def __init__(self, editor, *, river=None, active_size=400):
         _require_active_size(active_size)
         need(active_size != 300 or river is None, "River replay is not qualified on active-300 maps")
         self.active_size = active_size
         self.tick_limit = _river_tick_limit(river)
+        self.time_limit = 25
         self.spec = _TICK_SPEC
         self.buffers = {
             "data": _GuardedBuffer(c_int16, self.spec["memory"]),
@@ -375,7 +394,7 @@ class _Ticks:
     def run(self, label, *, focus=None, unit_view=False):
         need(type(unit_view) is bool and (not unit_view or (focus is not None and self.active_size==400)),
              "Unit views require the fixed active400 focused camera")
-        need(len(self.log) < self.tick_limit and time.monotonic() - self.started < 25, "Diagnostic tick budget exceeded")
+        need(len(self.log) < self.tick_limit and time.monotonic() - self.started < getattr(self,"time_limit",25), "Diagnostic tick budget exceeded")
         for buffer in self.buffers.values():
             buffer.check()
         values = {name: 0 for name in self.spec["order"]}
@@ -417,17 +436,7 @@ class _Ticks:
             need(focus is not None, "Active-300 ticks require the admitted keep focus")
             # The measured active300 camera uses truncation toward zero. The
             # existing active400 operand calculation above is deliberately kept.
-            a, b = focus[0] - 250, focus[1] - 250
-            diagonal = a + b - 150
-            signed_half = diagonal // 2 if diagonal >= 0 else -((-diagonal) // 2)
-            north = 300 - diagonal
-            tile_x = a - signed_half + north // 2 - 1
-            tile_y = north + 150 - tile_x - 2
-            row, col = 449 - tile_x - tile_y, (tile_x - tile_y + 150) // 2
-            need(1 <= row <= 300 and 1 <= col < 150, "Active-300 focus is outside the witnessed interior")
-            values.update(screenCentrePosX=2*col, screenCentrePosY=300-row,
-                          scrBoundsLeft=max(1, col-6), scrBoundsRight=min(150, col+6),
-                          scrBoundsTop=max(1, row-17), scrBoundsBottom=min(300, row+70))
+            values.update(_focus300(focus))
         if unit_view:
             # Stock Archer controls used an off-map cursor independently of
             # their focused camera. Do not let hover change the unit view.
@@ -928,6 +937,125 @@ def replay_legacy_numeric_close(*,game_root,source,expected_source_sha256,staged
     return result
 
 
+class _LegacyRiverTicks(_Ticks):
+    """Only the explicit immutable legacy plan selects a larger count ceiling.
+
+    The existing count/clock/canary checks are inherited without resets. Only
+    this typed role selects22450/40 maximum; normal13/18-call paths stay25s.
+    """
+    def __init__(self,editor,plan):
+        import sh1de_legacy_river as legacy
+        need(isinstance(plan,legacy.LegacyRiverPlan) and 0<len(plan.target_cells)<=legacy.MAX_CENTERS
+             and plan.tick_limit==4*len(plan.target_cells)+2 and plan.tick_limit<=22450,
+             "A bounded immutable legacy River plan is required before native buffers")
+        super().__init__(editor,active_size=300)
+        self.tick_limit=plan.tick_limit
+        self.time_limit=40
+
+
+def _current_worker_identity():
+    """Actual current Windows process identity; called only inside explicit worker."""
+    from ctypes.wintypes import FILETIME
+    kernel=ctypes.WinDLL("kernel32",use_last_error=True)
+    kernel.GetCurrentProcess.argtypes=();kernel.GetCurrentProcess.restype=c_void_p
+    kernel.GetProcessTimes.argtypes=(c_void_p,POINTER(FILETIME),POINTER(FILETIME),POINTER(FILETIME),POINTER(FILETIME))
+    kernel.GetProcessTimes.restype=c_int32
+    created,exited,kernel_time,user_time=FILETIME(),FILETIME(),FILETIME(),FILETIME()
+    need(bool(kernel.GetProcessTimes(kernel.GetCurrentProcess(),byref(created),byref(exited),byref(kernel_time),byref(user_time))),
+         "Cannot read actual native worker process identity")
+    return {"pid":os.getpid(),"creationFileTime":(int(created.dwHighDateTime)<<32)|int(created.dwLowDateTime)}
+
+
+def _apply_legacy_river_stock(editor,ticks,plan):
+    """Actual mapper14 and four-state cadence; no field or derived-data writer."""
+    import sh1de_legacy_river as legacy
+    need(isinstance(plan,legacy.LegacyRiverPlan) and len(plan.target_cells)<=legacy.MAX_CENTERS,
+         "A bounded legacy River plan is required")
+    editor.set_player(1)
+    first=plan.target_cells[0][:2]
+    for number in (1,2):ticks.run("river300-initial-"+str(number),focus=first)
+    actions=selections=negative=0; digest=hashlib.sha256()
+    for number,(x,y,ordinal) in enumerate(plan.target_cells,1):
+        need(int(editor.start_action(14))==14,"Native legacy River mapper did not start")
+        selections+=1
+        for index,state in enumerate((1,2,2,3)):
+            result=int(editor.action(14,x,y,1,1,0,0,state))
+            # The observed -1 is legitimate, not a success/failure boolean.
+            digest.update(struct.pack("<6i",14,x,y,state,result,1))
+            actions+=1;negative+=result<0
+            ticks.run("river300-"+str(number)+"-"+str(index),focus=(x,y))
+    need(len(ticks.log)==plan.tick_limit,"Legacy River tick count differs")
+    return {"action_count":actions,"select_count":selections,"negative_action_returns":negative,
+            "action_identity_sha256":digest.hexdigest()}
+
+
+def replay_legacy_river(*,game_root,source,expected_source_sha256,staged,expected_staged_sha256,
+                        working_dir,base,expected_base_sha256,stock_receipt=None,fresh=False,active_size=400):
+    """One partial stock or genuine fresh River worker; owner must retire process.
+
+    Original numeric base stays independently pinned for both roles. Fresh
+    must consume the exact stock output and its receipt. Completion belongs
+    to the read-only first/fresh/independent-reference checker, never this
+    single-worker receipt. No Ford, actor, scenario or full-port admission.
+    """
+    import sh1de_legacy_river as legacy
+    need(type(fresh) is bool and type(active_size) is int and active_size==300,"Explicit legacy River role requires active300")
+    for digest in (expected_source_sha256,expected_staged_sha256,expected_base_sha256):legacy._digest(digest)
+    need((stock_receipt is not None)==fresh,"Only fresh River requires its stock receipt")
+    _require_windows_x64();game_root=maps.plain(Path(game_root));native_pin=_native_pin(game_root)
+    plan=legacy.prepare_legacy_river(source,base,source_profile=legacy.PROFILE,
+        expected_source_sha256=expected_source_sha256,expected_base_sha256=expected_base_sha256)
+    staged_pin=_pin(Path(staged),expected_staged_sha256);staged=Path(staged_pin["path"])
+    parent_pin=None
+    if fresh:
+        parent,parent_pin=legacy._read_receipt(stock_receipt)
+        parent_identity=_pin(Path(stock_receipt),parent_pin["sha256"])
+        legacy.validate_legacy_receipt(plan,parent,phase="stock")
+        need(legacy._public_pin(staged_pin)==legacy._public_pin(parent["converted"]),"Fresh must load exact stock output")
+        legacy.check_legacy_river_output(plan,staged)
+    else:
+        need(legacy._public_pin(staged_pin)==plan.base_pin(),"Stock must start independently from its numeric base")
+    producer=_current_worker_identity()
+    if fresh:need(legacy._producer(producer)!=legacy._producer(parent["producer"]),"Fresh requires a different process lifetime")
+    out=checked_output(working_dir,(game_root,plan.source,plan.base,staged))
+    need(not out.exists() and out.parent.is_dir(),"Use a fresh River working directory under an owned parent")
+    plan.require_unchanged();_unchanged(staged_pin);_unchanged(native_pin)
+    out.mkdir();started=time.monotonic()
+    with _isolated_working_directory(out):
+        editor=NativeEditor(game_root,out,active_size=300)
+        editor.load(staged);editor.set_mode(14,10)
+        ticks=_Ticks(editor,active_size=300) if fresh else _LegacyRiverTicks(editor,plan)
+        _native_lifetime.append(ticks)
+        if fresh:
+            for number,focus in enumerate(((373,433),(402,400),(418,379),(435,418)),1):
+                ticks.run("river300-fresh-"+str(number),focus=focus)
+            operations={"action_count":0,"select_count":0}
+        else:operations=_apply_legacy_river_stock(editor,ticks,plan)
+        saved=editor.save("converted.map")
+        _,diagnostics,actual=legacy.check_legacy_river_output(plan,Path(saved["path"]))
+        need(actual==legacy._public_pin(saved),"Native River output pin differs")
+        expected_ticks=4 if fresh else plan.tick_limit
+        need(len(ticks.log)==expected_ticks and all(row["canaries"] is True for row in ticks.log),"River tick/canary result differs")
+        plan.require_unchanged();_unchanged(staged_pin);_unchanged(native_pin)
+        if fresh:
+            need(legacy._read_receipt(stock_receipt)[1]==parent_pin,"Parent stock receipt changed")
+            _unchanged(parent_identity)
+    result={**plan.as_dict(),"schema":"legacy-river-worker/1","phase":"fresh" if fresh else "stock",
+        "input":legacy._public_pin(staged_pin),"converted":saved,"native_sha256":NATIVE_SHA256,
+        "producer":producer,"parent_stock_receipt":parent_pin,"tick_count":len(ticks.log),**operations,
+        "path_or_refresh_calls":0,"canaries_all_true":True,"inputs_unchanged":True,"river_output_verified":True,
+        "requires_process_retirement":True,"diagnostics":diagnostics,"elapsed_seconds":time.monotonic()-started}
+    encoded=(json.dumps(result,indent=2)+"\n").encode("utf8")
+    need(len(encoded)<=64*1024,"River receipt exceeds its fixed bound")
+    draft=out/(".river-result-"+uuid.uuid4().hex+".tmp")
+    with draft.open("xb") as stream:
+        stream.write(encoded);stream.flush();os.fsync(stream.fileno())
+    os.link(draft,out/"river-result.json")
+    try:draft.unlink()
+    except OSError:pass
+    return result
+
+
 def main(argv=None):
     import argparse
     parser=argparse.ArgumentParser(description=__doc__)
@@ -939,12 +1067,26 @@ def main(argv=None):
     roles.add_argument("--archer-step",choices=("place","reopen"))
     roles.add_argument("--defer-standing-archer",action="store_true")
     roles.add_argument("--legacy-numeric-close",action="store_true")
+    roles.add_argument("--legacy-river-stock",action="store_true")
+    roles.add_argument("--legacy-river-fresh",action="store_true")
+    parser.add_argument("--legacy-river-base",type=Path)
+    parser.add_argument("--legacy-river-base-sha256")
+    parser.add_argument("--legacy-river-stock-receipt",type=Path)
     args=parser.parse_args(argv)
     try:
-        replay=(replay_legacy_numeric_close if args.legacy_numeric_close else
-                replay_staged_invasion if args.archer_step is None else replay_standing_archer)
-        options=({} if args.legacy_numeric_close else
-                 ({"defer_standing_archer":True} if args.defer_standing_archer else {}) if args.archer_step is None else {"step":args.archer_step})
+        river_role=args.legacy_river_stock or args.legacy_river_fresh
+        if river_role:
+            need(args.legacy_river_base is not None and args.legacy_river_base_sha256 is not None,"Legacy River requires its original numeric base pin")
+            replay=replay_legacy_river
+            options=dict(base=args.legacy_river_base,expected_base_sha256=args.legacy_river_base_sha256,
+                         stock_receipt=args.legacy_river_stock_receipt,fresh=args.legacy_river_fresh)
+        else:
+            need(args.legacy_river_base is None and args.legacy_river_base_sha256 is None and args.legacy_river_stock_receipt is None,
+                 "River-only arguments require an explicit River role")
+            replay=(replay_legacy_numeric_close if args.legacy_numeric_close else
+                    replay_staged_invasion if args.archer_step is None else replay_standing_archer)
+            options=({} if args.legacy_numeric_close else
+                     ({"defer_standing_archer":True} if args.defer_standing_archer else {}) if args.archer_step is None else {"step":args.archer_step})
         result=replay(game_root=args.game_root,source=args.source,expected_source_sha256=args.source_sha256,
             staged=args.staged,expected_staged_sha256=args.staged_sha256,working_dir=args.working_dir,
             active_size=args.active_size,**options)
