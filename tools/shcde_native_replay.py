@@ -1,0 +1,465 @@
+"""Windows x64 CPU editor replay for the audited original custom-invasion subset.
+
+Caller MUST run this worker in an isolated, externally memory/time-bounded process,
+with a fresh owned working directory, and retire that process on success or error.
+The DLL is process-lifetime state: no safe unload/reuse is claimed. Internal tick
+budgets cannot interrupt a stuck native call; the external owner must contain it.
+Importing this module performs no native load, subprocess, file write or network I/O.
+Only v202 source, v236/tag4036 target, active400 and scenario/subtype(3,1) qualify.
+Supported plans are keep60, optional single woodcutter51 and isolated stonewall25.
+This worker verifies editor save/reopen, not rendering, gameplay or a complete port.
+"""
+from collections import Counter
+from contextlib import contextmanager
+import ctypes
+from ctypes import POINTER, byref, c_int16, c_int32, c_uint8, c_void_p, cast, sizeof, string_at
+import hashlib
+import json
+import os
+from pathlib import Path
+import struct
+import sys
+import time
+import uuid
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import sh1de_map_inventory as maps
+import sh1de_gold_objectives as objectives
+import sh1de_height_transfer as geometry
+from sh1de_keep_plan import plan_placements
+from sh1de_output_paths import checked_output
+import shcde_map_rewrite as crusader
+
+NATIVE_SHA256 = "fbcb93195fc7efca9bdac5204852efdd76f9818f59a6711750d77c9cef2831e2"
+NATIVE_BYTES = 3451392
+NATIVE_RELATIVE = "Stronghold Crusader Definitive Edition_Data/Plugins/x86_64/CrusaderDE.dll"
+MAX_MAP_BYTES = 8 * 1024 * 1024
+_loaded_once = False
+_native_lifetime = []
+
+
+def need(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def _hash(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _pin(path, expected=None):
+    path = maps.plain(path)
+    before = path.lstat()
+    need(path.is_file() and 0 < before.st_size <= MAX_MAP_BYTES, "Expected a bounded regular input file")
+    digest = _hash(path)
+    need(maps.signature(path.lstat()) == maps.signature(before), "Input changed while hashing")
+    if expected is not None:
+        need(type(expected) is str and len(expected)==64 and all(c in "0123456789abcdef" for c in expected), "Expected a lowercase SHA-256 pin")
+        need(digest == expected, "Input differs from the admitted SHA-256")
+    return {"path":str(path),"bytes":before.st_size,"sha256":digest,"signature":maps.signature(before)}
+
+
+def _unchanged(pin):
+    current = _pin(Path(pin["path"]), pin["sha256"])
+    need(current["signature"] == pin["signature"], "Input identity or metadata changed")
+
+
+def _native_pin(game_root):
+    root = maps.plain(Path(game_root))
+    need(root.is_dir() and (root / "Stronghold Crusader Definitive Edition.exe").is_file(), "Select the installed Crusader game directory")
+    pin = _pin(root / NATIVE_RELATIVE, NATIVE_SHA256)
+    need(pin["bytes"] == NATIVE_BYTES, "Unsupported native DLL size")
+    return pin
+
+
+def _active_coordinate(x,y):
+    need(type(x) is int and type(y) is int, "Placement coordinates must be integers")
+    xx,yy=x-200,y-200
+    need(0<=yy<400, "Placement is outside the active400 source domain")
+    width=2*(yy+1) if yy<200 else 2*(400-yy)
+    need(200-width//2<=xx<200+width//2, "Placement is outside the active diamond")
+    return geometry.crusader_cell_ordinal(x,y)
+
+
+def validate_plan(plan):
+    """Pure fail-closed validation of the current original-invasion operation shape."""
+    need(isinstance(plan,dict) and plan.get("plan_available") is True and plan.get("native_replay_required") is True,
+         "A qualified original placement plan is required")
+    operations=plan.get("native_operations")
+    need(isinstance(operations,list) and 1<=len(operations)<=3, "Unsupported placement operation count")
+    fields={"mapper","player","native_x","native_y","brush_size","in_game_not_editor","constructing_only","mouse_states","guarded_editor_tick_after_each"}
+    for op in operations:
+        need(isinstance(op,dict) and set(op)==fields, "Unsupported placement operation fields")
+        need(type(op["mapper"]) is int and type(op["player"]) is int and op["player"]==1
+             and type(op["brush_size"]) is int and op["brush_size"]==1, "Unsupported mapper/player/brush")
+        need(op["in_game_not_editor"] is False and op["constructing_only"] is False
+             and op["guarded_editor_tick_after_each"] is True
+             and op["mouse_states"]==[1,2,2,3] and all(type(x) is int for x in op["mouse_states"]), "Unsupported editor action semantics")
+        _active_coordinate(op["native_x"],op["native_y"])
+    mappers=[x["mapper"] for x in operations]
+    need(mappers in ([60],[60,51],[60,25],[60,51,25]), "Only the audited original keep/woodcutter/wall order is supported")
+    need(len(plan.get("recognized_woodcutters",[]))==mappers.count(51)
+         and len(plan.get("recognized_stonewalls",[]))==mappers.count(25), "Plan diagnostics disagree with operations")
+    rows=plan.get("expected_target_buildings")
+    need(isinstance(rows,list) and len(rows)==9+mappers.count(51), "Unsupported expected building set")
+    expected=Counter()
+    for row in rows:
+        need(isinstance(row,dict) and set(row)=={"type","owner","x","y"}
+             and all(type(row[k]) is int for k in row) and row["owner"]==1, "Invalid expected building identity")
+        _active_coordinate(row["x"],row["y"])
+        expected[row["type"],row["owner"],row["x"],row["y"]]+=1
+    kinds=Counter(row["type"] for row in rows)
+    need(kinds==Counter({40:1,71:1,72:1,73:1,55:1,10:4,**({3:1} if 51 in mappers else {})}), "Unsupported building kinds")
+    return expected
+
+
+def active_buildings(data):
+    """Read only the independently audited v236 identity fields, not opaque object state."""
+    need(isinstance(data,bytes) and len(data)==4000*812, "Unexpected native building table length")
+    rows=Counter()
+    for offset in range(0,len(data),812):
+        alive,kind=struct.unpack_from("<HH",data,offset+0xD0)
+        need(alive in (0,2), "Unsupported native building lifecycle state")
+        if alive==2:
+            owner=struct.unpack_from("<H",data,offset+0xD6)[0]
+            x,y=struct.unpack_from("<HH",data,offset+0xEE)
+            rows[kind,owner,x,y]+=1
+    return rows
+
+
+def prepare_replay(*,game_root,source,expected_source_sha256,staged,expected_staged_sha256,working_dir):
+    """Read/validate exact inputs only; no directory creation or native load."""
+    for digest in (expected_source_sha256,expected_staged_sha256):
+        need(type(digest) is str and len(digest)==64 and all(c in "0123456789abcdef" for c in digest),
+             "Both admitted input SHA-256 pins are mandatory")
+    native=_native_pin(game_root)
+    source_pin=_pin(Path(source),expected_source_sha256)
+    staged_pin=_pin(Path(staged),expected_staged_sha256)
+    source=Path(source_pin["path"]);staged=Path(staged_pin["path"])
+    need(source.suffix.casefold()==staged.suffix.casefold()==".map", "Only separate original invasion .map files qualify")
+    objectives._require_invasion(source,source_pin["signature"])
+    objectives._require_invasion(staged,staged_pin["signature"])
+    geometry._target_size(staged,staged_pin["signature"])
+    with source.open("rb") as stream:
+        layout=maps.inspect_stream(stream,source_pin["bytes"])
+        need(layout["directory_version"]==202, "Unsupported source invasion version")
+        # Source geometry is the audited raw1050=400 plus fixed layer extents
+        # checked by plan_placements. Its preamble is NOT the v236 target layout.
+    plan=plan_placements(source)
+    need(plan["source_sha256"]==expected_source_sha256, "Source changed during plan preparation")
+    expected=validate_plan(plan)
+    need(not active_buildings(crusader.read_section(staged,4013)), "Staged target already contains active buildings")
+    out=checked_output(working_dir,(Path(game_root),source,staged))
+    need(not out.exists() and out.parent.is_dir(), "Use a fresh nonexistent working directory under an existing owned parent")
+    for pin in (native,source_pin,staged_pin):_unchanged(pin)
+    return {"native":native,"source":source_pin,"staged":staged_pin,"working_dir":out,"plan":plan,"expected":expected}
+
+
+class NativeEditor:
+    """One process-lifetime editor. Caller must externally bound/retire this isolated process.
+
+    All native writable paths are owned scratch paths. Loading/saving is limited
+    to v236 custom invasions of active size400. Never construct in the GUI/import
+    process or reuse this module for a second native lifetime.
+    """
+    def __init__(self,game_root,working_dir):
+        global _loaded_once
+        need(os.name=="nt" and sizeof(c_void_p)==8 and sizeof(c_int16)==2 and sizeof(c_int32)==4, "Native replay requires Windows x64")
+        need(not _loaded_once, "Retire the isolated process after its one native editor lifetime")
+        self.pin=_native_pin(game_root)
+        self.root=maps.plain(Path(working_dir))
+        need(self.root.is_dir() and not any(self.root.iterdir()), "Native editor requires a fresh empty owned directory")
+        self.assets=self.root/"scratch-assets";self.saves=self.root/"scratch-saves";self.drafts=self.root/"native-drafts"
+        for path in (self.assets,self.saves,self.drafts):path.mkdir()
+        _loaded_once=True
+        _native_lifetime.append(self)
+        native=Path(self.pin["path"])
+        with os.add_dll_directory(str(native.parent)):
+            self.library=ctypes.WinDLL(str(native),winmode=0x1100)
+        self.set_path=self.bind("DLL_SetPath",c_int32,ctypes.c_char_p,c_int32,ctypes.c_char_p,c_int32,ctypes.c_char_p,c_int32)
+        self.pre_init=self.bind("DLL_PreInitMap_Editor",None,c_int32,c_int32,c_int32,c_int32,c_void_p)
+        self.load_map=self.bind("DLL_LoadSaveGame",c_int32,ctypes.c_char_p,c_int32,c_void_p,c_int32)
+        self.save_map=self.bind("DLL_SaveSaveGame",c_int32,ctypes.c_char_p,c_int32,*(c_int32,)*7)
+        self.set_mode=self.bind("DLL_SetAppMode",None,c_int32,c_int32)
+        self.set_player=self.bind("DLL_SetEditorPlayer",None,c_int32)
+        self.start_action=self.bind("DLL_StartMapAction",c_int32,c_int32)
+        self.action=self.bind("DLL_MapAction",c_int32,*(c_int32,)*8)
+        # Retain encoded buffers for the entire editor lifetime, even though the
+        # qualified wrapper's native calls receive explicit byte lengths.
+        self.paths=[str(x).encode("utf-16-le") for x in (self.assets,str(self.saves)+"\\",self.saves)]
+        self.set_path(*(v for data in self.paths for v in (data,len(data))))
+
+    def bind(self,name,returns,*arguments):
+        function=getattr(self.library,name);function.restype=returns;function.argtypes=arguments
+        return function
+
+    def load(self,path):
+        pin=_pin(Path(path));path=Path(pin["path"])
+        objectives._require_invasion(path,pin["signature"])
+        geometry._target_size(path,pin["signature"])
+        reply=_GuardedBuffer(c_int32,128)
+        self.pre_init(160,0,0,0,reply.pointer);reply.check()
+        argument=str(path).encode("utf-16-le")
+        status=int(self.load_map(argument,len(argument),reply.pointer,1));reply.check()
+        need(status>0 and reply.pointer[1]==400, "Native editor refused the qualified invasion geometry")
+        _unchanged(pin)
+        self.set_mode(11,0);self.set_player(1)
+
+    def save(self,name):
+        need(name in ("converted.map","reopened.map"), "Unsupported worker output name")
+        final=checked_output(self.root/name,())
+        need(not final.exists(), "Native output already exists")
+        draft_dir=self.drafts/uuid.uuid4().hex;draft_dir.mkdir()
+        draft=draft_dir/name
+        argument=str(draft).encode("utf-16-le")
+        status=int(self.save_map(argument,len(argument),200,200,-1,-1,0,0,1))
+        need(status>0 and draft.is_file(), "Native editor save failed")
+        pin=_pin(draft)
+        objectives._require_invasion(draft,pin["signature"])
+        geometry._target_size(draft,pin["signature"])
+        # Publish only the completed native file and atomically refuse a racing
+        # existing output. The caller owns every draft, including failed ones.
+        os.link(draft,final)
+        retained=False
+        try:
+            draft.unlink();draft_dir.rmdir()
+        except OSError:
+            retained=True
+        return {"path":str(final),"bytes":pin["bytes"],"sha256":pin["sha256"],"draft_retained":retained}
+
+
+_TICK_ORDER = ('data', 'radarMap', 'flattenedLandscape', 'mouseOverX', 'mouseOverY', 'shiftPressed', 'ctrlPressed', 'altPressed', 'retData', 'paused', 'ambientSoundChannel1', 'ambientSoundChannel2', 'speechSoundChannel1', 'speechSoundChannel2', 'musicPlaying', 'musicAboutToLoop', 'binkPlaying', 'screenCentrePosX', 'screenCentrePosY', 'screenTilesWide', 'screenTilesHigh', 'radarMapWidth', 'radarMapHeight', 'radarZoom', 'screenZoom', 'SH1RtsControls', 'troopMoveMode', 'screenCentreTileX', 'screenCentreTileY', 'choreBuffer', 'selectedChimpsBuffer', 'mpFrameSkip', 'buildingOverDepth', 'troopOverdepth', 'scrBoundsLeft', 'scrBoundsRight', 'scrBoundsTop', 'scrBoundsBottom')
+_POINTER_TYPES = {"data": POINTER(c_int16),"radarMap": POINTER(c_uint8),"retData": POINTER(c_uint8),"choreBuffer": POINTER(c_uint8),"selectedChimpsBuffer": POINTER(c_int32)}
+_TICK_SPEC = dict(memory=14700000,radar=800*800*4,selected=20000,game_center=(400,400),order=_TICK_ORDER,return_field_extent=2836)
+
+class _GuardedBuffer:
+    """Fixed native payload plus checked canaries; not OS guard pages."""
+    GUARD = 32
+
+    def __init__(self, kind, count):
+        need(kind in (c_int16, c_int32, c_uint8) and type(count) is int and 0 < count <= 14700000, "Invalid fixed native buffer")
+        self.count = count
+        self.storage = (kind * (count + 2 * self.GUARD))()
+        for index in range(self.GUARD):
+            self.storage[index] = 0x35
+            self.storage[self.GUARD + count + index] = 0x6A
+        self.pointer = cast(byref(self.storage, self.GUARD * sizeof(kind)), POINTER(kind))
+
+    def check(self):
+        need(all(self.storage[i] == 0x35 for i in range(self.GUARD)), "Native buffer prefix changed")
+        end = self.GUARD + self.count
+        need(all(self.storage[end + i] == 0x6A for i in range(self.GUARD)), "Native buffer suffix changed")
+
+
+class _Ticks:
+    def __init__(self, editor):
+        self.spec = _TICK_SPEC
+        self.buffers = {
+            "data": _GuardedBuffer(c_int16, self.spec["memory"]),
+            "radarMap": _GuardedBuffer(c_uint8, self.spec["radar"]),
+            "choreBuffer": _GuardedBuffer(c_uint8, 1000000),
+            "selectedChimpsBuffer": _GuardedBuffer(c_int32, self.spec["selected"]),
+            # Saved explicit field extents are 2548/2836. A 4096-byte ceiling
+            # leaves headroom; this is not a runtime Marshal.SizeOf assertion.
+            "retData": _GuardedBuffer(c_uint8, 4096),
+        }
+        need(len(_TICK_ORDER) == 38, "Tick declaration cardinality drift")
+        self.call = editor.bind("DLL_RunTick", c_int32,
+                               *(_POINTER_TYPES.get(name, c_int32) for name in self.spec["order"]))
+        self.log = []
+        self.started = time.monotonic()
+
+    def run(self, label):
+        need(len(self.log) < 13 and time.monotonic() - self.started < 25, "Diagnostic tick budget exceeded")
+        for buffer in self.buffers.values():
+            buffer.check()
+        values = {name: 0 for name in self.spec["order"]}
+        values.update({name: buffer.pointer for name, buffer in self.buffers.items()})
+        values.update(
+            mouseOverX=-1, mouseOverY=-1, paused=0,
+            # Deliberate fixed North/midpoint camera diagnostic, not a Unity
+            # camera readback. Screen and game centers are DIFFERENT spaces.
+            screenCentrePosX=200, screenCentrePosY=199,
+            screenTilesWide=10, screenTilesHigh=30,
+            radarMapWidth=124, radarMapHeight=124, radarZoom=1, screenZoom=1,
+            screenCentreTileX=self.spec["game_center"][0],
+            screenCentreTileY=self.spec["game_center"][1],
+            buildingOverDepth=-49, troopOverdepth=0,
+        )
+        if len(self.spec["order"]) == 38:
+            # N400, North, game400/400 -> local199/199 -> row201/column100.
+            # Saved zero-motion PreCalc bounds at target/current zoom1:
+            # col +/- W/2 +/-1; row-H/2-2 .. row+H/2+4+51.
+            values.update(scrBoundsLeft=94, scrBoundsRight=106,
+                          scrBoundsTop=184, scrBoundsBottom=271)
+        need(set(values) == set(self.spec["order"]), "Unexpected tick operand")
+        count = int(self.call(*(values[name] for name in self.spec["order"])))
+        for buffer in self.buffers.values():
+            buffer.check()
+        # Saved wrappers store this result as numTiles. Zero is legitimate.
+        # This broad allocation bound is NOT a decoded render-record proof.
+        need(0 <= count <= self.spec["memory"], "Native numTiles outside backing allocation bound")
+        self.log.append(dict(label=label, numTiles=count, canaries=True,
+                             returnPrefixHex=string_at(self.buffers["retData"].pointer, 32).hex()))
+        return count
+
+
+def check_saved_ground(staged, saved, reloaded, walls=()):
+    before = crusader.read_section(staged, 3005)
+    canonical = crusader.read_section(saved, 3005)
+    defaults = crusader.read_section(staged, 3045)
+    need(crusader.read_section(saved, 3045) == defaults == crusader.read_section(reloaded, 3045),
+         "Native placement or reopen changed the prepared default height")
+    need(canonical == crusader.read_section(reloaded, 3005), "Fresh editor reopen changed native heights")
+    perimeter = set()
+    for row in range(200, 600):
+        width = 2 * min(row + 1, 800 - row)
+        active_width = width - 400
+        row_start = row * (row + 1) if row < 400 else 320800 - (800 - row) * (801 - row)
+        start = row_start + 200
+        perimeter.update((start, start + 1, start + active_width - 2, start + active_width - 1))
+    wall_cells = {geometry.crusader_cell_ordinal(wall["x"] + 200, wall["y"] + 200) for wall in walls}
+    need(all((before[index], canonical[index], defaults[index]) == (8, 98, 8) for index in wall_cells),
+         "Isolated stonewall did not build from the qualified base height")
+    changes = [index for index, (source, target) in enumerate(zip(before, canonical))
+               if source != target and index not in wall_cells]
+    need(all(index in perimeter and before[index] == 0 and canonical[index] == defaults[index] for index in changes),
+         "Native placement or save changed heights beyond the witnessed perimeter normalization")
+    return len(changes)
+
+
+def check_placement_layers(path, plan):
+    if not plan["recognized_woodcutters"] and not plan["recognized_stonewalls"]:
+        return
+    layers = {section: crusader.read_section(path, section) for section in (3003, 3006, 3012, 3043)}
+    for wall in plan["recognized_stonewalls"]:
+        index = geometry.crusader_cell_ordinal(wall["x"] + 200, wall["y"] + 200)
+        flags = struct.unpack_from("<I", layers[3003], index * 4)[0]
+        building_index = struct.unpack_from("<H", layers[3012], index * 2)[0]
+        need((flags, layers[3006][index], building_index, layers[3043][index]) == (0x100, 90, 0, 0),
+             "Native stonewall did not retain the matched logic, material and owner")
+    records = crusader.read_section(path, 4013)
+    for wood in plan["recognized_woodcutters"]:
+        x, y = wood["x"] + 200, wood["y"] + 200
+        structure_slots = []
+        for index in range(4000):
+            start = index * 812
+            alive, kind = struct.unpack_from("<HH", records, start + 0xD0)
+            coordinates = struct.unpack_from("<HH", records, start + 0xEE)
+            if (alive, kind, coordinates) == (2, 3, (x, y)):
+                structure_slots.append(index)
+        need(len(structure_slots) == 1, "Missing native woodcutter record")
+        footprint = {geometry.crusader_cell_ordinal(x + dx, y + dy) for dx in range(3) for dy in range(3)}
+        observed = {index for index, (slot,) in enumerate(struct.iter_unpack("<H", layers[3012]))
+                    if slot == structure_slots[0]}
+        flags_matched = all(struct.unpack_from("<I", layers[3003], index * 4)[0] == 0x8400
+                            for index in footprint)
+        need(observed == footprint and flags_matched,
+             "Native woodcutter does not have the matched 3Ã—3 occupied-land footprint")
+
+
+def _apply_operations(editor,ticks,plan):
+    actions=[]
+    for op in plan["native_operations"]:
+        mapper=op["mapper"];editor.set_player(op["player"])
+        need(int(editor.start_action(mapper))==mapper, "Native mapper did not start")
+        for index,state in enumerate(op["mouse_states"]):
+            value=int(editor.action(mapper,op["native_x"],op["native_y"],1,op["player"],0,0,state))
+            # The qualified editor returns -1 even for successful strokes;
+            # this is not a status code. Saved semantic readback decides.
+            actions.append({"mapper":mapper,"state":state,"result":value})
+            ticks.run(f"place-{mapper}-{index}")
+    return actions
+
+
+@contextmanager
+def _isolated_working_directory(path):
+    previous=Path.cwd()
+    kernel=ctypes.WinDLL("kernel32",use_last_error=True)
+    kernel.SetErrorMode.argtypes=(ctypes.c_uint,);kernel.SetErrorMode.restype=ctypes.c_uint
+    old_mode=kernel.SetErrorMode(0x0001|0x0002|0x8000)
+    try:
+        os.chdir(path)
+        yield
+    finally:
+        os.chdir(previous)
+        kernel.SetErrorMode(old_mode)
+
+
+def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expected_staged_sha256,working_dir):
+    """Replay exact admitted files in one caller-owned isolated process.
+
+    Hashes come from the existing stage receipt. working_dir must not exist and
+    must be outside game/source/staged paths. Success produces converted.map and
+    reopened.map, never overwriting a file. Failure artifacts remain for the owner.
+    No native call can be timed out safely in-process: the owner must assign OS
+    memory/CPU/deadline containment before this call and retire the process after it.
+    """
+    need(os.name=="nt" and sizeof(c_void_p)==8, "Native replay requires an isolated Windows x64 worker")
+    game_root=maps.plain(Path(game_root))
+    prepared=prepare_replay(game_root=game_root,source=source,expected_source_sha256=expected_source_sha256,
+        staged=staged,expected_staged_sha256=expected_staged_sha256,working_dir=working_dir)
+    out=prepared["working_dir"];out.mkdir()
+    staged=Path(prepared["staged"]["path"]);plan=prepared["plan"]
+    with _isolated_working_directory(out):
+        editor=NativeEditor(game_root,out)
+        editor.load(staged);editor.set_mode(14,10)
+        ticks=_Ticks(editor)
+        _native_lifetime.append(ticks)
+        ticks.run("settle-staged-invasion")
+        actions=_apply_operations(editor,ticks,plan)
+        saved=editor.save("converted.map");saved_path=Path(saved["path"])
+        need(active_buildings(crusader.read_section(saved_path,4013))==prepared["expected"], "Native building identities differ from the admitted plan")
+        editor.load(saved_path)
+        reopened=editor.save("reopened.map");reopened_path=Path(reopened["path"])
+        need(active_buildings(crusader.read_section(reopened_path,4013))==prepared["expected"], "Native reopen changed building identities")
+        for identity in (1056,1057,1058,1062,1063,3037):
+            data=crusader.read_section(staged,identity)
+            need(data==crusader.read_section(saved_path,identity)==crusader.read_section(reopened_path,identity), "Native replay changed staged gold/objective/visual data")
+        normalized=check_saved_ground(staged,saved_path,reopened_path,plan["recognized_stonewalls"])
+        for path in (saved_path,reopened_path):check_placement_layers(path,plan)
+        for pin in (prepared["native"],prepared["source"],prepared["staged"]):_unchanged(pin)
+    result={"native_replay_verified":True,"gameplay_verified":False,"rendering_verified":False,
+        "full_conversion_verified":False,"requires_process_retirement":True,
+        "source_sha256":expected_source_sha256,"staged_sha256":expected_staged_sha256,
+        "native_sha256":NATIVE_SHA256,"converted":saved,"reopened":reopened,
+        "verified_buildings":sum(prepared["expected"].values()),"normalized_perimeter_cells":normalized,
+        "recognized_woodcutters":len(plan["recognized_woodcutters"]),"recognized_stonewalls":len(plan["recognized_stonewalls"]),
+        "ticks":ticks.log,"actions":actions,"inputs_unchanged":True,
+        "result_file":str(out/"replay-result.json")}
+    # A dedicated fresh receipt avoids parsing native stdout as JSON. The outer
+    # controller must accept only this complete success record and rehash outputs.
+    draft=out/(".result-"+uuid.uuid4().hex+".tmp")
+    encoded=(json.dumps(result,indent=2)+"\n").encode("utf8")
+    with draft.open("xb") as stream:
+        stream.write(encoded);stream.flush();os.fsync(stream.fileno())
+    os.link(draft,out/"replay-result.json")
+    try:
+        draft.unlink()
+    except OSError:
+        pass  # Owned redundant receipt; success publication already completed.
+    return result
+
+
+def main(argv=None):
+    import argparse
+    parser=argparse.ArgumentParser(description=__doc__)
+    for flag in ("game-root","source","staged","working-dir"):
+        parser.add_argument("--"+flag,type=Path,required=True)
+    parser.add_argument("--source-sha256",required=True);parser.add_argument("--staged-sha256",required=True)
+    args=parser.parse_args(argv)
+    try:
+        result=replay_staged_invasion(game_root=args.game_root,source=args.source,expected_source_sha256=args.source_sha256,
+            staged=args.staged,expected_staged_sha256=args.staged_sha256,working_dir=args.working_dir)
+    except (ValueError,OSError,RuntimeError) as error:
+        print(json.dumps({"native_replay_verified":False,"error":str(error),"requires_process_retirement":True}),file=sys.stderr)
+        return 1
+    print(json.dumps(result,indent=2))
+    return 0
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

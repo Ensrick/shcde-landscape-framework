@@ -1,0 +1,252 @@
+"""Convert an audited v202 SH1:DE invasion to a native v236 Crusader map.
+
+Use a clean active-400 invasion template and Windows x64 Python. Run under a
+caller-owned memory and CPU guard that contains child processes.
+The converted output is a verified native editor save for the supported subset,
+with gameplay, rendering and broader map compatibility still unverified.
+"""
+
+import argparse
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import sysconfig
+import tempfile
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import sh1de_gold_objectives as objectives
+import sh1de_height_transfer as geometry
+import sh1de_map_inventory as maps
+from sh1de_output_paths import checked_output, protected_roots as installation_roots
+from sh1de_stage_invasion import stage_invasion
+import shcde_map_rewrite as crusader
+import shcde_native_replay as native
+
+
+REPLAY_TIMEOUT_SECONDS = 60
+_MAX_RECEIPT_BYTES = 64 * 1024
+_PRESERVED_SECTIONS = (1056, 1057, 1058, 1062, 1063, 3037)
+require = maps.require
+
+
+@dataclass(frozen=True)
+class _MapPin:
+    path: Path
+    signature: tuple[int, int, int, int]
+    sha256: str
+
+    @classmethod
+    def read(cls, value):
+        path = maps.plain(Path(value))
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= native.MAX_MAP_BYTES,
+                "Expected a bounded regular invasion map.")
+        signature = maps.signature(info)
+        with path.open("rb") as source:
+            require(maps.signature(os.fstat(source.fileno())) == signature, "Map changed before hashing.")
+            contents = source.read(info.st_size + 1)
+            require(len(contents) == info.st_size and maps.signature(os.fstat(source.fileno())) == signature
+                    and maps.signature(maps.plain(path).lstat()) == signature, "Map changed while hashing.")
+        return cls(path, signature, hashlib.sha256(contents).hexdigest())
+
+    @property
+    def size(self):
+        return self.signature[2]
+
+    def require_unchanged(self):
+        require(self == self.read(self.path), "A conversion map changed before publication.")
+
+
+def _require_windows():
+    require(not getattr(sys, "frozen", False) and bool(sys.executable),
+            "Run the source converter with a regular Windows x64 Python interpreter.")
+    require(os.name == "nt" and sysconfig.get_platform() == "win-amd64",
+            "Native invasion conversion requires Windows x64 Python.")
+
+
+def _run_worker(game_root, source, staged, working_dir):
+    worker = Path(__file__).resolve().with_name("shcde_native_replay.py")
+    command = [sys.executable, "-I", "-B", str(worker),
+               "--game-root", str(game_root), "--source", str(source.path), "--source-sha256", source.sha256,
+               "--staged", str(staged.path), "--staged-sha256", staged.sha256, "--working-dir", str(working_dir)]
+    windows = os.environ.get("SystemRoot", r"C:\Windows")
+    environment = {"SystemRoot": windows, "PATH": str(Path(windows) / "System32"),
+                   "TEMP": str(working_dir.parent), "TMP": str(working_dir.parent)}
+    diagnostics = working_dir.parent / "worker-error.txt"
+    try:
+        with diagnostics.open("xb") as error_log:
+            result = subprocess.run(command, cwd=working_dir.parent, env=environment,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=error_log,
+                                    creationflags=subprocess.CREATE_NO_WINDOW, timeout=REPLAY_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f"Native replay exceeded its {REPLAY_TIMEOUT_SECONDS}-second limit.") from error
+    if result.returncode:
+        with diagnostics.open("rb") as error_log:
+            message = error_log.read(4096).decode("utf-8", errors="replace").strip()
+        raise ValueError(f"Native replay exited with code {result.returncode}." + (f" {message}" if message else ""))
+
+
+def _verified_output(row, expected_path):
+    require(isinstance(row, dict) and isinstance(row.get("path"), str)
+            and Path(row["path"]) == expected_path, "Worker did not name the exact owned map.")
+    pin = _MapPin.read(expected_path)
+    require(type(row.get("bytes")) is int and row["bytes"] == pin.size
+            and row.get("sha256") == pin.sha256, "Worker map length or SHA-256 differs from its receipt.")
+    return pin
+
+
+def _verify_replay(working_dir, source, staged, placement_plan):
+    receipt_path = maps.plain(working_dir / "replay-result.json")
+    require(stat.S_ISREG(receipt_path.lstat().st_mode), "Worker receipt is not a regular file.")
+    with receipt_path.open("rb") as stream:
+        encoded = stream.read(_MAX_RECEIPT_BYTES + 1)
+    require(0 < len(encoded) <= _MAX_RECEIPT_BYTES, "Missing or oversized worker receipt.")
+    receipt = json.loads(encoded)
+    require(isinstance(receipt, dict) and receipt.get("native_replay_verified") is True
+            and receipt.get("inputs_unchanged") is True
+            and receipt.get("requires_process_retirement") is True
+            and receipt.get("source_sha256") == source.sha256
+            and receipt.get("staged_sha256") == staged.sha256
+            and receipt.get("native_sha256") == native.NATIVE_SHA256, "Worker receipt does not bind the admitted inputs.")
+    _verified_output(receipt.get("converted"), working_dir / "converted.map")
+    reopened = _verified_output(receipt.get("reopened"), working_dir / "reopened.map")
+
+    # Recheck the portion that this pipeline promises to publish using the
+    # bounded managed readers. Worker verification additionally covers a fresh
+    # native reopen, wall and woodcutter layers, and height normalization.
+    objectives._require_invasion(reopened.path, reopened.signature)
+    geometry._target_size(reopened.path, reopened.signature)
+    expected_buildings = native.validate_plan(placement_plan)
+    require(type(receipt.get("verified_buildings")) is int and receipt["verified_buildings"] == sum(expected_buildings.values()),
+            "Worker building count differs from the admitted placement plan.")
+    require(native.active_buildings(crusader.read_section(reopened.path, 4013)) == expected_buildings,
+            "Reopened map buildings differ from the admitted placement plan.")
+    for section in _PRESERVED_SECTIONS:
+        limit = geometry.TARGET_CELLS
+        require(crusader.read_section(reopened.path, section, max_section_bytes=limit)
+                == crusader.read_section(staged.path, section, max_section_bytes=limit),
+                f"Reopened map changed staged section {section}.")
+    for field in ("gameplay_verified", "rendering_verified", "full_conversion_verified"):
+        require(receipt.get(field) is False, "Worker receipt claims an unsupported verification scope.")
+    return reopened, receipt
+
+
+def _require_output_parent(output, roots, parent_identity):
+    checked_output(output, roots)
+    parent = maps.plain(output.parent).lstat()
+    require(stat.S_ISDIR(parent.st_mode) and maps.signature(parent)[:2] == parent_identity,
+            "Output directory changed during conversion.")
+
+
+def _publish(reopened, output, roots, parent_identity, inputs):
+    _require_output_parent(output, roots, parent_identity)
+    temporary = None
+    try:
+        with reopened.path.open("rb") as source:
+            contents = source.read(reopened.size + 1)
+        require(len(contents) == reopened.size and hashlib.sha256(contents).hexdigest() == reopened.sha256,
+                "Reopened map changed before publication.")
+        with tempfile.NamedTemporaryFile(mode="w+b", prefix=".sh1de-replay-", suffix=".tmp",
+                                         dir=output.parent, delete=False) as draft:
+            temporary = Path(draft.name)
+            draft.write(contents)
+            draft.flush()
+            os.fsync(draft.fileno())
+            draft.seek(0)
+            require(hashlib.file_digest(draft, "sha256").hexdigest() == reopened.sha256,
+                    "Publication copy differs from the verified native save.")
+        for pin in (*inputs, reopened):
+            pin.require_unchanged()
+        _require_output_parent(output, roots, parent_identity)
+        # The exact source bytes have been verified under an owned temporary
+        # name on the destination volume. A concurrent winner is never replaced.
+        os.link(temporary, output)
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def convert_invasion(source, template, output, *, game_root, scratch_dir, protected_roots=()):
+    """Stage, replay and publish one fresh map from separate source and template files.
+
+    The caller owns the existing scratch parent and must run this process under
+    the same external CPU/memory guard inherited by the replay child. This call
+    uses a finite worker timeout and waits for worker exit before publication.
+    Paths inside the game, its connected library and supplied protected roots
+    are read-only. The verified native reopen bytes are published atomically.
+    """
+    _require_windows()
+    game_root = maps.plain(Path(game_root))
+    require(game_root.is_dir(), "Select the Crusader game directory.")
+    protected = (*protected_roots, *installation_roots(shc_root=game_root))
+    input_pin = _MapPin.read(source)
+    template_pin = _MapPin.read(template)
+    roots = (*protected, input_pin.path, template_pin.path)
+    output = checked_output(output, roots)
+    require(all(path.suffix.casefold() == ".map" for path in (input_pin.path, template_pin.path, output)),
+            "Select source, clean target template and output .map files.")
+    require(input_pin.signature[:2] != template_pin.signature[:2], "Use separate source and target template files.")
+    require(output.parent.is_dir() and not output.exists(), "Choose a fresh output in an existing independent directory.")
+    parent_identity = maps.signature(maps.plain(output.parent).lstat())[:2]
+    scratch_dir = checked_output(scratch_dir, protected)
+    require(scratch_dir.is_dir(), "Choose an existing owned scratch directory outside protected roots.")
+
+    with tempfile.TemporaryDirectory(prefix=".sh1de-invasion-", dir=scratch_dir, ignore_cleanup_errors=True) as owned:
+        owned = checked_output(Path(owned), (*roots, output))
+        staged_path = owned / "staged.map"
+        stage = stage_invasion(input_pin.path, template_pin.path, staged_path, protected_roots=protected)
+        staged = _MapPin.read(staged_path)
+        require(stage["native_replay_required"] is True
+                and stage["placement_plan"]["source_sha256"] == input_pin.sha256
+                and stage["map"]["source_sha256"] == template_pin.sha256
+                and stage["map"]["output"] == str(staged.path)
+                and stage["map"]["output_bytes"] == staged.size
+                and stage["map"]["output_sha256"] == staged.sha256,
+                "Staging receipt does not bind the original source, template and stage.")
+        input_pin.require_unchanged()
+        template_pin.require_unchanged()
+
+        working_dir = owned / "replay"
+        _run_worker(game_root, input_pin, staged, working_dir)
+        reopened, replay = _verify_replay(working_dir, input_pin, staged, stage["placement_plan"])
+        result = {key: value for key, value in replay.items() if key not in ("converted", "reopened", "result_file")}
+        result.update({"output_written": True, "template_sha256": template_pin.sha256,
+                       "map": {"output": str(output), "output_sha256": reopened.sha256, "output_bytes": reopened.size}})
+        _publish(reopened, output, (*roots, owned), parent_identity, (input_pin, template_pin, staged))
+        return result
+
+
+def main(argv=None):
+    from local_installer import discover_installs
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    for flag in ("source", "template", "output", "game-root", "scratch-dir"):
+        parser.add_argument("--" + flag, type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        _require_windows()
+        games = discover_installs()
+        protected = [Path(path) for path in games.get("sh1de", ())]
+        for game in games.get("shcde", ()):
+            protected.extend(installation_roots(shc_root=Path(game)))
+        result = convert_invasion(args.source, args.template, args.output, game_root=args.game_root,
+                                  scratch_dir=args.scratch_dir, protected_roots=protected)
+    except (ValueError, OSError) as error:
+        print(json.dumps({"error": str(error), "output_written": False}))
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

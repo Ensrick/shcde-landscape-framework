@@ -106,8 +106,8 @@ def transfer_starting_gold(source, target):
 
 
 def _require_invasion(path, signature):
-    # The fifth preamble block starts with the native scenario type in both
-    # authored formats. Build maps have type 0 and the invasion controls 3.
+    # The fifth preamble block identifies the scenario and its standalone
+    # subtype. Both authored invasions use the exact pair (3, 1).
     with path.open("rb") as stream:
         if maps.signature(os.fstat(stream.fileno())) != signature:
             raise ValueError("Map changed before reading its scenario type.")
@@ -115,7 +115,8 @@ def _require_invasion(path, signature):
         position = 4
         for _ in range(4):
             position += reader.word(position) + 4
-        if reader.word(position) < 4 or reader.word(position + 4) != 3:
+        if (reader.word(position) < 8 or reader.word(position + 4) != 3
+                or reader.word(position + 8) != 1):
             raise ValueError("Gold objective transfer requires invasion maps.")
         if maps.signature(os.fstat(stream.fileno())) != signature:
             raise ValueError("Map changed while reading its scenario type.")

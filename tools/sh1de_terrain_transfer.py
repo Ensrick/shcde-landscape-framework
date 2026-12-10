@@ -48,6 +48,91 @@ def _same(path, signature):
         raise ValueError("Map changed during terrain preparation or encoding.")
 
 
+# These are only the source flags witnessed by the matched native controls.
+# 0x80 is a shared impassable bit, not an exclusive rocky-material identity.
+_PHYSICAL_EXCLUSIONS = (("sea", 0x00000001), ("river", 0x00100000),
+                        ("impassable_bit_0x80", 0x00000080))
+
+
+class PhysicalTerrainAdmissionError(ValueError):
+    """Known physical features need native reconstruction; report holds counts."""
+    def __init__(self, report):
+        self.report = report
+        detail = ", ".join(f"{name}={report['unsupported_feature_counts'][name]}"
+                           for name in report["refusal_names"])
+        super().__init__("Source physical terrain requires native reconstruction: " + detail)
+
+
+def inspect_physical_terrain(source):
+    """Read the narrow known-feature staging fence, without writing or loading a game.
+
+    This examines CRC-verified v202 section 1003 as 80400 little-endian UInt32
+    words, after raw section 1050 establishes active size 400. It counts sea,
+    river and the shared impassable bit observed with the rocky tool. Unlisted
+    patterns are NOT whitelisted, interpreted or refused by this narrow check.
+    Raw bit 0x80000 is counted separately: source iron semantics are not yet
+    qualified. admitted means only that these three known exclusions are absent;
+    it is not full terrain, placement, rendering or gameplay compatibility.
+
+    The visual-only prepare/transfer functions intentionally do not call this
+    guard. Combined staging must call require_physical_terrain_admission before
+    publication and bind its returned source signature to the same input set.
+    Identity/size/mtime bookends do not protect against hostile metadata-preserving
+    writes. No source bytes or mutable game objects escape in the report.
+    """
+    source = maps.plain(Path(source))
+    if source.suffix.casefold() != ".map":
+        raise ValueError("Physical terrain admission requires a source .map file.")
+    signature = maps.signature(source.lstat())
+    with SectionReader(source, max_output_bytes=geometry.SOURCE_CELLS * 4) as reader:
+        if reader.directory_version != 202:
+            raise ValueError("Physical terrain admission requires audited Stronghold version 202.")
+        size = reader.read(1050)
+        if not size.raw_size_validated or size.data != struct.pack("<I", 400):
+            raise ValueError("Physical terrain admission requires raw active size 400.")
+        del size
+        value = reader.read(1003)
+        if not value.crc_verified or len(value.data) != geometry.SOURCE_CELLS * 4:
+            raise ValueError("Expected a CRC-verified 321600-byte source physical layer.")
+        data, crc, header = value.data, value.actual_crc32, reader.header_sha256
+        del value
+    _same(source, signature)
+    counts = {name: 0 for name, _ in _PHYSICAL_EXCLUSIONS}
+    samples = {name: [] for name, _ in _PHYSICAL_EXCLUSIONS}
+    unqualified_iron_bit = 0
+    for ordinal, (word,) in enumerate(struct.iter_unpack("<I", data)):
+        for name, mask in _PHYSICAL_EXCLUSIONS:
+            if word & mask:
+                counts[name] += 1
+                if len(samples[name]) < 8:
+                    samples[name].append(ordinal)
+        if word & 0x00080000:
+            unqualified_iron_bit += 1
+    _same(source, signature)
+    names = [name for name, _ in _PHYSICAL_EXCLUSIONS if counts[name]]
+    return {"admitted": not names, "refusal_names": names,
+            "unsupported_feature_counts": counts, "sample_ordinals": samples,
+            "source": str(source), "source_signature": signature, "source_version": 202,
+            "active_size": 400, "source_section": 1003, "examined_cells": geometry.SOURCE_CELLS,
+            "source_crc32": crc, "source_sha256": hashlib.sha256(data).hexdigest(),
+            "source_header_sha256": header, "known_feature_coverage_only": True,
+            "iron_classification_qualified": False,
+            "unclassified_bit_0x80000_count": unqualified_iron_bit,
+            "scope": "Known empirical exclusions only; not complete physical compatibility."}
+
+
+def require_physical_terrain_admission(source):
+    """Return the narrow report or refuse known unhandled physical features.
+
+    This is a separate opt-in combined-stage guard. It never changes the existing
+    visual-only tool's admission or activates native reconstruction itself.
+    """
+    report = inspect_physical_terrain(source)
+    if not report["admitted"]:
+        raise PhysicalTerrainAdmissionError(report)
+    return report
+
+
 def prepare_terrain(source, template):
     """Return (immutable-byte replacements, metadata), without publishing a file.
 

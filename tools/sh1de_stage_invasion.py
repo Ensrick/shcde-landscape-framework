@@ -73,6 +73,7 @@ def stage_invasion(source, template, output, *, protected_roots=()):
     template = maps.plain(Path(template))
     if any(Path(path).suffix.casefold() != ".map" for path in (source, template, output)):
         raise ValueError("Select separate source, target template and output .map files.")
+    physical = terrain.require_physical_terrain_admission(source)
     entities = plan_placements(source)
     if not entities["plan_available"]:
         raise ValueError(entities["reason"])
@@ -81,7 +82,8 @@ def stage_invasion(source, template, output, *, protected_roots=()):
     land, land_info = terrain.prepare_terrain(source, template)
     events, event_info, event_source, event_target = objectives.prepare_objectives(
         source, template, include_starting_gold=True, preserve_start_date=True)
-    if (tuple(entities["source_signature"]) != source_signature
+    if (physical["source_signature"] != source_signature
+            or tuple(entities["source_signature"]) != source_signature
             or land_info["source_signature"] != source_signature or event_source != source_signature
             or land_info["target_signature"] != target_signature or event_target != target_signature):
         raise ValueError("The source or template changed between conversion components.")
@@ -108,7 +110,7 @@ def stage_invasion(source, template, output, *, protected_roots=()):
     receipt = crusader.rewrite_map(template, output, replacements, compressor=compress,
                                   protected_roots=(*protected_roots, source),
                                   max_section_bytes=height.TARGET_CELLS, expected_signature=target_signature)
-    return {"map": receipt, "height": height_info, "visual_terrain": land_info,
+    return {"map": receipt, "height": height_info, "visual_terrain": land_info, "physical_admission": physical,
             "objectives": event_info, "placement_plan": entities,
             "native_surface_resets": surface_resets,
             "native_replay_required": True, "gameplay_verified": False}

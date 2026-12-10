@@ -3,16 +3,20 @@
 Only native-witnessed raw source words 0, 2, 16 and 64 are admitted. These checks
 establish neither general material equivalence nor whole-map conversion.
 """
+from hashlib import sha256
 from pathlib import Path
 import struct
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import sh1de_height_transfer as height
 import sh1de_terrain_transfer as terrain
+from sh1de_terrain_transfer import (PhysicalTerrainAdmissionError, inspect_physical_terrain,
+                                   require_physical_terrain_admission)
 import sh1de_map_inventory as inventory
 import shcde_map_rewrite as rewrite
 from test_sh1de_height_transfer import layout, section, array_word, row_width
@@ -271,6 +275,147 @@ class TerrainTransferTests(unittest.TestCase):
         self.assertEqual(self.template.read_bytes(), self.target_bytes)
         self.assertEqual(list(self.root.rglob(".shc-rewrite-*")), [])
 
+
+class PhysicalTerrainAdmissionTests(unittest.TestCase):
+    """Known physical holds are independent of the four admitted visual words.
+
+    These synthetic placement words cover the narrow mask classifier, not live
+    keep/border qualification. Unknown raw states do not establish iron support.
+    """
+    @classmethod
+    def setUpClass(cls):
+        cls.land = struct.pack("<I", 0x8000) * SOURCE_CELLS
+        cls.visual = bytes(SOURCE_CELLS)
+        cls.target_bytes = target_fixture(entries=[
+            (1050, 0, struct.pack("<I", 400)),
+            (3037, 1, b"\x20" * TARGET_CELLS),
+            (3003, 0, b"untouched physical sentinel")],
+            sixth=bytes(80) + struct.pack("<I", 400))[0]
+
+    @classmethod
+    def source_map(cls, physical, *, flag=1, crc=None, size=b"\x90\x01\0\0"):
+        layer = compressed(1003, physical, crc=crc) if flag else (1003, 0, len(physical), physical)
+        return source_fixture(version=202, entries=[
+            (1050, 0, len(size), size), layer, compressed(1037, cls.visual)],
+            tail=b"physical inspection source tail")[0]
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.source = self.root / "physical.map"
+        self.source_bytes = self.source_map(self.land)
+        self.source.write_bytes(self.source_bytes)
+
+    def physical_with(self, values):
+        physical = bytearray(self.land)
+        for ordinal, word in enumerate(values):
+            struct.pack_into("<I", physical, ordinal * 4, word)
+        return bytes(physical)
+
+    def assert_pure(self, before):
+        self.assertEqual(self.source.read_bytes(), before)
+        self.assertEqual(list(self.root.rglob(".shc-rewrite-*")), [])
+
+    def test_sea_and_river_hold_even_when_visual_layer_is_all_zero(self):
+        for word, name in ((1, "sea"), (1 << 20, "river")):
+            before = self.source_map(self.physical_with([word]))
+            self.source.write_bytes(before)
+            with self.subTest(name=name):
+                report = inspect_physical_terrain(self.source)
+                self.assertIs(report["admitted"], False)
+                self.assertEqual(report["refusal_names"], [name])
+                self.assertEqual(report["unsupported_feature_counts"], {
+                    "sea": int(name == "sea"), "river": int(name == "river"), "impassable_bit_0x80": 0})
+                with self.assertRaises(PhysicalTerrainAdmissionError) as error:
+                    require_physical_terrain_admission(self.source)
+                self.assertIsInstance(error.exception, ValueError)
+                self.assertEqual(error.exception.report, report)
+                with SectionReader(self.source) as reader:
+                    self.assertEqual(reader.read(1037).data, self.visual)
+                self.assert_pure(before)
+
+    def test_joint_bits_count_overlapping_cells_and_bind_exact_raw_payload(self):
+        physical = self.physical_with([1 | (1 << 20) | 0x80, 1 | 0x80, 1 << 20])
+        before = self.source_map(physical)
+        self.source.write_bytes(before)
+        report = inspect_physical_terrain(self.source)
+        self.assertIs(report["admitted"], False)
+        self.assertCountEqual(report["refusal_names"], ["sea", "river", "impassable_bit_0x80"])
+        self.assertEqual(report["unsupported_feature_counts"], {"sea": 2, "river": 2, "impassable_bit_0x80": 2})
+        self.assertEqual(len(physical), 321600)
+        self.assertEqual(report["source_section"], 1003)
+        self.assertEqual(report["source_version"], 202)
+        self.assertEqual(report["active_size"], 400)
+        self.assertEqual(report["source_signature"], inventory.signature(self.source.lstat()))
+        self.assertEqual(report["source_crc32"], zlib.crc32(physical) & 0xFFFFFFFF)
+        self.assertEqual(report["source_sha256"], sha256(physical).hexdigest())
+        self.assertIs(report["known_feature_coverage_only"], True)
+        self.assertIs(report["iron_classification_qualified"], False)
+        self.assert_pure(before)
+
+    def test_placement_flags_do_not_become_terrain_refusals(self):
+        # Recorded controls show woodcutter0x8400 and stonewall0x100. These
+        # classifier inputs also include their ordinary land combinations.
+        before = self.source_map(self.physical_with([0x8000, 0x100, 0x8100, 0x8400]))
+        self.source.write_bytes(before)
+        report = require_physical_terrain_admission(self.source)
+        self.assertIs(report["admitted"], True)
+        self.assertEqual(report["refusal_names"], [])
+        self.assertEqual(report["unsupported_feature_counts"], {"sea": 0, "river": 0, "impassable_bit_0x80": 0})
+        self.assert_pure(before)
+
+    def test_iron_candidate_bit_is_not_claimed_as_qualified_source_classification(self):
+        before = self.source_map(self.physical_with([0x80000, 0x88000]))
+        self.source.write_bytes(before)
+        report = inspect_physical_terrain(self.source)
+        self.assertIs(report["iron_classification_qualified"], False)
+        self.assertIs(report["known_feature_coverage_only"], True)
+        self.assertEqual(report["unclassified_bit_0x80000_count"], 2)
+        self.assertEqual(report["unsupported_feature_counts"], {"sea": 0, "river": 0, "impassable_bit_0x80": 0})
+        # Deliberately make no admitted assertion: a separate unknown-state
+        # fence may refuse these words without inventing source iron evidence.
+        self.assertNotIn("iron", report["refusal_names"])
+        self.assert_pure(before)
+
+    def test_physical_source_requires_exact_envelope_size_compression_and_crc(self):
+        crc = (zlib.crc32(self.land) ^ 1) & 0xFFFFFFFF
+        directory = layout(self.source_bytes)["directory_offset"]
+        invalids = [
+            ("version", changed(self.source_bytes, directory + 12, 201)),
+            ("magic", changed(self.source_bytes, 0, 0xFFFFFFFE)),
+            ("active-size", self.source_map(self.land, size=struct.pack("<I", 399))),
+            ("short-size-section", self.source_map(self.land, size=b"abc")),
+            ("short-logic", self.source_map(self.land[:-1])),
+            ("long-logic", self.source_map(self.land + b"\0\0\0\0")),
+            ("raw-logic", self.source_map(self.land, flag=0)),
+            ("crc", self.source_map(self.land, crc=crc)),
+            ("missing", array_word(self.source_bytes, 1003, 2, 8888)),
+        ]
+        for name, before in invalids:
+            self.source.write_bytes(before)
+            with self.subTest(name=name):
+                for operation in (inspect_physical_terrain, require_physical_terrain_admission):
+                    with self.assertRaises(ValueError):
+                        operation(self.source)
+                self.assert_pure(before)
+        self.assertEqual(set(self.root.iterdir()), {self.source})
+
+    def test_physical_hold_does_not_silently_change_visual_prepare(self):
+        before = self.source_map(self.physical_with([1]))
+        self.source.write_bytes(before)
+        template = self.root / "template.map"
+        template.write_bytes(self.target_bytes)
+        with self.assertRaises(PhysicalTerrainAdmissionError):
+            require_physical_terrain_admission(self.source)
+        replacements, metadata = terrain.prepare_terrain(self.source, template)
+        self.assertEqual(set(replacements), {3037})
+        self.assertEqual(replacements[3037], terrain.convert_terrain_layer(self.visual, b"\x20" * TARGET_CELLS))
+        self.assertIs(metadata["physical_logic_transferred"], False)
+        self.assertIs(metadata["full_map_converted"], False)
+        self.assertEqual(template.read_bytes(), self.target_bytes)
+        self.assertEqual(set(self.root.iterdir()), {self.source, template})
+        self.assert_pure(before)
 
 if __name__ == "__main__":
     unittest.main()

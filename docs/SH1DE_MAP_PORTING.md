@@ -133,6 +133,37 @@ the qualified flat surface. The woodcutter's nine occupied cells and building
 record survived reopening. The stonewall's native material, height and flags
 survived reopening. Both resulting scenarios reached victory. Terrain logic,
 derived graphics, resources and other placements require additional mappings.
+Combined staging refuses the witnessed sea, river and impassable flag in the
+source physical terrain layer. These known features need native reconstruction.
+The visual-only operation remains available independently.
+
+## Convert and verify a native invasion
+
+Run the source converter with Windows x64 Python using a clean, active
+400-tile Crusader invasion saved by its editor. Select an existing scratch
+folder and a fresh output path outside the installations and source library.
+
+```text
+python tools/sh1de_convert_invasion.py --source source.map --template empty-invasion.map --output converted.map --game-root "C:/path/to/Crusader" --scratch-dir scratch
+```
+
+The replay runs in a child process against the qualified local Crusader DLL.
+The converter publishes a separate map after the native editor reconstructs
+the placements, saves, reopens and verifies the result. The JSON receipt
+binds the source, template, DLL and output. Run conversions inside a bounded
+job that includes the child process. The worker times out after 60 seconds.
+
+The Windows acceptance run converted four authored SH1:DE maps, including
+painted height and terrain, a woodcutter, an isolated stonewall and a defeat
+control. The Crusader simulation reached the expected outcome for every
+map. A separate process resumed the save from tick 21 at tick 22 with the
+keep intact and reached victory. The full ten-step check took 22.7 seconds
+and peaked at 228 MiB of job commit with two CPU cores.
+
+The native converter requires the supported Windows DLL cohort. The
+portable inventory and staging commands also run on Linux. Physical water,
+resource placement, additional scenario actions and older source formats
+need individual mappings and runtime controls.
 
 ## Campaign progression controls
 
@@ -145,9 +176,9 @@ and left the second mission locked. Stale and duplicate results did not
 advance progress.
 
 These controls cover ordered progression, persisted unlocks and native
-outcomes. A February objective remained pending in the initial calendar
-control. The game launcher and additional timeline event types require
-separate qualification.
+outcomes. A February objective remained pending even after an authored clock
+start event survived conversion and a fresh editor reopen. That control's
+simulation advanced 2,560 ticks while its calendar stayed in January.
 
 ## Verify each conversion layer
 
