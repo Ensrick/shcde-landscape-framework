@@ -70,7 +70,13 @@ static class ContentChecks
                 command.Environment["LF_TEST_LINK_PATH"] = link; command.Environment["LF_TEST_TARGET_PATH"] = outside;
                 foreach (string arg in new[] { "-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path $env:LF_TEST_LINK_PATH -Target $env:LF_TEST_TARGET_PATH -ErrorAction Stop | Out-Null" }) command.ArgumentList.Add(arg);
                 using var process = System.Diagnostics.Process.Start(command)!;
-                if (!process.WaitForExit(5000)) { process.Kill(); throw new TimeoutException("Fixture junction creation timed out."); }
+                // Windows PowerShell startup can exceed five seconds on a loaded hosted worker.
+                if (!process.WaitForExit(30_000))
+                {
+                    process.Kill();
+                    process.WaitForExit(5_000);
+                    throw new TimeoutException("Fixture junction creation did not finish within 30 seconds.");
+                }
                 if (process.ExitCode != 0) throw new Exception(process.StandardError.ReadToEnd());
             }
             else Directory.CreateSymbolicLink(link, outside);
