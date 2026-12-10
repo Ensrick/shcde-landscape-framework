@@ -88,9 +88,12 @@ internal static class CampaignProfileFilesFixture
             File.Copy(adaFile, otherFile, overwrite: true); // Deliberately forge cross-profile ownership in the fixture only.
             Refuses<FormatException>(() => reopened.LoadProgress("ada"), check, "copied progress cannot claim another profile");
 
+            var saveMarker = CheckSaveBinding(root, profiles, game, manifest, repository, one, check);
             File.AppendAllText(manifest, "\n");
             var changed = CampaignProfileFiles.Open(manifest, profiles, game);
             Refuses<FormatException>(() => changed.LoadProgress("Ada"), check, "changed manifest bytes refuse previous progress");
+            check(CampaignProfileFiles.OpenForSave(saveMarker, profiles, game, out _) == null,
+                "save adoption does not open against a changed manifest fingerprint");
             File.WriteAllText(manifest, "{\"schema\":1," + valid.Substring(1));
             Refuses<FormatException>(() => CampaignProfileFiles.Open(manifest, profiles, game), check, "duplicate schema member refused");
             File.WriteAllText(manifest, valid.Replace("z-first.map", "../outside.map"));
@@ -99,6 +102,54 @@ internal static class CampaignProfileFilesFixture
             Refuses<FormatException>(() => CampaignProfileFiles.Open(manifest, profiles, game), check, "oversized manifest refused before parsing");
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static CampaignSaveMarker CheckSaveBinding(string root, string profiles, string game, string manifest,
+        CampaignProfileFiles files, CampaignProgressState one, Action<bool, string> check)
+    {
+        var binding = files.PrepareSaveBinding("Resume");
+        var again = CampaignProfileFiles.Open(manifest, profiles, game).PrepareSaveBinding("Resume");
+        check(binding.Id != Guid.Empty && binding.Id == again.Id && binding.Key == again.Key,
+            "the same local selection reuses its immutable opaque save binding");
+        var other = files.PrepareSaveBinding("Other");
+        check(other.Id != binding.Id && other.Key != binding.Key, "a different profile has independent save ownership");
+        string bindingPath = Directory.GetFiles(profiles, "resume-" + binding.Key + ".json").Single();
+        byte[] originalBinding = File.ReadAllBytes(bindingPath);
+        var definition = files.Definition;
+        byte[] encoded = CampaignSaveMarker.Create(binding, null, definition.Maps[0]).Encode();
+        var marker = CampaignSaveMarker.Read(encoded) ?? throw new InvalidOperationException("Save marker fixture is invalid.");
+        var accepted = CampaignProfileFiles.OpenForSave(marker, profiles, game, out var resolved);
+        check(accepted != null && resolved != null && resolved.ProfileId == "Resume" && resolved.Id == binding.Id
+            && accepted.LoadProgress("Resume") == null && marker.Matches(new CampaignProgress(accepted.Definition), null),
+            "save marker resolves only its locally admitted selection and exact empty prior");
+        var explicitEmpty = new CampaignProgressState(definition.Id, definition.ManifestFingerprint, Array.Empty<string>());
+        check(!marker.Matches(new CampaignProgress(definition, explicitEmpty), explicitEmpty),
+            "an absent prior is distinct from an explicit empty prior");
+
+        // These offsets are the public-to-the-save version 1 serialized shape.
+        var changed = (byte[])encoded.Clone();
+        changed[32] ^= 1;
+        var foreign = CampaignSaveMarker.Read(changed) ?? throw new InvalidOperationException("Changed binding ID fixture is invalid.");
+        check(CampaignProfileFiles.OpenForSave(foreign, profiles, game, out _) == null
+            && originalBinding.SequenceEqual(File.ReadAllBytes(bindingPath)), "a foreign binding ID cannot claim or rewrite local data");
+        changed = (byte[])encoded.Clone();
+        changed[50] = 2;
+        check(CampaignSaveMarker.Read(changed) == null && CampaignSaveMarker.Read(new byte[82]) == null,
+            "malformed presence and truncated marker are refused");
+        changed = (byte[])encoded.Clone();
+        changed[51] ^= 1;
+        check(CampaignSaveMarker.Read(changed)?.Matches(new CampaignProgress(definition), null) == false,
+            "a mismatched mission hash cannot earn campaign credit");
+        string missing = Path.Combine(root, "missing-save-profiles");
+        check(CampaignProfileFiles.OpenForSave(marker, missing, game, out _) == null && !Directory.Exists(missing),
+            "missing local binding never provisions a profiles directory on load");
+
+        files.SaveProgress("Resume", null, one);
+        var prior = files.LoadProgress("Resume");
+        check(!marker.Matches(new CampaignProgress(definition, prior), prior)
+            && originalBinding.SequenceEqual(File.ReadAllBytes(bindingPath)),
+            "a saved attempt becomes stale after victory without rewriting its immutable local binding");
+        return marker;
     }
 
     private static void Refuses<T>(Action action, Action<bool, string> check, string name) where T : Exception

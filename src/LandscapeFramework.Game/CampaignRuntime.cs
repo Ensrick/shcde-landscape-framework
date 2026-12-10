@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using APIShared;
+using APIShared.GameModes;
 using APIShared.Presentation;
 using BepInEx;
 using BepInEx.Logging;
@@ -63,6 +64,7 @@ internal sealed class CampaignRuntime
         // One read lease follows the actual map session, independently of whether
         // this map can still advance campaign progress (completed replay cannot).
         internal FileStream? VerifiedInput;
+        internal byte[]? SaveMarker;
         internal long ExpectedRestartSession, RestartSourceSession;
     }
 
@@ -71,6 +73,7 @@ internal sealed class CampaignRuntime
     private readonly string profileDirectory;
     private readonly int unityThread;
     private readonly IMissionLifecycleCapability lifecycle;
+    private readonly CampaignSaveResume? saveResume;
     private CampaignMissionRequest? launching;
     private CampaignMissionRequest? current;
     private CampaignMissionRequest? retainedMap;
@@ -85,11 +88,18 @@ internal sealed class CampaignRuntime
         var api = ApiShared.ForMod(FrameworkPlugin.Guid);
         if (!api.TryGetMissionLifecycle(out lifecycle, out var diagnostic))
             throw new InvalidOperationException("Campaign mission lifecycle is unavailable: " + diagnostic.Reason);
-        if (!lifecycle.TryRegisterObserver("imported-campaign", OnMissionStart, OnMissionEnd, null, out diagnostic))
+        if (!lifecycle.TryRegisterObserver("imported-campaign", OnMissionStart, OnMissionEnd, OnMissionInitializing, out diagnostic))
             throw new InvalidOperationException("Campaign mission observation failed: " + diagnostic.Reason);
         if (!MissionOverEvents.TryRegister(MissionOverOperation.State, FrameworkPlugin.Guid, "imported-campaign",
                 null, OnMissionResult, out var reason))
             throw new InvalidOperationException("Campaign result observation failed: " + reason);
+        try
+        {
+            var resume = new CampaignSaveResume(lifecycle, ReadActiveSaveMarker);
+            if (resume.TryRegister(FrameworkPlugin.Guid, out reason)) saveResume = resume;
+            else ReportSaveResume("Campaign save resume unavailable: " + reason);
+        }
+        catch (Exception error) { ReportSaveResume("Campaign save resume unavailable: " + error.Message); }
     }
 
     private bool OnUnity() => Thread.CurrentThread.ManagedThreadId == unityThread;
@@ -194,6 +204,16 @@ internal sealed class CampaignRuntime
 
     private void ObserveAdmission(CampaignMissionRequest request)
     {
+        if (saveResume != null && request.SaveMarker == null && request.Progress.HasActiveAttempt
+            && ReferenceEquals(lifecycle.Current, request.StartReceipt))
+        {
+            try
+            {
+                var binding = request.Files.PrepareSaveBinding(request.ProfileId);
+                request.SaveMarker = CampaignSaveMarker.Create(binding, request.Previous, request.Map).Encode();
+            }
+            catch (Exception error) { ReportSaveResume("Campaign save binding unavailable: " + error.Message); }
+        }
         // Admission is committed. A diagnostic listener cannot turn it into a
         // failed start or suppress delivery of a validated synchronous outcome.
         try { log.LogInfo("LF_CAMPAIGN admitted mission=" + request.Map.Id + " session=" + request.SessionId); }
@@ -211,9 +231,12 @@ internal sealed class CampaignRuntime
         finally { request.DeferredScenario = null; request.DeferredResult = 0; }
     }
 
+    private void OnMissionInitializing(MissionLifecycleNotification notification) => saveResume?.OnInitializing(notification);
+
     private void OnMissionStart(MissionLifecycleNotification notification)
     {
         if (!OnUnity()) return;
+        var saved = saveResume?.TakeReady(notification);
         if (launching == null && restarting != null)
         {
             AdoptRestart(notification);
@@ -221,7 +244,12 @@ internal sealed class CampaignRuntime
         }
         var candidate = launching;
         var mission = notification.Context;
-        if (candidate == null || candidate.StartRetired || notification.IsReplay
+        if (candidate == null)
+        {
+            if (saved != null) AdoptSave(mission, saved);
+            return;
+        }
+        if (candidate.StartRetired || notification.IsReplay
             || mission.SessionId <= 0 || mission.IsEditor || mission.IsSave
             || mission.MapType != MissionMapType.Invasion || string.IsNullOrEmpty(mission.FilePath) ||
             !string.Equals(Path.GetFullPath(mission.FilePath), candidate.File, StringComparison.OrdinalIgnoreCase))
@@ -237,6 +265,7 @@ internal sealed class CampaignRuntime
     private void OnMissionEnd(MissionLifecycleNotification notification)
     {
         if (!OnUnity()) return;
+        saveResume?.Retire(notification.Context.SessionId);
         var pendingRestart = restarting;
         if (pendingRestart?.ExpectedRestartSession == notification.Context.SessionId)
         {
@@ -261,6 +290,7 @@ internal sealed class CampaignRuntime
                     restarting = new CampaignMissionRequest(source.Files, source.ProfileId, source.Previous,
                         source.Progress, source.Map, source.File) {
                         VerifiedInput = source.VerifiedInput,
+                        SaveMarker = source.SaveMarker,
                         ExpectedRestartSession = replacement.SessionId,
                         RestartSourceSession = source.SessionId
                     };
@@ -280,6 +310,66 @@ internal sealed class CampaignRuntime
         if (mission == null || mission.SessionId != notification.Context.SessionId) return;
         mission.Progress.TryRetireAttempt(mission.SessionId, mission.Attempt);
         if (!mission.Progress.VictoryPending) current = null;
+    }
+
+    private byte[]? ReadActiveSaveMarker(MissionContext mission)
+    {
+        var request = current;
+        return request != null && request.SaveMarker != null && !request.StartRetired && request.VerifiedInput?.CanRead == true
+            && ReferenceEquals(request, retainedMap) && ReferenceEquals(mission, request.StartReceipt)
+            && mission.MapType == MissionMapType.Invasion && mission.Mode.Kind == GameModeKind.StandaloneMission
+            && mission.LocalPlayerId == 1 && !mission.IsEditor && !mission.Mode.IsRealMultiplayer
+            && request.Progress.HasActiveAttempt && !request.Progress.VictoryPending
+            && GameData.scenario?.getGameOverState() == 0 ? request.SaveMarker : null;
+    }
+
+    private bool MayAdoptSave(MissionContext mission) =>
+        ReferenceEquals(lifecycle.Current, mission) && launching == null && restarting == null
+        && retainedMap == null && current == null && GameData.scenario?.getGameOverState() == 0;
+
+    private void AdoptSave(MissionContext mission, CampaignSaveMarker marker)
+    {
+        if (!MayAdoptSave(mission)) return;
+        // ManagedReady follows the exact native load. Resolve the local binding
+        // here so archive callbacks never open a manifest, profile or source map.
+        try
+        {
+            var files = CampaignProfileFiles.OpenForSave(marker, profileDirectory, Paths.GameRootPath, out var binding);
+            if (files == null || binding == null)
+            {
+                ReportSaveResume("Loaded campaign save has no matching local campaign binding.");
+                return;
+            }
+            var prior = files.LoadProgress(binding.ProfileId);
+            var progress = new CampaignProgress(files.Definition, prior);
+            var map = progress.CurrentMap;
+            if (map == null || !marker.Matches(progress, prior))
+            {
+                ReportSaveResume("Loaded campaign save no longer matches its profile's active mission.");
+                return;
+            }
+            var input = files.OpenVerifiedMap(map);
+            bool admitted = false;
+            try
+            {
+                var request = new CampaignMissionRequest(files, binding.ProfileId, prior, progress, map, input.Name) {
+                    VerifiedInput = input, SaveMarker = marker.Encode(), StartReceipt = mission, SessionId = mission.SessionId
+                };
+                if (!MayAdoptSave(mission) || !progress.TryAdmitAttempt(map, mission.SessionId, request.Attempt))
+                    return;
+                retainedMap = current = request;
+                admitted = true;
+                ObserveAdmission(request);
+            }
+            finally { if (!admitted) input.Dispose(); }
+        }
+        catch (Exception error) { ReportSaveResume("Loaded campaign save remains playable without campaign progress: " + error.Message); }
+    }
+
+    private void ReportSaveResume(string message)
+    {
+        try { log.LogWarning(message); }
+        catch { }
     }
 
     private static bool MatchesMapPath(CampaignMissionRequest request, MissionContext mission)

@@ -334,9 +334,20 @@ required. The private game rig combines Script Extender 2.15.2 with the
 APIShared 0.87.0 build of PR 203. The adapter consumes the stock result
 setter for the exact admitted gameplay session. Other mods must preserve
 that result path. Between-mission continuation uses campaign progress.
-Stock Restart uses the owning map's verified read lease and a fresh attempt
-for the replacement gameplay session. Mid-mission save adoption still needs
-a separate binding.
+Stock Restart from a campaign map uses its verified read lease and a fresh
+attempt for the replacement gameplay session.
+
+To resume within a mission, save and load through Crusader's usual save and
+load controls. Save resume uses APIShared's managed save events and versioned
+save records. Keep the manifest at its original path along with the converted
+maps and the campaign profile directory, including its `resume-*.json` files.
+The save carries a reference
+to the local binding and the campaign progress at the time of the save. A
+fresh runtime opens the same verified map and admits the restored mission
+only while it is still next in that profile. An older save remains playable
+after its mission is completed. Playing it again leaves progress unchanged.
+To retry from the beginning, continue the same profile from the campaign
+launcher. Crusader's Restart from a loaded save depends on its map catalog.
 
 ## Full-game campaign acceptance
 
@@ -358,6 +369,16 @@ parser and scheduler, observed the exact invasion session, used the
 normal briefing Continue action and read back the saved victory. These
 checks exercise the Windows runtime and its command path from a ready
 front end. Interactive startup and Proton remain separate checks.
+
+Three fresh windowless Crusader processes verified mid-mission resume. The
+first wrote a normal save at a paused January 1066 tick with no victory or
+progress file. The second loaded those exact save bytes, started a fresh
+campaign attempt, reached the authored February victory and credited the
+first mission. The third replayed the same save through another native
+victory while the profile stayed byte-for-byte identical. A fourth process
+made a normal resave of that older session, verified that the new save dropped
+the obsolete progress reference, and reached the same victory with the profile
+and original save intact.
 
 ## Verify each conversion layer
 

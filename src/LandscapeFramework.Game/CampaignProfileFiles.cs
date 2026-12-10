@@ -16,19 +16,29 @@ namespace LandscapeFramework.Game;
 internal sealed class CampaignProfileFiles
 {
     private const int MaximumJsonBytes = 256 * 1024;
+    private const int MaximumBindingBytes = 16 * 1024;
     private const int MaximumMissions = 512;
     private const long MaximumMapBytes = 256L * 1024 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly Regex ProfileId = new(@"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\z", RegexOptions.CultureInvariant);
+    private readonly string manifestFile;
     private readonly string campaignDirectory;
     private readonly string profilesDirectory;
 
     internal CampaignDefinition Definition { get; }
 
-    private CampaignProfileFiles(CampaignDefinition definition, string campaignDirectory, string profilesDirectory)
-    { Definition = definition; this.campaignDirectory = campaignDirectory; this.profilesDirectory = profilesDirectory; }
+    private CampaignProfileFiles(CampaignDefinition definition, string manifestFile, string campaignDirectory, string profilesDirectory)
+    {
+        Definition = definition;
+        this.manifestFile = manifestFile;
+        this.campaignDirectory = campaignDirectory;
+        this.profilesDirectory = profilesDirectory;
+    }
 
-    internal static CampaignProfileFiles Open(string manifestPath, string progressDirectory, params string[] gameDirectories)
+    internal static CampaignProfileFiles Open(string manifestPath, string progressDirectory, params string[] gameDirectories) =>
+        Open(manifestPath, progressDirectory, provisionProfiles: true, gameDirectories);
+
+    private static CampaignProfileFiles Open(string manifestPath, string progressDirectory, bool provisionProfiles, string[] gameDirectories)
     {
         string manifest = ManifestPath(manifestPath);
         string campaign = Path.GetDirectoryName(manifest) ?? throw new FormatException("Campaign manifest needs a parent directory.");
@@ -64,10 +74,81 @@ internal sealed class CampaignProfileFiles
         // Fingerprint exactly the selected manifest bytes, including a UTF-8 BOM if present.
         var definition = new CampaignDefinition(Text(root, "campaign_id"), maps, Hash(bytes));
         // Provision only after the manifest and all protected roots have passed validation.
-        RequireDirectory(profiles, allowMissing: true);
-        if (!Directory.Exists(profiles)) Directory.CreateDirectory(profiles);
+        if (provisionProfiles)
+        {
+            RequireDirectory(profiles, allowMissing: true);
+            if (!Directory.Exists(profiles)) Directory.CreateDirectory(profiles);
+        }
         RequireDirectory(profiles);
-        return new CampaignProfileFiles(definition, campaign, profiles);
+        return new CampaignProfileFiles(definition, manifest, campaign, profiles);
+    }
+
+    internal CampaignSaveBinding PrepareSaveBinding(string profileId)
+    {
+        if (!IsProfileId(profileId)) throw new FormatException("Invalid campaign profile ID.");
+        RequireDirectory(profilesDirectory);
+        string key = CampaignSaveBinding.SelectionKey(manifestFile, Definition.ManifestFingerprint, Definition.Id, profileId);
+        string path = Path.Combine(profilesDirectory, "resume-" + key + ".json");
+        var existing = ReadSaveBinding(path, key);
+        if (existing != null) return existing;
+
+        var id = Guid.NewGuid();
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new {
+            schema = 1, binding_id = id.ToString("N"), manifest_path = manifestFile,
+            campaign_sha256 = Definition.ManifestFingerprint, campaign_id = Definition.Id, profile_id = profileId,
+        });
+        if (bytes.Length > MaximumBindingBytes) throw new FormatException("Campaign save binding exceeds its file budget.");
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        bool created = false;
+        try
+        {
+            using (var staged = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                created = true;
+                staged.Write(bytes, 0, bytes.Length);
+                staged.Flush(flushToDisk: true);
+            }
+            try { File.Move(temporary, path); }
+            catch (IOException) when (File.Exists(path)) { /* Another admission may have published the immutable binding. */ }
+            return ReadSaveBinding(path, key) ?? throw new IOException("Campaign save binding could not be read back.");
+        }
+        finally { if (created) Cleanup(temporary); }
+    }
+
+    // Archive-provided data locates one immutable local binding. Only its local
+    // selection authorizes the subsequent manifest open. No files are created.
+    internal static CampaignProfileFiles? OpenForSave(CampaignSaveMarker marker, string progressDirectory,
+        string gameDirectory, out CampaignSaveBinding? binding)
+    {
+        binding = null;
+        string profiles = FullLocalPath(progressDirectory);
+        if (Overlaps(profiles, FullLocalPath(gameDirectory)) || !Directory.Exists(profiles)) return null;
+        RequireDirectory(profiles);
+        var candidate = ReadSaveBinding(Path.Combine(profiles, "resume-" + marker.BindingKey + ".json"), marker.BindingKey);
+        if (candidate == null || candidate.Id != marker.BindingId) return null;
+        var files = Open(candidate.Manifest, profiles, provisionProfiles: false, new[] { gameDirectory });
+        if (files.Definition.ManifestFingerprint != candidate.ManifestHash || files.Definition.Id != candidate.CampaignId)
+            return null;
+        binding = candidate;
+        return files;
+    }
+
+    private static CampaignSaveBinding? ReadSaveBinding(string path, string key)
+    {
+        byte[]? bytes = ReadJsonBytes(path, MaximumBindingBytes);
+        if (bytes == null) return null;
+        using var document = Parse(bytes);
+        var root = document.RootElement;
+        RequireFields(root, "schema", "binding_id", "manifest_path", "campaign_sha256", "campaign_id", "profile_id");
+        RequireSchema(root);
+        string manifest = ManifestPath(Text(root, "manifest_path"));
+        string hash = Text(root, "campaign_sha256");
+        string campaign = Text(root, "campaign_id");
+        string profile = Text(root, "profile_id");
+        if (!Guid.TryParseExact(Text(root, "binding_id"), "N", out Guid id) || id == Guid.Empty
+            || !IsProfileId(profile) || CampaignSaveBinding.SelectionKey(manifest, hash, campaign, profile) != key)
+            throw new FormatException("Campaign save binding does not match its local selection.");
+        return new CampaignSaveBinding(key, id, manifest, hash, campaign, profile);
     }
 
     /// <summary>Holds the admitted source read-only, positioned at byte zero after hashing.
@@ -204,12 +285,14 @@ internal sealed class CampaignProfileFiles
     private static bool SameBytes(byte[]? expected, byte[]? current) => expected == null
         ? current == null : current != null && expected.SequenceEqual(current);
 
-    private static byte[]? ReadJsonBytes(string path)
+    private static byte[]? ReadJsonBytes(string path, int maxBytes = MaximumJsonBytes)
     {
         if (!RequireRegularFile(path, allowMissing: true)) return null;
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         long length = file.Length;
-        if (length <= 0 || length > MaximumJsonBytes) throw new FormatException("Campaign JSON is empty or exceeds 256 KiB.");
+        if (length <= 0 || length > maxBytes)
+            throw new FormatException(maxBytes == MaximumJsonBytes ? "Campaign JSON is empty or exceeds 256 KiB."
+                : "Campaign save binding is empty or exceeds 16 KiB.");
         byte[] bytes = new byte[(int)length];
         int offset = 0;
         while (offset < bytes.Length)
