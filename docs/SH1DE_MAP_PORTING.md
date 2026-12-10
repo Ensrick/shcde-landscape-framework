@@ -169,6 +169,30 @@ in the checked fields. The five-step verification took 47.6 seconds and
 peaked at 236 MiB of job commit. The playable version 202 converter keeps
 its existing River profile.
 
+### Stage legacy Ford terrain
+
+Start from the verified legacy River result before adding the keep, other
+terrain features or scenario content. Give `tools/sh1de_legacy_ford.py
+preflight --inputs ford-inputs.json` a `legacy-ford-inputs/1` JSON object.
+Its `source` and `numeric_base` members pin the source and the numeric map.
+Its `river_receipts` member pins the `stock`, `fresh` and `reference`
+River receipts. Each pin contains an absolute `path`, byte count `bytes`
+and `sha256`.
+
+Run the admitted phases in order. For each phase, run `stage` with a fresh
+output, then `close` in two separately bounded Windows processes. The first
+close takes the stage receipt. The fresh close also takes the first worker
+receipt. Use `verify` with all three receipts, and pass each completed set as
+`--completed STAGE FIRST FRESH` for the next phase. The verifier compares the
+complete fields and map state. Keep the runner's process-retirement evidence.
+
+Mission85 qualified 500 ordinary cells, two lower cells and one cell that
+needed both original height values preserved. Native editor readback matched
+the complete seven terrain grids and protected state at each phase. The
+eight-step check took 89.4 seconds and peaked at 235 MiB of job commit.
+The 17 held cells still need separate controls. Unit crossing and the
+rendered surface remain to be verified.
+
 ## Transfer the verified gold objectives
 
 The source tool transfers an invasion map's January 1066 one-shot win or
@@ -353,10 +377,14 @@ the original date, 25 starting-goods settings and 14 events. Crusader took
 an ordinary granary placement in October 1352 and resumed the gameplay save
 in a fresh process through the November 1353 plague. Both saves retained all
 9,654 marsh words, 5,612 River words and 503 verified Ford words. The
-original victory objective stayed pending. A subsequent run used 38
-verified troop placements after adding eight southwestern Archers. That
-opening also accepted the granary, resumed through the first plague, and
-preserved those same terrain cells.
+original victory objective stayed pending. Later runs expanded the opening
+first to 38 verified placements with eight southwestern Archers, then
+to 52 with eleven additional Spearmen and three Pikemen. Both runs
+accepted the granary, resumed through the first plague, and preserved
+the same terrain cells.
+The subsequent 61-unit editor fixture retained all saved positions and
+published the nine new unit records in independent native camera views.
+It still needs its own gameplay check.
 
 An earlier fixture without marsh combined the River layer, 503 of its
 520 Ford cells, the nine-record player-one keep, and eight Spearmen at
