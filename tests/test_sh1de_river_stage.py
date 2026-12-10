@@ -151,6 +151,20 @@ class RiverStageTests(unittest.TestCase):
             self.assertFalse(self.output.exists())
             self.assert_preserved()
 
+    def test_dated_timeline_refuses_river_or_active_300_before_publication(self):
+        for size in (400, 300):
+            with self.subTest(active_size=size), self.components() as boundary:
+                if size == 300:
+                    boundary.physical_reader.return_value["admitted"] = True
+                boundary.placements.return_value["native_operations"] = [{"mapper": 60}]
+                event_plan = boundary.event_reader.return_value[1]
+                event_plan["dated_timeline"] = {"kind": "jan_win_time_on_feb_lose"}
+                with self.assertRaisesRegex(ValueError, "dated timeline requires a dry 400-tile map"):
+                    stage.stage_invasion(self.source, self.template, self.output, active_size=size)
+                boundary.writer.assert_not_called()
+                self.assertFalse(self.output.exists())
+                self.assert_preserved()
+
     def test_river_with_wood_wall_or_stale_source_binding_refuses_before_write(self):
         for placement in ("wood", "wall", None):
             with self.subTest(placement=placement), self.components(placement=placement, stale=placement is None) as boundary:

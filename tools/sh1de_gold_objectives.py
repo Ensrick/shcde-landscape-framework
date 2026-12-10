@@ -30,6 +30,9 @@ EVENT_HEADER = struct.Struct("<iiihhiihBB")
 CONDITION = struct.Struct("<hBB")
 STARTING_GOODS_BYTES = 25 * 4
 STARTING_GOLD_OFFSET = 15 * 4
+# (month, action, and/or, active condition, value), in authored native order.
+_DATED_CLOCK_PROFILE = ((0, 0, 1, GOLD_CONDITION, 1000),
+                        (0, 7, 0, 0, 0), (1, 1, 1, GOLD_CONDITION, 123))
 
 
 @dataclass(frozen=True)
@@ -75,13 +78,56 @@ def decode_objectives(count_payload, records):
     return tuple(objectives)
 
 
+def _require_empty_target_events(count_payload, records):
+    if _count(count_payload) != 0 or len(records) != EVENT_CAPACITY * TARGET_STRIDE or any(records):
+        raise ValueError("Select a Crusader template with an empty original event table.")
+
+
+def _dated_clock_rows(count_payload, records, starting_goods):
+    """Recognize only the original one-shot Jan win/TIME_ON/Feb loss profile.
+
+    This is separate from the public fixed-January gold codec. Disabled condition
+    parameters are typed source fields, not native defaults: preserve every byte.
+    Only the active conditions, pristine headers and source economy below qualify.
+    Complete native row/table preservation is still checked by the replay worker.
+    """
+    count = _count(count_payload)
+    if len(records) != EVENT_CAPACITY * SOURCE_STRIDE:
+        raise ValueError("Unexpected Stronghold event table size.")
+    if not any(EVENT_HEADER.unpack_from(records, index * SOURCE_STRIDE)[6] == 7 for index in range(count)):
+        return None
+    if count != 3 or starting_goods != struct.pack("<25i", *([0] * 15 + [500] + [0] * 9)):
+        raise ValueError("Dated timeline requires its three-row profile and original starting goods.")
+    if any(records[count * SOURCE_STRIDE:]):
+        raise ValueError("Dated timeline has nonzero unused source records.")
+    rows = []
+    for index, (month, action, combine, condition, value) in enumerate(_DATED_CLOCK_PROFILE):
+        row = bytes(records[index * SOURCE_STRIDE:(index + 1) * SOURCE_STRIDE])
+        expected = (month, SOURCE_EVENT_YEAR, 3, 0, 0, 0, action, combine, 0, 0)
+        if EVENT_HEADER.unpack_from(row) != expected:
+            raise ValueError("Dated timeline header/order differs from the qualified profile.")
+        active = [slot for slot in range(40) if CONDITION.unpack_from(row, CONDITION_TABLE + slot * CONDITION.size)[2]]
+        if active != [condition] or CONDITION.unpack_from(row, CONDITION_TABLE + condition * CONDITION.size) != (value, 0, 1):
+            raise ValueError("Dated timeline condition differs from the qualified profile.")
+        rows.append(row)
+    return tuple(rows)
+
+
+def _transport_dated_clock_rows(rows, count_payload, records):
+    _require_empty_target_events(count_payload, records)
+    # These widths are the authenticated v202/v236 format contract. The native
+    # saved control preserved all188 source bytes and exactly40 extension zeros.
+    target = b"".join(row + bytes(TARGET_STRIDE - SOURCE_STRIDE) for row in rows)
+    target += bytes((EVENT_CAPACITY - len(rows)) * TARGET_STRIDE)
+    return {EVENT_COUNT_SECTION: struct.pack("<I", len(rows)), EVENT_RECORDS_SECTION: target}
+
+
 def encode_objectives(objectives, count_payload, records, *, target_year=TARGET_EVENT_YEAR):
     """Materialize the fixed-date records in the audited v236 format."""
     objectives = tuple(objectives)
     if not 0 < len(objectives) <= EVENT_CAPACITY or not all(isinstance(item, GoldObjective) for item in objectives):
         raise ValueError("Select one or more supported objectives within the event capacity.")
-    if _count(count_payload) != 0 or len(records) != EVENT_CAPACITY * TARGET_STRIDE or any(records):
-        raise ValueError("Select a Crusader template with an empty original event table.")
+    _require_empty_target_events(count_payload, records)
     if target_year not in (SOURCE_EVENT_YEAR, TARGET_EVENT_YEAR):
         raise ValueError("Select a starting year verified by the native invasion controls.")
     target = bytearray(records)
@@ -139,8 +185,17 @@ def prepare_objectives(source, template, *, include_starting_gold=False, preserv
             field = original.read(section_id)
             if not field.raw_size_validated or field.data != struct.pack("<i", value):
                 raise ValueError("Select a Stronghold invasion starting in January 1066.")
-        objectives = decode_objectives(original.read(EVENT_COUNT_SECTION).data, original.read(EVENT_RECORDS_SECTION).data)
+        count = original.read(EVENT_COUNT_SECTION)
+        records = original.read(EVENT_RECORDS_SECTION)
         starting_goods = original.read(STARTING_GOODS_SECTION) if include_starting_gold else None
+        dated_rows = None
+        if include_starting_gold is True and preserve_start_date is True:
+            dated_rows = _dated_clock_rows(count.data, records.data, starting_goods.data)
+            if dated_rows is not None and (not count.raw_size_validated or not records.crc_verified):
+                raise ValueError("Dated timeline requires a raw count and CRC-verified source records.")
+        objectives = decode_objectives(count.data, records.data) if dated_rows is None else tuple(
+            GoldObjective(value, ("win", "lose")[action])
+            for _, action, _, _, value in _DATED_CLOCK_PROFILE if action in (0, 1))
     for section_id, value in ((START_YEAR_SECTION, TARGET_EVENT_YEAR), (START_MONTH_SECTION, 0)):
         field, info = crusader.read_section(template, section_id, max_section_bytes=4, with_info=True)
         if not info["raw_size_validated"] or field != struct.pack("<i", value):
@@ -148,17 +203,25 @@ def prepare_objectives(source, template, *, include_starting_gold=False, preserv
     before_count = crusader.read_section(template, EVENT_COUNT_SECTION)
     before_records = crusader.read_section(template, EVENT_RECORDS_SECTION)
     target_year = SOURCE_EVENT_YEAR if preserve_start_date else TARGET_EVENT_YEAR
-    replacements = encode_objectives(objectives, before_count, before_records, target_year=target_year)
+    replacements = (encode_objectives(objectives, before_count, before_records, target_year=target_year)
+                    if dated_rows is None else _transport_dated_clock_rows(dated_rows, before_count, before_records))
     if preserve_start_date:
         replacements[START_YEAR_SECTION] = struct.pack("<i", target_year)
     details = {"objectives": [{"threshold": item.threshold, "outcome": item.outcome} for item in objectives],
                "source_version": 202, "target_version": 236, "target_event_year": target_year}
+    if dated_rows is not None:
+        details["dated_timeline"] = {"kind": "jan_win_time_on_feb_lose", "rows": [
+            {"month": month, "year": SOURCE_EVENT_YEAR, "action": action,
+             "condition": condition, "value": value, "and_or": combine}
+            for month, action, combine, condition, value in _DATED_CLOCK_PROFILE]}
     if starting_goods is not None:
         target_goods, target_info = crusader.read_section(
             template, STARTING_GOODS_SECTION, max_section_bytes=STARTING_GOODS_BYTES, with_info=True)
         if not starting_goods.raw_size_validated or not target_info["raw_size_validated"]:
             raise ValueError("Expected the verified raw starting goods layout in both maps.")
         replacement, amount = transfer_starting_gold(starting_goods.data, target_goods)
+        if dated_rows is not None and replacement != starting_goods.data:
+            raise ValueError("Dated timeline requires the original complete starting economy.")
         replacements[STARTING_GOODS_SECTION] = replacement
         details["starting_gold"] = amount
     if maps.signature(source.lstat()) != source_signature or maps.signature(template.lstat()) != target_signature:

@@ -77,3 +77,143 @@ class GoldObjectiveTests(unittest.TestCase):
                                (struct.pack("<25i", *([0] * 15 + [-1] + [0] * 9)), bytes(100))):
             with self.subTest(source_size=len(source), target_size=len(target)), self.assertRaises(ValueError):
                 objectives.transfer_starting_gold(source, target)
+
+
+# Original authored control rows, not a shipped mission or game asset. The full
+# native saved table hash below independently binds ordering, inactive fields,
+# the40-byte extension and unused rows; do not rebuild only the active fields.
+DATED_AUTHORED_ROWS = tuple(bytes.fromhex(value) for value in ('000000002a040000030000000000000000000000000000000100000000000000000000000000000000000000e803000100000a0000000a0000000a0000000000000000000000000000000000000000000000000000000000000000000000000000000a0000000000000000000000000000000000050000000500000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000', '000000002a040000030000000000000000000000070000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000', '010000002a0400000300000000000000000000000100000001000000000000000000000000000000000000007b00000100000a0000000a0000000a0000000000000000000000000000000000000000000000000000000000000000000000000000000a0000000000000000000000000000000000050000000500000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'))
+DATED_NATIVE_TABLE_SHA256 = 'd94f9b04f9a9c2124e168c040d78bcb924c88a671af192cb4111abb5783d11be'
+
+
+class DatedObjectiveTests(unittest.TestCase):
+    def prepare(self, records=None, count=3, goods=None, target_count=0, target_records=None,
+                include_starting_gold=True, preserve_start_date=True, source_crc=True, count_raw=True,
+                target_goods=None):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import shcde_map_rewrite as crusader
+
+        if records is None:
+            records = b"".join(DATED_AUTHORED_ROWS) + bytes(197 * 188)
+        if goods is None:
+            goods = struct.pack("<25i", *([0] * 15 + [500] + [0] * 9))
+        source_fields = {1056: struct.pack("<i", 1066), 1057: bytes(4), 1058: goods,
+                         1062: struct.pack("<I", count), 1063: records}
+        target_fields = {1056: struct.pack("<i", 1181), 1057: bytes(4),
+                         1058: bytes(100) if target_goods is None else target_goods,
+                         1062: struct.pack("<I", target_count),
+                         1063: bytes(45600) if target_records is None else target_records}
+
+        class Reader:
+            directory_version = 202
+            def __enter__(self):
+                return self
+            def __exit__(self, *ignored):
+                pass
+            def read(self, section):
+                return SimpleNamespace(data=source_fields[section],
+                    raw_size_validated=count_raw if section == 1062 else section != 1063,
+                    crc_verified=section == 1063 and source_crc)
+
+        def target_read(path, section, *, with_info=False, **ignored):
+            value = target_fields[section]
+            return (value, {"raw_size_validated": True}) if with_info else value
+
+        with tempfile.TemporaryDirectory(prefix="lf-dated-objective-") as temporary:
+            source, target = Path(temporary) / "original.map", Path(temporary) / "template.map"
+            source.write_bytes(b"original")
+            target.write_bytes(b"template")
+            with patch.object(objectives, "SectionReader", return_value=Reader()), \
+                 patch.object(objectives, "_require_invasion"), \
+                 patch.object(crusader, "read_section", side_effect=target_read):
+                return objectives.prepare_objectives(source, target,
+                    include_starting_gold=include_starting_gold, preserve_start_date=preserve_start_date)
+
+    def test_authored_complete_rows_preserve_the_actual_ordered_native_table(self):
+        import hashlib
+        source = bytearray(b"".join(DATED_AUTHORED_ROWS) + bytes(197 * 188))
+        before = bytes(source)
+        target_goods = struct.pack("<25i", *([0] * 15 + [9000] + [0] * 9))
+        result, details, _, _ = self.prepare(records=source, target_goods=target_goods)
+        self.assertEqual(set(result), {1056, 1058, 1062, 1063})
+        self.assertEqual(result[1062], struct.pack("<I", 3))
+        self.assertEqual(len(result[1063]), 45600)
+        self.assertEqual(hashlib.sha256(result[1063]).hexdigest(), DATED_NATIVE_TABLE_SHA256)
+        self.assertEqual(bytes(source), before)
+        self.assertEqual(details["dated_timeline"], {"kind": "jan_win_time_on_feb_lose", "rows": [
+            {"month": 0, "year": 1066, "action": 0, "condition": 4, "value": 1000, "and_or": 1},
+            {"month": 0, "year": 1066, "action": 7, "condition": 0, "value": 0, "and_or": 0},
+            {"month": 1, "year": 1066, "action": 1, "condition": 4, "value": 123, "and_or": 1}]})
+        expected_goods = [0] * 25
+        expected_goods[15] = 500
+        self.assertEqual(struct.unpack("<25i", result[1058]), tuple(expected_goods))
+
+    def test_direct_gold_codec_and_preparer_defaults_still_refuse_dated_rows(self):
+        records = b"".join(DATED_AUTHORED_ROWS) + bytes(197 * 188)
+        with self.assertRaises(ValueError):
+            objectives.decode_objectives(struct.pack("<I", 3), records)
+        for include, preserve in ((False, False), (True, False), (False, True), (1, True), (True, 1)):
+            with self.subTest(include=include, preserve=preserve), self.assertRaises(ValueError):
+                self.prepare(include_starting_gold=include, preserve_start_date=preserve)
+
+    def test_selected_timeline_rejects_unqualified_header_condition_order_or_tail(self):
+        mutations = ((0, 1), (4, 1), (8, 2), (12, 1), (14, 1), (16, 1), (20, 1), (24, 0),
+                     (26, 1), (27, 1), (44, 0), (47, 2), (51, 1),
+                     (188 + 20, 6), (188 + 24, 1), (188 + 31, 0),
+                     (376, 2), (376 + 44, 124), (600, 1))
+        for offset, value in mutations:
+            with self.subTest(offset=offset):
+                records = bytearray(b"".join(DATED_AUTHORED_ROWS) + bytes(197 * 188))
+                records[offset] = value
+                with self.assertRaises(ValueError):
+                    self.prepare(records=records)
+        for count in (2, 4):
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                self.prepare(count=count)
+        swapped = DATED_AUTHORED_ROWS[1] + DATED_AUTHORED_ROWS[0] + DATED_AUTHORED_ROWS[2] + bytes(197 * 188)
+        with self.assertRaises(ValueError):
+            self.prepare(records=swapped)
+
+    def test_timeline_requires_verified_source_economy_and_empty_target(self):
+        for changes in ({"goods": bytes(100)}, {"goods": bytes(96)},
+                        {"goods": struct.pack("<25i", *([1] + [0] * 14 + [500] + [0] * 9))},
+                        {"source_crc": False}, {"count_raw": False},
+                        {"target_count": 1}, {"target_records": b"\x01" + bytes(45599)},
+                        {"target_records": bytes(45599)}):
+            with self.subTest(changes=tuple(changes)), self.assertRaises(ValueError):
+                self.prepare(**changes)
+
+    def test_dated_target_requires_the_same_nongold_economy_without_changing_ordinary_gold(self):
+        changed = struct.pack("<25i", *range(25))
+        with self.assertRaisesRegex(ValueError, "complete starting economy"):
+            self.prepare(target_goods=changed)
+        result, details, _, _ = self.prepare(records=sh1_records(), count=2, target_goods=changed)
+        expected = list(range(25))
+        expected[15] = 500
+        self.assertEqual(struct.unpack("<25i", result[1058]), tuple(expected))
+        self.assertNotIn("dated_timeline", details)
+
+    def test_disabled_condition_parameters_are_retained_without_default_reconstruction(self):
+        records = bytearray(b"".join(DATED_AUTHORED_ROWS) + bytes(197 * 188))
+        # All188 bytes are declared fields (28-byte header+40four-byte conditions).
+        # Disabled slots may retain authored values/types; they never become active.
+        struct.pack_into("<hBB", records, 28 + 39 * 4, -14, 17, 0)
+        result, _, _, _ = self.prepare(records=records)
+        self.assertEqual(result[1063][:188], bytes(records[:188]))
+        for slot, row in enumerate(DATED_AUTHORED_ROWS[1:], 1):
+            self.assertEqual(result[1063][slot * 228:slot * 228 + 188], row)
+        self.assertEqual(result[1063][188:228], bytes(40))
+        self.assertEqual(result[1063][684:], bytes(45600 - 684))
+
+    def test_legacy_gold_preparer_receipt_and_output_remain_unchanged(self):
+        source = sh1_records()
+        result, details, _, _ = self.prepare(records=source, count=2)
+        expected = objectives.encode_objectives(objectives.decode_objectives(struct.pack("<I", 2), source),
+                                                 bytes(4), bytes(45600), target_year=1066)
+        self.assertEqual(result[1062], expected[1062])
+        self.assertEqual(result[1063], expected[1063])
+        self.assertEqual(details, {"objectives": [{"threshold": 123, "outcome": "win"},
+                         {"threshold": 456, "outcome": "lose"}], "source_version": 202,
+                         "target_version": 236, "target_event_year": 1066, "starting_gold": 500})

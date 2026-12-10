@@ -238,6 +238,14 @@ tick 22 with the keep intact and reached victory. The full twelve-step
 check took 26.2 seconds and peaked at 230 MiB of job commit with two CPU
 cores.
 
+The dry 400-tile keep-only profile also accepts one qualified dated timeline.
+It starts with 500 gold and zero other starting goods. It preserves the
+January 1066 win at 1,000 gold, the automatic January clock-start action,
+and the February defeat at 123 gold in their original order. The editor
+saves and reopens the complete event table before publication. Production
+conversion, native play and fresh save reload took 7.9 seconds with
+227 MiB peak job commit.
+
 The native converter requires the supported Windows DLL cohort. The
 portable inventory and staging commands also run on Linux. Other water
 shapes, resource placement, additional scenario actions and older source
@@ -253,19 +261,17 @@ A separate native defeat control retried the same original mission twice
 and left the second mission locked. Stale and duplicate results did not
 advance progress.
 
-The timed invasion prototype preserved the original January 1066 clock-start
-action and February defeat objective through conversion and a fresh editor
-reopen. Earlier runs had a keep only. Crusader advanced simulation ticks
-with the calendar held in January, including in the full game.
+Crusader held the calendar in January until the player placed a granary.
+Native playback of the production conversion then recorded the authored
+February 1066 defeat at simulation tick 801. A separate process loaded a
+pre-event save at tick 514 and recorded the same defeat at tick 913. The
+matched, directly authored Crusader control reached defeat at both of the
+same ticks. Its save and the converted control's save contained the keep
+and granary.
 
-The native playback test placed a player-one granary through the normal
-building action. The prototype advanced to February and recorded the
-authored defeat at simulation tick 801. A separate process loaded the
-pre-event save and resumed from tick 513 at tick 514. It recorded the same
-February defeat at tick 913. A matched, directly authored Crusader scenario
-recorded both outcomes at the same ticks. Both saves contained the keep and
-granary. These tests cover the prototype's three-event sequence and the
-native calendar rule for single-player invasions.
+The windowless full game also played the timed prototype through the
+normal briefing and granary placement. It reached the February defeat
+at tick 801 in the same session and left campaign progress unchanged.
 [Crusader manual](https://steamcdn-a.akamaihd.net/steam/apps/40970/manuals/Stronghold_Crusader_HD_Manual_-_English.pdf#page=11)
 
 ## Author and launch a campaign

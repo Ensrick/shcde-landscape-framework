@@ -113,6 +113,10 @@ def stage_invasion(source, template, output, *, protected_roots=(), active_size=
     land, land_info = terrain.prepare_terrain(source, template, **size_options)
     events, event_info, event_source, event_target = objectives.prepare_objectives(
         source, template, include_starting_gold=True, preserve_start_date=True)
+    if "dated_timeline" in event_info and (
+            active_size != 400 or not physical["admitted"]
+            or [op["mapper"] for op in entities["native_operations"]] != [60]):
+        raise ValueError("The qualified dated timeline requires a dry 400-tile map with only the player-one keep.")
     if (physical["source_signature"] != source_signature
             or tuple(entities["source_signature"]) != source_signature
             or land_info["source_signature"] != source_signature or event_source != source_signature
