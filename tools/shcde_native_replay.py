@@ -5,7 +5,9 @@ with a fresh owned working directory, and retire that process on success or erro
 The DLL is process-lifetime state: no safe unload/reuse is claimed. Internal tick
 budgets cannot interrupt a stuck native call; the external owner must contain it.
 Importing this module performs no native load, subprocess, file write or network I/O.
-Only v202 source, v236/tag4036 target and scenario/subtype(3,1) qualify.
+Default invasion replay admits only v202 source, v236/tag4036 target and scenario/subtype(3,1).
+An explicit legacy-numeric-close role performs one partial original201/active300
+numeric close only; its caller owns the ordered pair verification and other holds.
 Active400 is the default. Explicit active300 supports only a dry player-one keep.
 Supported plans are keep60, optional single woodcutter51 and isolated stonewall25.
 An exact singleton, horizontal straight3 or measured L5 may precede a sole keep60.
@@ -868,6 +870,64 @@ def replay_standing_archer(*,game_root,source,expected_source_sha256,staged,expe
     return result
 
 
+def replay_legacy_numeric_close(*,game_root,source,expected_source_sha256,staged,expected_staged_sha256,
+                                working_dir,active_size=400):
+    """One isolated native close for an explicit partial legacy numeric stage.
+
+    This is not invasion replay or source admission. The caller must use the
+    source-derived numeric planner, hold the original/template signatures, own
+    the fixed three-close initial and two-close later sequence, and validate
+    each stable pair before any further composition. A receipt here proves one
+    bounded close only. No entity, scenario, physical-feature or effect mapping
+    is implied. Existing default v202 replay remains a separate dispatch.
+    """
+    import sh1de_legacy_numeric as numeric
+    _require_windows_x64()
+    need(type(active_size) is int and active_size==300, "Legacy numeric close requires explicit active300")
+    game_root=maps.plain(Path(game_root))
+    native_pin=_native_pin(game_root)
+    source_pin=_pin(Path(source),expected_source_sha256)
+    staged_pin=_pin(Path(staged),expected_staged_sha256)
+    source=Path(source_pin["path"]);staged=Path(staged_pin["path"])
+    need(source.suffix.casefold()==staged.suffix.casefold()==".map", "Numeric inputs must be .map files")
+    _,_,_,_,role=geometry._legacy_source_heights(source,300,source_pin["signature"])
+    need(role==(3,1), "Legacy numeric source requires measured original201 invasion role")
+    objectives._require_invasion(staged,staged_pin["signature"])
+    numeric._read_fields(staged)
+    out=checked_output(working_dir,(game_root,source,staged))
+    need(not out.exists() and out.parent.is_dir(), "Use a fresh numeric working directory under an owned parent")
+    for pin in (native_pin,source_pin,staged_pin):_unchanged(pin)
+    out.mkdir()
+    with _isolated_working_directory(out):
+        editor=NativeEditor(game_root,out,active_size=300)
+        editor.load(staged);editor.set_mode(14,10)
+        ticks=_Ticks(editor,active_size=300);_native_lifetime.append(ticks)
+        # The four measured active300 North-camera operands are fixed numeric
+        # initialization, not source-map IDs or an arbitrary camera scheduler.
+        for number,focus in enumerate(((373,433),(402,400),(418,379),(435,418)),1):
+            ticks.run("legacy-numeric-"+str(number),focus=focus)
+        saved=editor.save("converted.map");saved_path=Path(saved["path"])
+        numeric._read_fields(saved_path)
+        need(numeric._protected(staged)==numeric._protected(saved_path), "Numeric close changed protected containers")
+        for pin in (native_pin,source_pin,staged_pin):_unchanged(pin)
+    result={"numeric_close_verified":True,"native_replay_verified":False,"full_conversion_verified":False,
+        "source_profile":numeric.PROFILE,"source_sha256":expected_source_sha256,
+        "staged_sha256":expected_staged_sha256,"native_sha256":NATIVE_SHA256,
+        "converted":saved,"active_size":300,"ticks":ticks.log,"brush_calls":0,
+        "path_or_refresh_calls":0,"requires_process_retirement":True,
+        "gameplay_verified":False,"rendering_verified":False,"inputs_unchanged":True}
+    draft=out/(".numeric-result-"+uuid.uuid4().hex+".tmp")
+    encoded=(json.dumps(result,indent=2)+"\n").encode("utf8")
+    with draft.open("xb") as stream:
+        stream.write(encoded);stream.flush();os.fsync(stream.fileno())
+    os.link(draft,out/"numeric-result.json")
+    try:
+        draft.unlink()
+    except OSError:
+        pass
+    return result
+
+
 def main(argv=None):
     import argparse
     parser=argparse.ArgumentParser(description=__doc__)
@@ -878,10 +938,13 @@ def main(argv=None):
     roles=parser.add_mutually_exclusive_group()
     roles.add_argument("--archer-step",choices=("place","reopen"))
     roles.add_argument("--defer-standing-archer",action="store_true")
+    roles.add_argument("--legacy-numeric-close",action="store_true")
     args=parser.parse_args(argv)
     try:
-        replay=replay_staged_invasion if args.archer_step is None else replay_standing_archer
-        options=({"defer_standing_archer":True} if args.defer_standing_archer else {}) if args.archer_step is None else {"step":args.archer_step}
+        replay=(replay_legacy_numeric_close if args.legacy_numeric_close else
+                replay_staged_invasion if args.archer_step is None else replay_standing_archer)
+        options=({} if args.legacy_numeric_close else
+                 ({"defer_standing_archer":True} if args.defer_standing_archer else {}) if args.archer_step is None else {"step":args.archer_step})
         result=replay(game_root=args.game_root,source=args.source,expected_source_sha256=args.source_sha256,
             staged=args.staged,expected_staged_sha256=args.staged_sha256,working_dir=args.working_dir,
             active_size=args.active_size,**options)

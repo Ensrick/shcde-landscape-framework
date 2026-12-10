@@ -106,6 +106,37 @@ at 400 tiles. All three outputs matched the height layers derived from
 Stronghold's own version 202 saves. Every other template section was
 preserved. The profile stages height only.
 
+### Stage numeric terrain from a version 201 invasion
+
+Use the explicit `sh1de-201-numeric300` profile on a 300-tile Stronghold
+invasion and a fresh, empty version 236 Crusader invasion template of
+the same size. The profile transfers height, default height and supported
+numeric surface values. It checks the source height and surface combinations
+and holds river-effect cells at the template values.
+
+1. Run `tools/sh1de_legacy_numeric.py initial` with `--source`, `--template`,
+   `--source-profile sh1de-201-numeric300` and a new `--output`.
+2. On Windows x64 run `tools/shcde_native_replay.py --legacy-numeric-close
+   --active-size 300` three times. Each run uses the same pinned game and
+   source, the preceding output as its pinned staged map, and a fresh working
+   directory. Let each process exit before the next. Keep the last two
+   outputs and their native receipts.
+3. Run `tools/sh1de_legacy_numeric.py maximum` with the same source, template
+   and profile, the original `--initial-stage`, the two settled outputs as
+   `--before` and `--fresh`, and a new `--output`. This stage changes only
+   the source-derived maximum-height surface values.
+4. Run two more isolated native closes in sequence. Pass their outputs as
+   `--before` and `--fresh` to `verify-maximum` with the original initial
+   stage, source, template and profile. Keep the native receipts to establish
+   separate process lifetimes. The verifier reads the maps without writing.
+
+The normal CLI reproduced all seven terrain grids and protected map
+containers from two independently authored Crusader editor references on
+mission85. The bounded eight-step run took 15.8 seconds and peaked at
+223 MiB of job commit. This profile stages terrain data. Physical features,
+placements, missions and rendered appearance require separate conversion
+and verification. The playable invasion converter still requires version 202.
+
 ## Transfer the verified gold objectives
 
 The source tool transfers an invasion map's January 1066 one-shot win or
