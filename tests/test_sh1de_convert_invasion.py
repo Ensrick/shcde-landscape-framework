@@ -401,7 +401,10 @@ class Active300PublicationTests(unittest.TestCase):
             for size in (400, 300):
                 working = root / str(size) / "worker"
                 working.parent.mkdir()
-                with patch.object(convert.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as launch:
+                # The launcher is Windows-only. This mock checks its argv on
+                # Linux too, where subprocess has no Windows creation flags.
+                with patch.object(convert.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True), \
+                     patch.object(convert.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as launch:
                     convert._run_worker(root, source, staged, working, active_size=size)
                 command = launch.call_args.args[0]
                 self.assertEqual("--active-size" in command, size == 300)
