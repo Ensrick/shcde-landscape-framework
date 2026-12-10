@@ -15,6 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import sh1de_height_transfer as height
 import sh1de_map_inventory as inventory
+import sh1de_stage_invasion as invasion
 import shcde_map_rewrite as rewrite
 from test_sh1de_map_inventory import fixture as source_fixture
 from test_sh1de_map_payload import compressed
@@ -103,6 +104,30 @@ class HeightTransferTests(unittest.TestCase):
             self.assertEqual(result[ordinal], value)
         self.assertEqual(sum(result), 6)
         self.assertEqual(sum(value != 0 for value in result), 3)
+
+    def test_stonewall_preparation_resets_only_the_native_wall_cell(self):
+        index = height.crusader_cell_ordinal(402, 406)
+        self.assertEqual(index, 165566)
+        native_height = bytearray(b"\x08" * TARGET_CELLS)
+        native_height[index] = 98
+        layers = {3005: bytes(native_height), 3045: b"\x08" * TARGET_CELLS}
+        plan = {"recognized_stonewalls": [{"x": 202, "y": 206}]}
+        clean = {3003: struct.pack("<I", 0x8000) * TARGET_CELLS, 3006: bytes(TARGET_CELLS),
+                 3012: bytes(TARGET_CELLS * 2), 3043: bytes(TARGET_CELLS)}
+
+        def read_section(path, identity, **options):
+            return clean[identity], {"crc_verified": True}
+
+        with patch.object(invasion.crusader, "read_section", side_effect=read_section):
+            resets = invasion._stage_stonewall_surface(self.template, layers, bytes(TARGET_CELLS), plan)
+            self.assertEqual(layers[3005], layers[3045])
+            self.assertEqual(resets, [{"x": 402, "y": 406, "prepared_height": 8, "expected_wall_height": 98}])
+            layers[3005] = bytes(native_height)
+            visual = bytearray(TARGET_CELLS)
+            visual[height.crusader_cell_ordinal(403, 406)] = 16
+            with self.assertRaisesRegex(ValueError, "neighboring tiles"):
+                invasion._stage_stonewall_surface(self.template, layers, visual, plan)
+            self.assertEqual(layers[3005], bytes(native_height))
 
     def test_every_source_value_is_reversible_and_every_outer_cell_is_preserved(self):
         source = self.source_height

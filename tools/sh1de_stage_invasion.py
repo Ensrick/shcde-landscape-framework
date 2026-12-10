@@ -1,0 +1,140 @@
+"""Prepare a verified invasion map and placement plan for native replay.
+
+Use a clean native 400-tile Crusader invasion as the target. The generated map
+contains the qualified height, visual terrain, starting gold and objective
+layers. Apply the emitted placement plan in Crusader before gameplay testing.
+"""
+import argparse
+import json
+from pathlib import Path
+import struct
+import sys
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import sh1de_gold_objectives as objectives
+import sh1de_height_transfer as height
+from sh1de_keep_plan import plan_placements
+import sh1de_map_inventory as maps
+from sh1de_map_payload import encode_dcl_runs
+import sh1de_terrain_transfer as terrain
+import shcde_map_rewrite as crusader
+
+
+def _stage_stonewall_surface(template, heights, visual_types, placement_plan):
+    walls = placement_plan["recognized_stonewalls"]
+    if not walls:
+        return []
+
+    def read_cell_layer(section, width):
+        size = height.TARGET_CELLS * width
+        data, info = crusader.read_section(template, section, max_section_bytes=size, with_info=True)
+        if len(data) != size or not info["crc_verified"]:
+            raise ValueError("The template is missing a verified native wall placement layer.")
+        return data
+
+    flags = read_cell_layer(3003, 4)
+    wall_tiles = read_cell_layer(3006, 1)
+    buildings = read_cell_layer(3012, 2)
+    wall_owners = read_cell_layer(3043, 1)
+    staged = bytearray(heights[3005])
+
+    def tile_state(index):
+        return (struct.unpack_from("<I", flags, index * 4)[0], staged[index], wall_tiles[index],
+                struct.unpack_from("<H", buildings, index * 2)[0], visual_types[index],
+                wall_owners[index], heights[3045][index])
+
+    resets = []
+    for wall in walls:
+        x, y = wall["x"] + 200, wall["y"] + 200
+        index = height.crusader_cell_ordinal(x, y)
+        if tile_state(index) != (0x8000, 98, 0, 0, 0, 0, 8):
+            raise ValueError("The wall needs a flat, unoccupied native template surface.")
+        # Section 3005 includes the source wall height. The target editor
+        # adds that height while placing the wall on its native base surface.
+        staged[index] = 8
+        adjacent = (height.crusader_cell_ordinal(x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1))
+        if any(tile_state(cell) != (0x8000, 8, 0, 0, 0, 0, 8) for cell in adjacent):
+            raise ValueError("The wall's neighboring tiles differ from the qualified native surface.")
+        resets.append({"x": x, "y": y, "prepared_height": 8, "expected_wall_height": 98})
+    heights[3005] = bytes(staged)
+    return resets
+
+
+def stage_invasion(source, template, output, *, protected_roots=()):
+    """Publish one new intermediate map for a separately validated native replay.
+
+    Inputs must stay fixed through preparation and writing. No live-game
+    paths are written. The caller provides a clean native invasion template
+    and owns the execution and verification of the returned placement steps.
+    """
+    source = maps.plain(Path(source))
+    template = maps.plain(Path(template))
+    if any(Path(path).suffix.casefold() != ".map" for path in (source, template, output)):
+        raise ValueError("Select separate source, target template and output .map files.")
+    entities = plan_placements(source)
+    if not entities["plan_available"]:
+        raise ValueError(entities["reason"])
+
+    heights, height_info, source_signature, target_signature = height.prepare_heights(source, template)
+    land, land_info = terrain.prepare_terrain(source, template)
+    events, event_info, event_source, event_target = objectives.prepare_objectives(
+        source, template, include_starting_gold=True, preserve_start_date=True)
+    if (tuple(entities["source_signature"]) != source_signature
+            or land_info["source_signature"] != source_signature or event_source != source_signature
+            or land_info["target_signature"] != target_signature or event_target != target_signature):
+        raise ValueError("The source or template changed between conversion components.")
+    surface_resets = _stage_stonewall_surface(template, heights, land[terrain.TARGET_SECTION], entities)
+
+    replacements = {}
+    for component in (heights, land, events):
+        if replacements.keys() & component.keys():
+            raise ValueError("Multiple conversion components prepared the same map section.")
+        replacements.update(component)
+
+    def check_source():
+        if maps.signature(source.lstat()) != source_signature:
+            raise ValueError("The Stronghold map changed during conversion.")
+
+    def compress(data):
+        check_source()
+        encoded = encode_dcl_runs(data, max_input_bytes=height.TARGET_CELLS,
+                                  max_output_bytes=height.TARGET_CELLS * 9 // 8 + 16)
+        check_source()
+        return encoded
+
+    check_source()
+    receipt = crusader.rewrite_map(template, output, replacements, compressor=compress,
+                                  protected_roots=(*protected_roots, source),
+                                  max_section_bytes=height.TARGET_CELLS, expected_signature=target_signature)
+    return {"map": receipt, "height": height_info, "visual_terrain": land_info,
+            "objectives": event_info, "placement_plan": entities,
+            "native_surface_resets": surface_resets,
+            "native_replay_required": True, "gameplay_verified": False}
+
+
+def main(argv=None):
+    from local_installer import discover_installs
+    from sh1de_output_paths import protected_roots
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--template", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        games = discover_installs()
+        roots = [Path(path) for path in games.get("sh1de", ())]
+        for path in games.get("shcde", ()):
+            roots.extend(protected_roots(shc_root=Path(path)))
+        receipt = stage_invasion(args.source, args.template, args.output, protected_roots=roots)
+    except (ValueError, OSError) as error:
+        print(json.dumps({"error": str(error), "output_written": False}))
+        return 1
+    print(json.dumps(receipt, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -27,6 +27,18 @@ ACTIVE_SIZE = 400
 HEIGHT_SECTIONS = ((1005, 3005), (1045, 3045))
 
 
+def crusader_cell_ordinal(x, y):
+    """Locate an absolute tile coordinate in Crusader's 800-row diamond."""
+    if not 0 <= y < 800:
+        raise ValueError("Tile is outside the Crusader storage diamond.")
+    width = 2 * min(y + 1, 800 - y)
+    first_x = (800 - width) // 2
+    if not first_x <= x < first_x + width:
+        raise ValueError("Tile is outside the Crusader storage diamond.")
+    row = y * (y + 1) if y < 400 else TARGET_CELLS - (800 - y) * (801 - y)
+    return row + x - first_x
+
+
 def embed_height_layer(source, target):
     """Return an immutable layer; preserve all 240400 outer template cells.
 
@@ -105,20 +117,12 @@ def _target_size(path, signature):
     return world_offset, info["absolute_offset"]
 
 
-def transfer_heights(source, template, output, *, protected_roots=()):
-    """Write a new height-only map, preserving inputs and opaque template state.
-
-    Source layers are immutable verified snapshots. File identity/size/mtime
-    bookends cover extraction and encoding; they do not prevent hostile writes
-    that preserve metadata. The existing writer verifies target CRCs, encoded
-    round trips and target identity before atomic no-overwrite publication.
-    Later independent source edits do not invalidate an already-published map.
-    Callers must supply protected game/content roots; the CLI discovers them.
-    """
+def prepare_heights(source, template):
+    """Read both height layers for a single verified map rewrite."""
     source = maps.plain(Path(source))
     template = maps.plain(Path(template))
-    if any(Path(path).suffix.casefold() != ".map" for path in (source, template, output)):
-        raise ValueError("Select Stronghold, Crusader template and output .map files.")
+    if any(path.suffix.casefold() != ".map" for path in (source, template)):
+        raise ValueError("Select Stronghold and Crusader template .map files.")
     source_signature = maps.signature(source.lstat())
     target_signature = maps.signature(template.lstat())
     layers, checks, source_header, source_size_offset = _source_heights(source)
@@ -132,6 +136,28 @@ def transfer_heights(source, template, output, *, protected_roots=()):
         replacements[target_id] = embed_height_layer(layers[source_id], existing)
     _same(source, source_signature)
     _same(template, target_signature)
+    details = {"source_version": 202, "target_version": 236, "active_size": ACTIVE_SIZE,
+               "source": str(source), "source_header_sha256": source_header, "source_layers": checks,
+               "source_raw_size_offset": source_size_offset, "target_raw_size_offset": target_size_offset,
+               "target_header_world_size_offset": target_header_offset,
+               "layer_mapping": [{"source": a, "target": b} for a, b in HEIGHT_SECTIONS],
+               "transferred_cells_per_layer": SOURCE_CELLS, "outer_target_cells_preserved_per_layer": 240400}
+    return replacements, details, source_signature, target_signature
+
+
+def transfer_heights(source, template, output, *, protected_roots=()):
+    """Write a new height-only map, preserving inputs and opaque template state.
+
+    Source layers are immutable verified snapshots. File identity/size/mtime
+    bookends cover extraction and encoding. The existing writer verifies target
+    CRCs, encoded round trips and target identity before atomic no-overwrite
+    publication. Callers must supply protected roots.
+    """
+    if Path(output).suffix.casefold() != ".map":
+        raise ValueError("Select an output .map file.")
+    source = maps.plain(Path(source))
+    template = maps.plain(Path(template))
+    replacements, details, source_signature, target_signature = prepare_heights(source, template)
 
     def compress(data):
         _same(source, source_signature)
@@ -143,13 +169,7 @@ def transfer_heights(source, template, output, *, protected_roots=()):
     receipt = crusader.rewrite_map(template, output, replacements, compressor=compress,
                                   protected_roots=(*protected_roots, source), max_section_bytes=TARGET_CELLS,
                                   expected_signature=target_signature)
-    return {"source_version": 202, "target_version": 236, "active_size": ACTIVE_SIZE,
-            "source": str(source), "source_header_sha256": source_header, "source_layers": checks,
-            "source_raw_size_offset": source_size_offset, "target_raw_size_offset": target_size_offset,
-            "target_header_world_size_offset": target_header_offset,
-            "layer_mapping": [{"source": a, "target": b} for a, b in HEIGHT_SECTIONS],
-            "transferred_cells_per_layer": SOURCE_CELLS, "outer_target_cells_preserved_per_layer": 240400,
-            "map": receipt, "full_map_converted": False, "native_loading_verified": False,
+    return {**details, "map": receipt, "full_map_converted": False, "native_loading_verified": False,
             "gameplay_verified": False}
 
 

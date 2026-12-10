@@ -56,3 +56,24 @@ class GoldObjectiveTests(unittest.TestCase):
                 objectives.encode_objectives((goal,), count, records)
         with self.assertRaises(ValueError):
             objectives.encode_objectives((goal,) * 201, bytes(4), bytes(45_600))
+
+    def test_ordinary_starting_gold_preserves_every_other_target_good(self):
+        source = struct.pack("<25i", *([0] * 15 + [500] + [0] * 9))
+        target = struct.pack("<25i", *range(25))
+        replacement, amount = objectives.transfer_starting_gold(source, target)
+        expected = list(range(25))
+        expected[15] = 500
+        self.assertEqual(struct.unpack("<25i", replacement), tuple(expected))
+        self.assertEqual(amount, 500)
+
+    def test_preserved_source_year_is_written_into_each_native_event(self):
+        selected = objectives.decode_objectives(struct.pack("<I", 2), sh1_records())
+        result = objectives.encode_objectives(selected, bytes(4), bytes(45_600), target_year=1066)
+        self.assertEqual(struct.unpack_from("<i", result[1063], 4), (1066,))
+        self.assertEqual(struct.unpack_from("<i", result[1063], 232), (1066,))
+
+    def test_starting_gold_refuses_unverified_size_and_amount(self):
+        for source, target in ((bytes(96), bytes(100)), (bytes(100), bytes(96)),
+                               (struct.pack("<25i", *([0] * 15 + [-1] + [0] * 9)), bytes(100))):
+            with self.subTest(source_size=len(source), target_size=len(target)), self.assertRaises(ValueError):
+                objectives.transfer_starting_gold(source, target)

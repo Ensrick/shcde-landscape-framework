@@ -1,0 +1,276 @@
+"""Synthetic fixed-scope terrain transfer checks; no game assets or live proof.
+
+Only native-witnessed raw source words 0, 2, 16 and 64 are admitted. These checks
+establish neither general material equivalence nor whole-map conversion.
+"""
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import sh1de_height_transfer as height
+import sh1de_terrain_transfer as terrain
+import sh1de_map_inventory as inventory
+import shcde_map_rewrite as rewrite
+from test_sh1de_height_transfer import layout, section, array_word, row_width
+from test_sh1de_map_inventory import fixture as source_fixture
+from test_sh1de_map_payload import compressed
+from sh1de_map_payload import SectionReader
+from test_shcde_map_rewrite import fixture as target_fixture, changed
+
+
+SOURCE_CELLS = 80400
+TARGET_CELLS = 320800
+
+
+class TerrainTransferTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.values = bytes((0, 2, 16, 64)) * (SOURCE_CELLS // 4)
+        cls.target_values = bytes((i * 13 + 97) & 255 for i in range(TARGET_CELLS))
+        cls.source_height = b"\x0a" * SOURCE_CELLS
+        cls.source_default = b"\x08" * SOURCE_CELLS
+        cls.target_height = b"\x08" * TARGET_CELLS
+        cls.target_default = b"\x09" * TARGET_CELLS
+        cls.source_others = [compressed(1005, cls.source_height),
+                             compressed(1045, cls.source_default),
+                             (1003, 0, 8, b"physical"),
+                             (1999, 0, 6, b"opaque")]
+        cls.source_bytes = cls.source_map(cls.values)
+        cls.target_bytes = cls.target_map(cls.target_values)
+
+    @classmethod
+    def source_map(cls, values, *, flag=1):
+        layer = compressed(1037, values) if flag else (1037, 0, len(values), values)
+        return source_fixture(version=202, entries=[
+            (1050, 0, 4, struct.pack("<I", 400)), layer, *cls.source_others],
+            tail=b"source trailing bytes")[0]
+
+    @classmethod
+    def target_map(cls, values, *, flag=1):
+        # Unselected rows are opaque preservation sentinels, not schema claims.
+        return target_fixture(entries=[
+            (1050, 0, struct.pack("<I", 400)), (3037, flag, values),
+            (3003, 0, b"physical logic sentinel"),
+            (3001, 0, b"graphics sentinel"),
+            (3005, 1, cls.target_height), (3045, 1, cls.target_default),
+            (3026, 0, b"entity sentinel"), (1126, 0, b"event sentinel"),
+            (3999, 1, b"compressed opaque sentinel")],
+            sixth=bytes(80) + struct.pack("<I", 400) + b"header extension",
+            tail=b"target trailing bytes")[0]
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.source = self.root / "source.map"
+        self.template = self.root / "template.map"
+        self.output = self.root / "output.map"
+        self.source.write_bytes(self.source_bytes)
+        self.template.write_bytes(self.target_bytes)
+
+    def unchanged(self, source=None, target=None):
+        self.assertEqual(self.source.read_bytes(), self.source_bytes if source is None else source)
+        self.assertEqual(self.template.read_bytes(), self.target_bytes if target is None else target)
+        self.assertEqual(list(self.root.rglob(".shc-rewrite-*")), [])
+
+    def refuse(self, source=None, target=None, **options):
+        source = self.source_bytes if source is None else source
+        target = self.target_bytes if target is None else target
+        self.source.write_bytes(source)
+        self.template.write_bytes(target)
+        with self.assertRaises((ValueError, OSError)):
+            terrain.transfer_terrain(self.source, self.template, self.output, **options)
+        self.assertFalse(self.output.exists())
+        self.unchanged(source, target)
+
+    def test_admitted_words_markers_reversible_rows_and_outer_cells(self):
+        result = terrain.convert_terrain_layer(self.values, self.target_values)
+        self.assertIsInstance(result, bytes)
+        self.assertEqual(len(result), TARGET_CELLS)
+        source_cursor = target_cursor = outer = 0
+        cropped = bytearray()
+        for row in range(800):
+            width = row_width(800, row)
+            old = self.target_values[target_cursor:target_cursor + width]
+            new = result[target_cursor:target_cursor + width]
+            if 200 <= row < 600:
+                count = row_width(400, row - 200)
+                self.assertEqual(new[200:-200], self.values[source_cursor:source_cursor + count])
+                self.assertEqual(new[:200], old[:200])
+                self.assertEqual(new[-200:], old[-200:])
+                cropped.extend(new[200:-200])
+                source_cursor += count
+                outer += 400
+            else:
+                self.assertEqual(new, old)
+                outer += width
+            target_cursor += width
+        self.assertEqual(bytes(cropped), self.values)
+        self.assertEqual((source_cursor, target_cursor, outer), (SOURCE_CELLS, TARGET_CELLS, 240400))
+        markers = bytearray(SOURCE_CELLS)
+        for ordinal, value in ((32418, 2), (52484, 16), (40402, 0)):
+            markers[ordinal] = value
+        marked = terrain.convert_terrain_layer(bytes(markers), self.target_values)
+        for ordinal, value in ((144418, 2), (186084, 16), (160802, 0)):
+            self.assertEqual(marked[ordinal], value)
+        self.assertEqual(self.values, bytes((0, 2, 16, 64)) * (SOURCE_CELLS // 4))
+        self.assertEqual(self.target_values, bytes((i * 13 + 97) & 255 for i in range(TARGET_CELLS)))
+
+    def test_every_other_source_word_and_invalid_shape_or_type_is_refused(self):
+        for value in range(256):
+            if value in (0, 2, 16, 64):
+                continue
+            with self.subTest(unsupported=value), self.assertRaises(ValueError):
+                terrain.convert_terrain_layer(bytes((value,)) + self.values[1:], self.target_values)
+        for source, target in ((b"", self.target_values),
+                               (self.values[:-1], self.target_values),
+                               (self.values + b"\0", self.target_values),
+                               (self.values, self.target_values[:-1]),
+                               (self.values, self.target_values + b"\0"),
+                               (bytearray(self.values), self.target_values),
+                               (self.values, bytearray(self.target_values))):
+            with self.subTest(source_size=len(source), target_size=len(target)), self.assertRaises(ValueError):
+                terrain.convert_terrain_layer(source, target)
+
+    def test_prepare_is_pure_and_composes_with_height_replacements(self):
+        replacements, metadata = terrain.prepare_terrain(self.source, self.template)
+        self.assertEqual(set(replacements), {3037})
+        self.assertEqual(replacements[3037], terrain.convert_terrain_layer(self.values, self.target_values))
+        self.assertEqual(metadata["source_signature"], inventory.signature(self.source.lstat()))
+        self.assertEqual(metadata["target_signature"], inventory.signature(self.template.lstat()))
+        height_replacements = {
+            3005: height.embed_height_layer(self.source_height, self.target_height),
+            3045: height.embed_height_layer(self.source_default, self.target_default)}
+        self.assertFalse(set(replacements) & set(height_replacements))
+        combined = {**height_replacements, **replacements}
+        self.assertEqual(set(combined), {3005, 3045, 3037})
+        self.assertEqual(combined[3005], height_replacements[3005])
+        self.assertEqual(combined[3045], height_replacements[3045])
+        for key in ("physical_logic_transferred", "graphics_ids_transferred", "elevation_transferred", "full_map_converted"):
+            self.assertIs(metadata[key], False)
+        self.assertEqual(set(self.root.iterdir()), {self.source, self.template})
+        self.unchanged()
+
+    def test_transaction_changes_only_3037_and_preserves_unrelated_bytes(self):
+        # Qualified coarse-stone witness: source52484 -> target186084. Visual
+        # word64 must not import the source's height10 over target height8.
+        palette = bytearray(self.values)
+        palette[52484] = 64
+        palette = bytes(palette)
+        source_snapshot = self.source_map(palette)
+        self.source.write_bytes(source_snapshot)
+        with SectionReader(self.source) as reader:
+            self.assertEqual(reader.read(1005).data[52484], 10)
+        self.assertEqual(rewrite.read_section(self.template, 3005)[186084], 8)
+        prepared, _ = terrain.prepare_terrain(self.source, self.template)
+        self.assertEqual(set(prepared), {3037})
+        self.assertEqual(prepared[3037][186084], 64)
+        self.assertFalse(self.output.exists())
+        self.unchanged(source_snapshot)
+        metadata = terrain.transfer_terrain(self.source, self.template, self.output)
+        result = self.output.read_bytes()
+        self.assertEqual(rewrite.read_section(self.output, 3037), terrain.convert_terrain_layer(palette, self.target_values))
+        self.assertEqual(rewrite.read_section(self.output, 3037)[186084], 64)
+        self.assertEqual(rewrite.read_section(self.output, 3005), self.target_height)
+        self.assertEqual(rewrite.read_section(self.output, 3005)[186084], 8)
+        before, after = layout(self.target_bytes, True), layout(result, True)
+        self.assertEqual(result[:after["directory_offset"]], self.target_bytes[:before["directory_offset"]])
+        self.assertEqual(result[-before["opaque_tail_bytes"]:], self.target_bytes[-before["opaque_tail_bytes"]:])
+        self.assertEqual([row["id"] for row in before["sections"]], [row["id"] for row in after["sections"]])
+        for old, new in zip(before["sections"], after["sections"]):
+            self.assertEqual((old["id"], old["compression_flag"], old["uncompressed_bytes"]),
+                             (new["id"], new["compression_flag"], new["uncompressed_bytes"]))
+            if old["id"] != 3037:
+                self.assertEqual(self.target_bytes[old["absolute_offset"]:old["absolute_offset"] + old["stored_bytes"]],
+                                 result[new["absolute_offset"]:new["absolute_offset"] + new["stored_bytes"]])
+        old_directory = bytearray(self.target_bytes[before["directory_offset"]:before["payload_offset"]])
+        new_directory = result[after["directory_offset"]:after["payload_offset"]]
+        for offset in [4] + [4 + 4 * (7 + array * 200 + index)
+                             for array in (1, 4) for index in range(before["section_count"])]:
+            old_directory[offset:offset + 4] = new_directory[offset:offset + 4]
+        self.assertEqual(bytes(old_directory), new_directory)
+        self.assertEqual(metadata["map"]["replaced_sections"], [3037])
+        for key in ("physical_logic_transferred", "graphics_ids_transferred", "elevation_transferred", "full_map_converted"):
+            self.assertIs(metadata[key], False)
+        self.unchanged(source_snapshot)
+
+    def test_unsupported_source_type_refuses_before_encoding_or_publication(self):
+        invalid = self.source_map(bytes((3,)) + self.values[1:])
+        with patch.object(terrain, "encode_dcl_runs") as encoder:
+            self.refuse(source=invalid)
+        encoder.assert_not_called()
+
+    def test_selected_layers_need_crc_exact_width_compression_and_presence(self):
+        for target, original, identity in ((False, self.source_bytes, 1037), (True, self.target_bytes, 3037)):
+            row = section(original, identity, target)
+            offset = row["absolute_offset"] + 8
+            crc = struct.unpack_from("<I", original, offset)[0]
+            for kind, invalid in (("crc", changed(original, offset, crc ^ 1)),
+                                  ("missing", array_word(original, identity, 2, 8888, target))):
+                with self.subTest(target=target, kind=kind):
+                    self.refuse(target=invalid) if target else self.refuse(source=invalid)
+        for kind, invalid in (("short", self.source_map(self.values[:-1])),
+                              ("raw", self.source_map(self.values, flag=0))):
+            with self.subTest(source_kind=kind):
+                self.refuse(source=invalid)
+        for kind, invalid in (("short", self.target_map(self.target_values[:-1])),
+                              ("raw", self.target_map(self.target_values, flag=0))):
+            with self.subTest(target_kind=kind):
+                self.refuse(target=invalid)
+
+    def test_exact_envelopes_active_sizes_and_target_header_are_required(self):
+        for target, original in ((False, self.source_bytes), (True, self.target_bytes)):
+            info = layout(original, target)
+            raw = section(original, 1050, target)
+            for kind, invalid in (("version", changed(original, info["directory_offset"] + 12, 235 if target else 201)),
+                                  ("magic", changed(original, 0, 0xFFFFFFFF if target else 0xFFFFFFFE)),
+                                  ("tag", changed(original, info["directory_offset"], 2036 if target else 4036)),
+                                  ("size", changed(original, raw["absolute_offset"], 399))):
+                with self.subTest(target=target, kind=kind):
+                    self.refuse(target=invalid) if target else self.refuse(source=invalid)
+        directory = layout(self.target_bytes, True)["directory_offset"]
+        for sixth in (b"short", bytes(80), bytes(80) + struct.pack("<I", 399)):
+            prefix, prefix_directory = target_fixture(entries=[], sixth=sixth)
+            with self.subTest(header_bytes=len(sixth)):
+                self.refuse(target=prefix[:prefix_directory] + self.target_bytes[directory:])
+
+    def test_fresh_output_input_alias_and_explicit_protected_root_rules(self):
+        self.output.write_bytes(b"existing sentinel")
+        with self.assertRaises((ValueError, OSError)):
+            terrain.transfer_terrain(self.source, self.template, self.output)
+        self.assertEqual(self.output.read_bytes(), b"existing sentinel")
+        for output in (self.source, self.template, self.root / "missing" / "new.map", self.root / "new.txt"):
+            with self.subTest(output=output.name), self.assertRaises((ValueError, OSError)):
+                terrain.transfer_terrain(self.source, self.template, output)
+            if output not in (self.source, self.template):
+                self.assertFalse(output.exists())
+        protected = self.root / "protected"
+        protected.mkdir()
+        self.output = protected / "new.map"
+        self.refuse(protected_roots=(protected,))
+
+    def test_source_mutation_during_encoder_refuses_before_publication(self):
+        original_encoder = terrain.encode_dcl_runs
+        calls = []
+
+        def mutate(data, **options):
+            calls.append(len(data))
+            self.source.write_bytes(self.source_bytes + b"concurrent source change")
+            return original_encoder(data, **options)
+
+        with patch.object(terrain, "encode_dcl_runs", side_effect=mutate):
+            with self.assertRaises((ValueError, OSError)):
+                terrain.transfer_terrain(self.source, self.template, self.output)
+        self.assertEqual(calls, [TARGET_CELLS])
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.source.read_bytes(), self.source_bytes + b"concurrent source change")
+        self.assertEqual(self.template.read_bytes(), self.target_bytes)
+        self.assertEqual(list(self.root.rglob(".shc-rewrite-*")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -68,7 +68,9 @@ layer survived that save and reopen.
 The source tool transfers an invasion map's January 1066 one-shot win or
 loss events when each has one gold condition. Supply a version 202 SH1 map
 and a version 236 Crusader invasion template with an empty event table.
-The objective dates become January 1181. The output must be a new file.
+The source and template must start in January 1066 and January 1181,
+respectively. The objective dates become January 1181. The output must be
+a new file.
 
 ```text
 python tools/sh1de_gold_objectives.py --source source.map --template crusader-template.map --output objectives.map
@@ -79,21 +81,82 @@ to a 228-byte target event and preserves event order. The template supplies
 terrain, placements, and all other scenario state. An unsupported event or
 nonempty template event table stops the transfer before publication.
 
-The native editors authored a 123-gold victory and a 456-gold defeat fixture
-for comparison. Crusader's native editor loaded the converted file, saved it,
-and reopened the save in a fresh process with both objectives intact. The
-local checks use the measured return buffer for each engine. Gameplay firing,
-one-shot state during play, and full scenario conversion remain unverified.
+Pass `--include-starting-gold` to copy the ordinary starting gold from the
+source. The independent editor controls changed only the Int32 quantity at
+byte 60 in raw section 1058 when authoring 500 gold. The option preserves the
+other 24 starting-goods slots from the template.
+
+## Native scenario checks
+
+The native editors authored separate 123-gold victory and defeat fixtures,
+each with 500 starting gold and a player-one keep. Crusader loaded both
+outputs from the objective tool using the standalone invasion route. The
+simulation emitted victory for the first and defeat for the second.
+
+Crusader can also read these version 202 files and preserve their original
+calendar, starting gold and authored objectives. It drops the keep's building
+records while retaining parts of its tile footprint. The control that
+replayed the keep on a clean Crusader invasion preserved the January 1066
+date and produced both expected outcomes. A gameplay save made at tick 21
+resumed at tick 22 in a fresh process with the keep intact. The resumed
+scenario reached victory.
+
+These scripted checks ran the installed native engine with original controls
+and isolated saves. They verified simulation outcomes through its scenario
+records. Front-end presentation and packaged campaign startup require their
+own checks.
+
+## Stage terrain and placements
+
+`tools/sh1de_stage_invasion.py` prepares one intermediate version 236
+invasion from the audited version 202 source and an empty native 400-tile
+Crusader invasion. It stages both height layers, the supported visual terrain
+types, ordinary starting gold, the source date and the verified objectives in
+one atomic file write. Its receipt includes the keep placement plan for native
+editor replay.
+
+```text
+python tools/sh1de_stage_invasion.py --source source.map --template empty-invasion.map --output prepared.map
+```
+
+The visual terrain controls cover the base surface, dirt, grass and coarse
+stone decoration. The stone control qualifies the visual type field.
+The combined test used an original SH1 invasion with dirt and grass away
+from the keep. Crusader's native editor reconstructed all nine records in
+the keep's bundle. The terrain layer, default height and scenario fields
+survived a fresh editor reopen. The native save normalized 1,596 perimeter
+height cells and preserved all other heights. The reopened map then reached
+victory at the original 1066 date.
+
+The placement controls cover one woodcutter and one isolated stonewall on
+the qualified flat surface. The woodcutter's nine occupied cells and building
+record survived reopening. The stonewall's native material, height and flags
+survived reopening. Both resulting scenarios reached victory. Terrain logic,
+derived graphics, resources and other placements require additional mappings.
+
+## Campaign progression controls
+
+A local script used an explicit two-mission manifest with the SHA-256 of
+each converted invasion. Victory unlocked the second mission. A fresh
+process restored the progress file, launched the second mission through the
+native invasion loader and recorded campaign completion after victory.
+A separate native defeat control retried the same original mission twice
+and left the second mission locked. Stale and duplicate results did not
+advance progress.
+
+These controls cover ordered progression, persisted unlocks and native
+outcomes. A February objective remained pending in the initial calendar
+control. The game launcher and additional timeline event types require
+separate qualification.
 
 ## Verify each conversion layer
 
-1. Extend the verified height mapping to more map sizes, terrain types,
+1. Extend terrain support to more map sizes, physical terrain properties,
    resources and placements. Compare authored source and target controls at
    the same coordinates before and after a Crusader editor save and reopen.
-2. Extend the authored gold fixture to starting goods and availability,
-   ownership, invasions, and timed events. Test both victory and defeat. Save
-   and reopen on either side of a one-shot action to prove event state
-   persists. Report unsupported records with their native IDs.
+2. Extend scenario support to other starting goods, availability, ownership,
+   invasions and timed events. Check event state on both sides of a one-shot
+   action. Report unsupported records with their native IDs.
 3. Verify two converted missions with explicit campaign order and progression.
    Check launch, failure, retry, completion, unlock and resume. Crusader's
    native Trail Maker covers skirmish trails. Scripted campaign progression
