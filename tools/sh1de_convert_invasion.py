@@ -210,11 +210,54 @@ def _verify_river_receipt(receipt, river_replay, placement_plan):
             "Worker river fresh reopen lacks its qualified focus.")
 
 
-def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=None, river_replay=None, active_size=400):
+def _verify_rocky_receipt(receipt, rocky_replay, placement_plan):
+    actions=receipt.get("actions",[])
+    require(isinstance(actions,list), "Worker actions are not an ordered list.")
+    if rocky_replay is None:
+        for field in ("recognized_rocky_cells","verified_rocky_neighborhoods"):
+            value=receipt.get(field,0)
+            require(type(value) is int and value==0, "Worker reported unsolicited rocky counts.")
+        require(receipt.get("rocky_replay") is None
+                and not any(isinstance(action,dict) and action.get("mapper")==10 for action in actions),
+                "Worker reported rocky replay for a non-rocky plan.")
+        return
+    require(isinstance(rocky_replay,dict) and rocky_replay.get("kind")=="flat_rocky10"
+            and type(rocky_replay.get("mapper")) is int and rocky_replay["mapper"]==10,
+            "Unsupported rocky witness.")
+    for field in ("recognized_rocky_cells","verified_rocky_neighborhoods"):
+        value=receipt.get(field)
+        require(type(value) is int and value==1, "Worker rocky counts differ from the admitted plan.")
+    require(json.dumps(receipt.get("rocky_replay"),sort_keys=True)==json.dumps(rocky_replay,sort_keys=True),
+            "Worker rocky witness differs from the staged plan.")
+    require([op["mapper"] for op in placement_plan["native_operations"]]==[60],
+            "Rocky replay requires the qualified keep-only placement.")
+    cells=rocky_replay.get("target")
+    require(isinstance(cells,list) and len(cells)==1 and isinstance(cells[0],dict)
+            and set(cells[0])=={"x","y","ordinal"} and all(type(value) is int for value in cells[0].values()),
+            "Rocky witness has invalid target geometry.")
+    focus=[cells[0]["x"],cells[0]["y"]]
+    expected=[(mapper,state) for mapper in (10,60) for state in (1,2,2,3)]
+    require(all(isinstance(row,dict) and all(type(row.get(key)) is int for key in ("mapper","state","result")) for row in actions)
+            and [(row["mapper"],row["state"]) for row in actions]==expected,
+            "Worker did not replay rocky actions before the four keep actions.")
+    require(all(type(row.get("native_x")) is int and type(row.get("native_y")) is int
+                and [row["native_x"],row["native_y"]]==focus for row in actions[:4]),
+            "Worker rocky action coordinates differ from the admitted plan.")
+    ticks=receipt.get("ticks")
+    labels=["settle-staged-invasion"]+["rocky10-"+str(i) for i in range(4)]+["place-60-"+str(i) for i in range(4)]+["reopen-rocky10"]
+    require(isinstance(ticks,list) and len(ticks)==10 and all(isinstance(row,dict) and row.get("canaries") is True for row in ticks)
+            and [row.get("label") for row in ticks]==labels, "Worker rocky tick cadence differs.")
+    require(all(row.get("focus")==focus and isinstance(row.get("focus"),list)
+                and all(type(value) is int for value in row["focus"]) for row in ticks[1:5]+ticks[-1:]),
+            "Worker rocky replay lacks its qualified focused ticks.")
+
+
+def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=None, river_replay=None, rocky_replay=None, active_size=400):
     native._require_active_size(active_size)
     size_options = {"active_size": active_size} if active_size != 400 else {}
-    require(active_size != 300 or (sea_replay is None and river_replay is None), "Active-300 publication requires dry terrain.")
+    require(active_size != 300 or (sea_replay is None and river_replay is None and rocky_replay is None), "Active-300 publication requires dry terrain.")
     require(sea_replay is None or river_replay is None, "Mixed sea/river publication is not qualified.")
+    require(rocky_replay is None or (sea_replay is None and river_replay is None), "Mixed rocky/water publication is not qualified.")
     receipt_path = maps.plain(working_dir / "replay-result.json")
     require(stat.S_ISREG(receipt_path.lstat().st_mode), "Worker receipt is not a regular file.")
     with receipt_path.open("rb") as stream:
@@ -278,6 +321,7 @@ def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=No
         require(receipt.get("active_size", 400) == 400, "Worker changed the requested active size.")
     _verify_sea_receipt(receipt, sea_replay, placement_plan)
     _verify_river_receipt(receipt, river_replay, placement_plan)
+    _verify_rocky_receipt(receipt, rocky_replay, placement_plan)
     if isinstance(sea_replay, dict) and sea_replay.get("kind") == "connected_sea4":
         # Independently re-read full CRC/extent source and staged arrays after
         # worker retirement, then compare actual fields in both output files.
@@ -299,6 +343,16 @@ def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=No
                 "River witness differs from the pinned source/staged observations.")
         native.check_river_profile(converted.path, river)
         native.check_river_profile(reopened.path, river)
+    if rocky_replay is not None:
+        rocky=native.prepare_rocky(source.path,staged.path)
+        require(isinstance(rocky,native.RockyPlan) and rocky.source_signature==source.signature
+                and rocky.target_signature==staged.signature
+                and json.dumps(rocky.as_dict(),sort_keys=True)==json.dumps(rocky_replay,sort_keys=True),
+                "Rocky witness differs from the pinned source/staged observations.")
+        for output in (converted,reopened):
+            native.check_rocky_profile(output.path,rocky)
+            native.check_rocky_placement(source.path,staged.path,output.path,placement_plan)
+        native.check_saved_ground(staged.path,converted.path,reopened.path)
     require(type(receipt.get("verified_buildings")) is int and receipt["verified_buildings"] == sum(expected_buildings.values()),
             "Worker building count differs from the admitted placement plan.")
     require(native.active_buildings(crusader.read_section(reopened.path, 4013)) == expected_buildings,
@@ -400,6 +454,8 @@ def convert_invasion(source, template, output, *, game_root, scratch_dir, protec
         witnesses = {"sea_replay": stage.get("sea_replay")}
         if "river_replay" in stage:
             witnesses["river_replay"] = stage["river_replay"]
+        if "rocky_replay" in stage:
+            witnesses["rocky_replay"] = stage["rocky_replay"]
         reopened, replay = _verify_replay(working_dir, input_pin, staged, stage["placement_plan"], **witnesses, **size_options)
         result = {key: value for key, value in replay.items() if key not in ("converted", "reopened", "result_file")}
         result.update({"output_written": True, "template_sha256": template_pin.sha256,

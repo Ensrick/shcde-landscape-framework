@@ -185,6 +185,14 @@ Stronghold clears. The replay allows exactly those differences and checks
 the other six fields against the original. Both converted maps survived
 reopening and reached their authored victory objectives in native play.
 
+The 400-tile profile also reconstructs one isolated flat rocky tile with
+a sole player-one keep. Crusader's rocky brush reproduces all seven
+terrain fields at the tile and its eight neighbors. The production
+control preserved separate coarse-stone decoration, all nine keep records
+and the 117 keep tile references through a fresh reopen. The scenario
+reached victory in native play. Conversion, play and verification took
+8.4 seconds with 261 MiB peak job commit.
+
 The explicit 300-tile invasion profile supports a dry map with base and dirt
 surfaces and a sole player-one keep. Height markers mapped at the same +200
 coordinate offset. Both editions still store the larger packed extents
@@ -211,6 +219,15 @@ sections, including bytes in the building tables. Both legacy controls
 retained their indexed building types, owners and positions. The production
 converter still requires version 202 while those differences and the
 Crusader mappings are investigated.
+
+Crusader's native editor raised an error while loading the shipped
+version 201 mission85 and produced no map. Stronghold's own editor saved
+it as version 202 and a fresh process reopened the result. The checked
+terrain layers, keep and tile references, date, starting goods and all
+14 events survived. Opaque data changed, including 1,515 bytes in section
+1014 between the two native saves. Crusader's separate load of the
+normalized copy hit the same native read error before writing a map.
+The original map stayed intact.
 
 ## Convert and verify a native invasion
 
@@ -278,6 +295,9 @@ at tick 801 in the same session and left campaign progress unchanged.
 
 Put converted invasions below the campaign manifest's directory. List each
 mission in play order. Mission paths are relative to the manifest.
+The manifest launches standalone invasions with their authored events.
+Crusader's built-in Custom Trail Maker creates skirmish missions.
+[Crusader: DE manual, section 15](https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3024040/manuals/660220d63224ed63cb17885b34e9477fd926b6e3/Stronghold_Crusader_Definitive_Edition_Manual_-_English_v1.02.pdf#page=46)
 
 ```text
 python tools/sh1de_create_campaign.py --output Campaign/campaign.json --campaign-id local-invasions --mission first Maps/first.map --mission second Maps/second.map

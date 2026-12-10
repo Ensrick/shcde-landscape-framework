@@ -20,6 +20,7 @@ import sh1de_map_inventory as maps
 from sh1de_map_payload import encode_dcl_runs
 from sh1de_sea_plan import SeaPlan, prepare_sea_replay
 from sh1de_river_plan import prepare_river
+from sh1de_rocky_plan import prepare_rocky
 import sh1de_terrain_transfer as terrain
 import shcde_map_rewrite as crusader
 
@@ -81,6 +82,7 @@ def stage_invasion(source, template, output, *, protected_roots=(), active_size=
     physical = terrain.inspect_physical_terrain(source, **size_options)
     sea = None
     river = None
+    rocky = None
     if active_size == 300 and not physical["admitted"]:
         raise terrain.PhysicalTerrainAdmissionError(physical)
     if not physical["admitted"]:
@@ -95,6 +97,10 @@ def stage_invasion(source, template, output, *, protected_roots=(), active_size=
             river = prepare_river(source, template)
             if river is None:
                 raise ValueError("The source changed during river placement preparation.")
+        elif physical["refusal_names"] == ["impassable_bit_0x80"] and counts["impassable_bit_0x80"] == 1:
+            rocky = prepare_rocky(source, template)
+            if rocky is None:
+                raise ValueError("The source changed during rocky placement preparation.")
         else:
             raise terrain.PhysicalTerrainAdmissionError(physical)
     entities = plan_placements(source, **size_options)
@@ -109,6 +115,9 @@ def stage_invasion(source, template, output, *, protected_roots=(), active_size=
     if river is not None and (entities["recognized_woodcutters"] or entities["recognized_stonewalls"]):
         raise ValueError("River replay is qualified only with the player-one keep placement.")
 
+    if rocky is not None and [op["mapper"] for op in entities["native_operations"]] != [60]:
+        raise ValueError("Rocky replay is qualified only with the player-one keep placement.")
+
     heights, height_info, source_signature, target_signature = height.prepare_heights(source, template, **size_options)
     land, land_info = terrain.prepare_terrain(source, template, **size_options)
     events, event_info, event_source, event_target = objectives.prepare_objectives(
@@ -122,7 +131,8 @@ def stage_invasion(source, template, output, *, protected_roots=(), active_size=
             or land_info["source_signature"] != source_signature or event_source != source_signature
             or land_info["target_signature"] != target_signature or event_target != target_signature
             or (sea is not None and (sea.source_signature != source_signature or sea.target_signature != target_signature))
-            or (river is not None and (river.source_signature != source_signature or river.target_signature != target_signature))):
+            or (river is not None and (river.source_signature != source_signature or river.target_signature != target_signature))
+            or (rocky is not None and (rocky.source_signature != source_signature or rocky.target_signature != target_signature))):
         raise ValueError("The source or template changed between conversion components.")
     visual_types = land[terrain.TARGET_SECTION]
     surface_resets = _stage_stonewall_surface(template, heights, visual_types, entities)
@@ -173,6 +183,8 @@ def stage_invasion(source, template, output, *, protected_roots=(), active_size=
         result["sea_replay"] = sea.as_dict()
     if river is not None:
         result["river_replay"] = river.as_dict()
+    if rocky is not None:
+        result["rocky_replay"] = rocky.as_dict()
     return result
 
 

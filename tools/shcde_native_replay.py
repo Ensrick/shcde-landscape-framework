@@ -39,6 +39,9 @@ from sh1de_sea_plan import (SeaPlan, ConnectedSeaPlan, prepare_sea_replay as pre
                             check_sea_replay as check_sea_profile)
 from sh1de_river_plan import RiverPlan, prepare_river, check_river_profile
 import sh1de_terrain_transfer as terrain
+from sh1de_rocky_plan import RockyPlan, prepare_rocky, check_rocky_profile
+from sh1de_map_payload import SectionReader
+from sh1de_sea_plan import _coordinates as _source_coordinates
 from sh1de_output_paths import checked_output
 import shcde_map_rewrite as crusader
 
@@ -179,6 +182,7 @@ def prepare_replay(*,game_root,source,expected_source_sha256,staged,expected_sta
     physical=terrain.inspect_physical_terrain(source, **size_options)
     sea=None
     river=None
+    rocky=None
     if active_size == 300:
         need(physical["admitted"], "Active-300 replay requires qualified dry terrain")
         heights, _, source_signature, target_signature = geometry.prepare_heights(source, staged, active_size=300)
@@ -196,6 +200,13 @@ def prepare_replay(*,game_root,source,expected_source_sha256,staged,expected_sta
              "River replay currently requires the independently qualified sole keep composition")
         need(river.source_signature==source_pin["signature"] and river.target_signature==staged_pin["signature"],
              "River inputs changed during preparation")
+    elif physical["unsupported_feature_counts"].get("impassable_bit_0x80",0):
+        rocky=prepare_rocky(source,staged)
+        need(isinstance(rocky,RockyPlan), "A typed admitted Rocky plan is required")
+        need([op["mapper"] for op in plan["native_operations"]]==[60],
+             "Rocky replay currently requires the independently qualified sole keep composition")
+        need(rocky.source_signature==source_pin["signature"] and rocky.target_signature==staged_pin["signature"],
+             "Rocky inputs changed during preparation")
     else:
         sea=prepare_sea(source,staged)
         if sea is not None:
@@ -211,6 +222,8 @@ def prepare_replay(*,game_root,source,expected_source_sha256,staged,expected_sta
     result={"native":native,"source":source_pin,"staged":staged_pin,"working_dir":out,"plan":plan,"expected":expected,"sea":sea}
     if river is not None:
         result["river"]=river
+    if rocky is not None:
+        result["rocky"]=rocky
     return result
 
 
@@ -545,6 +558,71 @@ def _apply_river(editor,ticks,river):
     return actions
 
 
+def check_rocky_placement(source, staged, path, placement_plan):
+    """Bind the sole keep's full footprint to source semantic identities.
+
+    Record slots may differ across games. No opaque building bytes are copied
+    or required equal. Source plan/provenance must already be freshly bound;
+    this checker verifies both complete reference arrays, all active identities,
+    and unchanged objective/visual/default/organism/object payloads per output.
+    Rocky stencil/occupancy and the existing ground check remain independent.
+    """
+    source=maps.plain(Path(source))
+    signature=tuple(placement_plan["source_signature"])
+    need(maps.signature(source.lstat())==signature, "Rocky footprint source changed")
+    slots={row["record_index"]:(row["type"],row["owner"],row["x"]+200,row["y"]+200)
+           for row in placement_plan["active_buildings"]}
+    with SectionReader(source,max_output_bytes=geometry.SOURCE_CELLS*2) as reader:
+        value=reader.read(1012)
+        need(value.crc_verified and len(value.data)==geometry.SOURCE_CELLS*2,
+             "Rocky source footprint needs CRC and exact extent")
+        references=value.data
+    expected={}
+    for at,(slot,) in enumerate(struct.iter_unpack("<H",references)):
+        if slot:
+            need(slot in slots, "Rocky source has an orphan building reference")
+            x,y=_source_coordinates(at)
+            expected[geometry.crusader_cell_ordinal(x+200,y+200)]=slots[slot]
+    records=crusader.read_section(path,4013)
+    need(active_buildings(records)==validate_plan(placement_plan), "Rocky saved building identities differ")
+    target_slots={}
+    for slot in range(4000):
+        at=slot*812
+        alive,kind=struct.unpack_from("<HH",records,at+0xD0)
+        if alive==2:
+            owner=struct.unpack_from("<H",records,at+0xD6)[0]
+            x,y=struct.unpack_from("<HH",records,at+0xEE)
+            target_slots[slot]=(kind,owner,x,y)
+    references,info=crusader.read_section(path,3012,max_section_bytes=geometry.TARGET_CELLS*2,with_info=True)
+    need(info["crc_verified"] and len(references)==geometry.TARGET_CELLS*2,
+         "Rocky target footprint needs CRC and exact extent")
+    actual={}
+    for at,(slot,) in enumerate(struct.iter_unpack("<H",references)):
+        if slot:
+            need(slot in target_slots, "Rocky target has an orphan building reference")
+            actual[at]=target_slots[slot]
+    need(actual==expected, "Rocky keep footprint differs from the translated source")
+    for identity in (1056,1057,1058,1062,1063,3037,3045,3004,3015):
+        need(crusader.read_section(path,identity)==crusader.read_section(staged,identity),
+             "Rocky replay changed a prepared objective/visual/default/occupancy/object layer")
+    need(maps.signature(source.lstat())==signature, "Rocky footprint source changed during verification")
+    return len(expected)
+
+
+def _apply_rocky(editor,ticks,rocky):
+    need(isinstance(rocky,RockyPlan), "A typed admitted Rocky plan is required")
+    x,y,_=rocky.target_cells[0]
+    _active_coordinate(x,y)
+    editor.set_player(1)
+    need(int(editor.start_action(10))==10, "Native rocky mapper did not start")
+    actions=[]
+    for index,state in enumerate((1,2,2,3)):
+        value=int(editor.action(10,x,y,1,1,0,0,state))
+        actions.append({"mapper":10,"state":state,"result":value,"native_x":x,"native_y":y})
+        ticks.run(f"rocky10-{index}",focus=(x,y))
+    return actions
+
+
 def _apply_operations(editor,ticks,plan,*,active_size=400):
     actions=[]
     for op in plan["native_operations"]:
@@ -597,7 +675,8 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
         staged=staged,expected_staged_sha256=expected_staged_sha256,working_dir=working_dir, **size_options)
     out=prepared["working_dir"];out.mkdir()
     staged=Path(prepared["staged"]["path"]);plan=prepared["plan"];sea=prepared["sea"];river=prepared.get("river")
-    need(sea is None or river is None, "Mixed sea/river replay is not qualified")
+    rocky=prepared.get("rocky")
+    need(sum(value is not None for value in (sea,river,rocky))<=1, "Mixed terrain replay is not qualified")
     with _isolated_working_directory(out):
         editor=NativeEditor(game_root,out, **size_options)
         editor.load(staged);editor.set_mode(14,10)
@@ -611,6 +690,8 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
         actions=_apply_sea(editor,ticks,sea)
         if river is not None:
             actions.extend(_apply_river(editor,ticks,river))
+        if rocky is not None:
+            actions.extend(_apply_rocky(editor,ticks,rocky))
         actions.extend(_apply_operations(editor,ticks,plan, **size_options))
         saved=editor.save("converted.map");saved_path=Path(saved["path"])
         need(active_buildings(crusader.read_section(saved_path,4013))==prepared["expected"], "Native building identities differ from the admitted plan")
@@ -621,6 +702,9 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
         if river is not None:
             editor.set_mode(14,10)
             ticks.run("reopen-river14",focus=river.target_cells[-1][:2])
+        if rocky is not None:
+            editor.set_mode(14,10)
+            ticks.run("reopen-rocky10",focus=rocky.target_cells[0][:2])
         if active_size == 300:
             editor.set_mode(14,10)
             ticks.run("reopen-active300", **focus_options)
@@ -641,6 +725,9 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
                 check_sea_profile(path,sea)
             if river is not None:
                 check_river_profile(path,river)
+            if rocky is not None:
+                check_rocky_profile(path,rocky)
+                check_rocky_placement(source,staged,path,plan)
         for pin in (prepared["native"],prepared["source"],prepared["staged"]):_unchanged(pin)
     result={"native_replay_verified":True,"gameplay_verified":False,"rendering_verified":False,
         "full_conversion_verified":False,"requires_process_retirement":True,
@@ -659,6 +746,8 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
     if river is not None:
         result.update(recognized_river_cells=len(river.target_cells),verified_river_neighborhoods=len(river.target_cells),
                       river_replay=river.as_dict())
+    if rocky is not None:
+        result.update(recognized_rocky_cells=1,verified_rocky_neighborhoods=1,rocky_replay=rocky.as_dict())
     # A dedicated fresh receipt avoids parsing native stdout as JSON. The outer
     # controller must accept only this complete success record and rehash outputs.
     draft=out/(".result-"+uuid.uuid4().hex+".tmp")
