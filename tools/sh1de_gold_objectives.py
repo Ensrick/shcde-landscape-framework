@@ -30,6 +30,12 @@ EVENT_HEADER = struct.Struct("<iiihhiihBB")
 CONDITION = struct.Struct("<hBB")
 STARTING_GOODS_BYTES = 25 * 4
 STARTING_GOLD_OFFSET = 15 * 4
+# Matched SH1/SHC GameData.startingGoodsLimits editor bounds. Only these
+# non-gold slots have paired native setter/save/fresh-reopen qualification.
+# Those native controls exercise sentinels and mission amounts, not every
+# integer within these UI bounds or actual gameplay stock delivery.
+_QUALIFIED_STARTING_GOODS_LIMITS = ((2, 5000), (3, 200), (10, 1000), (11, 1000),
+                                   (12, 1000), (13, 1000), (14, 200), (21, 200), (23, 200))
 # (month, action, and/or, active condition, value), in authored native order.
 _DATED_CLOCK_PROFILE = ((0, 0, 1, GOLD_CONDITION, 1000),
                         (0, 7, 0, 0, 0), (1, 1, 1, GOLD_CONDITION, 123))
@@ -151,6 +157,28 @@ def transfer_starting_gold(source, target):
     return bytes(result), amount
 
 
+def _transfer_qualified_starting_goods(source, target, gold_replacement):
+    """Copy nine proven slots only; the caller still checks complete equality.
+
+    Other slots retain the template value and must already match the source.
+    This full-invasion gate never changes standalone gold or dated profiles.
+    Inputs are borrowed bytes; validation precedes copying into owned memory.
+    """
+    source_slots = struct.unpack("<25i", source)
+    target_slots = struct.unpack("<25i", target)
+    if any(amount < 0 for amount in (*source_slots, *target_slots)):
+        raise ValueError("Full invasion starting goods must be nonnegative.")
+    if target_slots[15] > 10000:
+        raise ValueError("Starting gold must be between 0 and 10,000.")
+    for slot, maximum in _QUALIFIED_STARTING_GOODS_LIMITS:
+        if source_slots[slot] > maximum or target_slots[slot] > maximum:
+            raise ValueError(f"Starting goods slot {slot} exceeds its verified editor limit {maximum}.")
+    replacement = bytearray(gold_replacement)
+    for slot, _ in _QUALIFIED_STARTING_GOODS_LIMITS:
+        struct.pack_into("<i", replacement, slot * 4, source_slots[slot])
+    return bytes(replacement)
+
+
 def _require_invasion(path, signature):
     # The fifth preamble block identifies the scenario and its standalone
     # subtype. Both authored invasions use the exact pair (3, 1).
@@ -170,7 +198,13 @@ def _require_invasion(path, signature):
 
 def prepare_objectives(source, template, *, include_starting_gold=False, preserve_start_date=False,
                        require_matching_starting_goods=False):
-    """Prepare verified replacements, optionally requiring the same non-gold inventory."""
+    """Prepare verified replacements without modifying either map.
+
+    Full-invasion matching copies the nine qualified non-gold slots within
+    their matched editor bounds; every other slot must already match. The
+    staged inventory must match all 25 source words. Standalone gold defaults
+    and the separate exact dated profile retain their previous behavior.
+    """
     import shcde_map_rewrite as crusader
 
     if require_matching_starting_goods and not include_starting_gold:
@@ -223,6 +257,8 @@ def prepare_objectives(source, template, *, include_starting_gold=False, preserv
         if not starting_goods.raw_size_validated or not target_info["raw_size_validated"]:
             raise ValueError("Expected the verified raw starting goods layout in both maps.")
         replacement, amount = transfer_starting_gold(starting_goods.data, target_goods)
+        if require_matching_starting_goods and dated_rows is None:
+            replacement = _transfer_qualified_starting_goods(starting_goods.data, target_goods, replacement)
         if dated_rows is not None and replacement != starting_goods.data:
             raise ValueError("Dated timeline requires the original complete starting economy.")
         if require_matching_starting_goods and replacement != starting_goods.data:

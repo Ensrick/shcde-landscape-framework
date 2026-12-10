@@ -229,6 +229,80 @@ class DatedObjectiveTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, r"Non-gold starting goods.*slots 1\."):
                         self.prepare(**options, require_matching_starting_goods=True)
 
+
+    def test_full_invasion_transfers_all_nine_qualified_slots_and_exact_complete_words(self):
+        source_slots = [0] * 25
+        amounts = {2: 100, 3: 10, 10: 20, 11: 20, 12: 30, 13: 30, 14: 12, 21: 4, 23: 2}
+        for slot, amount in amounts.items():
+            source_slots[slot] = amount
+        source_slots[15] = 500
+        target_slots = [0] * 25
+        for index, slot in enumerate(amounts, 1):
+            target_slots[slot] = index
+        target_slots[15] = 900
+        original = bytearray(struct.pack("<25i", *source_slots))
+        template = bytearray(struct.pack("<25i", *target_slots))
+        result, details, _, _ = self.prepare(records=sh1_records(), count=2, goods=original,
+            target_goods=template, require_matching_starting_goods=True)
+        self.assertEqual(result[1058], struct.pack("<25i", *source_slots))
+        self.assertEqual(original, bytearray(struct.pack("<25i", *source_slots)))
+        self.assertEqual(template, bytearray(struct.pack("<25i", *target_slots)))
+        expected = objectives.encode_objectives(objectives.decode_objectives(struct.pack("<I", 2), sh1_records()),
+                                               bytes(4), bytes(45600), target_year=1066)
+        self.assertEqual(result[1062], expected[1062])
+        self.assertEqual(result[1063], expected[1063])
+        self.assertEqual(result[1056], struct.pack("<i", 1066))
+        self.assertEqual(details["starting_gold"], 500)
+        self.assertNotIn("dated_timeline", details)
+        # Ordinary gold-only transfer still keeps every template non-gold word.
+        ordinary, _, _, _ = self.prepare(records=sh1_records(), count=2, goods=original, target_goods=template)
+        target_slots[15] = 500
+        self.assertEqual(ordinary[1058], struct.pack("<25i", *target_slots))
+
+    def test_full_invasion_uses_verified_editor_bounds_and_refuses_invalid_values_in_either_map(self):
+        bounds = {2: 5000, 3: 200, 10: 1000, 11: 1000, 12: 1000, 13: 1000, 14: 200, 21: 200, 23: 200}
+        for slot, maximum in bounds.items():
+            for side in ("goods", "target_goods"):
+                for amount in (-1, maximum + 1):
+                    values = [0] * 25
+                    values[slot] = amount
+                    with self.subTest(slot=slot, side=side, amount=amount), self.assertRaisesRegex(
+                            ValueError, "nonnegative|verified editor limit"):
+                        self.prepare(records=sh1_records(), count=2, require_matching_starting_goods=True,
+                                     **{side: struct.pack("<25i", *values)})
+            # Pure admission at each actual table maximum, not a native range claim.
+            values = [0] * 25
+            values[slot] = maximum
+            accepted, _, _, _ = self.prepare(records=sh1_records(), count=2, goods=struct.pack("<25i", *values),
+                                             require_matching_starting_goods=True)
+            self.assertEqual(accepted[1058], struct.pack("<25i", *values))
+            cleared, _, _, _ = self.prepare(records=sh1_records(), count=2, goods=bytes(100),
+                target_goods=struct.pack("<25i", *values), require_matching_starting_goods=True)
+            self.assertEqual(cleared[1058], bytes(100))
+        for side in ("goods", "target_goods"):
+            values = [0] * 25
+            values[1] = -1
+            with self.subTest(side=side), self.assertRaisesRegex(ValueError, "nonnegative"):
+                self.prepare(records=sh1_records(), count=2, require_matching_starting_goods=True,
+                             **{side: struct.pack("<25i", *values)})
+
+        for side in ("goods", "target_goods"):
+            for amount in (-1, 10001):
+                values = [0] * 25
+                values[15] = amount
+                with self.subTest(side=side, gold=amount), self.assertRaisesRegex(
+                        ValueError, "Starting gold|nonnegative"):
+                    self.prepare(records=sh1_records(), count=2, require_matching_starting_goods=True,
+                                 **{side: struct.pack("<25i", *values)})
+
+    def test_full_invasion_does_not_extend_the_exact_dated_economy(self):
+        values = [0] * 25
+        values[15], values[2] = 500, 100
+        with self.assertRaisesRegex(ValueError, "original starting goods"):
+            self.prepare(goods=struct.pack("<25i", *values), require_matching_starting_goods=True)
+        with self.assertRaisesRegex(ValueError, "complete starting economy"):
+            self.prepare(target_goods=struct.pack("<25i", *values), require_matching_starting_goods=True)
+
     def test_legacy_gold_preparer_receipt_and_output_remain_unchanged(self):
         source = sh1_records()
         result, details, _, _ = self.prepare(records=source, count=2)

@@ -148,11 +148,18 @@ own checks.
 `tools/sh1de_stage_invasion.py` prepares one intermediate version 236
 invasion from the audited version 202 source and an empty native Crusader
 invasion of the same active size. It stages both height layers, supported visual
-terrain types, ordinary starting gold, the source date and verified objectives
-in one atomic file write. Its receipt includes the keep placement plan for
-native editor replay. Staging refuses source units or unverified unit tables
-and reports non-gold inventory slots whose quantities differ from those in the
-Crusader template. Choose a template with the same non-gold starting goods.
+terrain types, starting inventory, the source date and verified objectives in
+one atomic file write. Its receipt includes the keep placement plan for native
+editor replay. Staging refuses source units or unverified unit tables.
+
+The full-invasion converter copies gold, wood planks, hops, bread, cheese,
+meat, fruit, ale, maces and leather armor within the verified editor bounds.
+Every other starting inventory slot must already match the Crusader template.
+Two native editors preserved all 25 starting inventory slots on save and
+reopen. A full 300-tile conversion preserved the same values through its own
+native replay and fresh reopen, and the converted invasion reached victory.
+This validates authored starting inventory. Live stock delivery still needs
+separate verification.
 
 ```text
 python tools/sh1de_stage_invasion.py --source source.map --template empty-invasion.map --output prepared.map
