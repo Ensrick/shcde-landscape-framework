@@ -1,7 +1,7 @@
 """Synthetic height-only transfer regressions; no game assets or live proof.
 
 Reuse the original inventory/payload/rewrite fixture builders. These checks bind
-only the qualified fixed 400-to-800 storage embedding and transactional writer;
+only the qualified centered storage embedding and transactional writer;
 they do not establish native loading, terrain semantics or scenario conversion.
 """
 import io
@@ -172,6 +172,43 @@ class HeightTransferTests(unittest.TestCase):
             with self.subTest(source_type=type(source).__name__, source_size=len(source), target_size=len(target)):
                 with self.assertRaises(ValueError):
                     height.embed_height_layer(source, target)
+
+    def test_active_300_requires_matching_headers_and_preserves_inactive_cells(self):
+        source = changed(self.source_bytes, section(self.source_bytes, 1050)["absolute_offset"], 300)
+        raw_offset = section(self.target_bytes, 1050, True)["absolute_offset"]
+        header = layout(self.target_bytes, True)["preamble_block_bytes"]
+        world_offset = 4 + sum(4 + size for size in header[:5]) + 4 + 80
+        target = changed(changed(self.target_bytes, raw_offset, 300), world_offset, 300)
+        self.refuse(source=source, target=self.target_bytes, active_size=300)
+        self.refuse(source=self.source_bytes, target=target, active_size=300)
+        self.refuse(source=source, target=changed(target, world_offset, 400), active_size=300)
+        self.source.write_bytes(source)
+        self.template.write_bytes(target)
+        receipt = height.transfer_heights(self.source, self.template, self.output, active_size=300)
+        self.assertEqual((receipt["active_size"], receipt["transferred_cells_per_layer"],
+                          receipt["outer_target_cells_preserved_per_layer"]), (300, 45300, 275500))
+        self.assertEqual(self.source.read_bytes(), source)
+        self.assertEqual(self.template.read_bytes(), target)
+
+        for identity, src, original in ((3005, self.source_height, self.target_height),
+                                       (3045, self.source_default, self.target_default)):
+            result = rewrite.read_section(self.output, identity)
+            self.assertEqual(len(result), TARGET_CELLS)
+            source_cursor = sum(row_width(400, y) for y in range(50))
+            target_cursor = 0
+            for y in range(800):
+                target_width = row_width(800, y)
+                expected = original[target_cursor:target_cursor + target_width]
+                if 250 <= y < 550:
+                    active_width = row_width(300, y - 250)
+                    center = (target_width - active_width) // 2
+                    source_width = row_width(400, y - 200)
+                    source_middle = source_cursor + (source_width - active_width) // 2
+                    expected = (expected[:center] + src[source_middle:source_middle + active_width]
+                                + expected[center + active_width:])
+                    source_cursor += source_width
+                self.assertEqual(result[target_cursor:target_cursor + target_width], expected)
+                target_cursor += target_width
 
     def test_transfer_writes_both_layers_preserves_opaque_bytes_and_limits_receipt(self):
         receipt = height.transfer_heights(self.source, self.template, self.output)

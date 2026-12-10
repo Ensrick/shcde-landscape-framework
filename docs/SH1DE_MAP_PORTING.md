@@ -68,16 +68,18 @@ section check, covering 238 compressed and 297 raw sections across six maps.
 ## Transfer height layers
 
 This source tool transfers the height and default-height layers from a version
-202 Stronghold map into a version 236 Crusader template. Both maps must have
-an active size of 400. Choose a fresh output file.
+202 Stronghold map into a version 236 Crusader template. Use matching active
+sizes and choose a fresh output file.
 
 ```text
 python tools/sh1de_height_transfer.py --source source.map --template crusader-template.map --output heights.map
 ```
 
-The tool verifies the four input layer CRCs. The two 80,400-cell source layers
-map into the center of Crusader's 320,800-cell storage. All 240,400 outer cells
-and the template's other sections are preserved in the generated file.
+The default active size is 400. Pass `--active-size 300` for a 300-tile source
+and template. The tool verifies both size fields in the template and all four
+input layer CRCs. The active area contributes 80,400 or 45,300 cells per layer
+at the same coordinate offset. The remaining cells in Crusader's 320,800-cell
+storage and the template's other sections retain their bytes.
 
 Three asymmetric native brush markers verified the coordinate mapping and the
 height values. Crusader loaded and reopened all three converted maps. Its
@@ -160,14 +162,32 @@ logic, display and path fields incomplete. The converter now reconstructs
 one isolated sea cell on the audited surface alongside the player-one keep.
 The native editor rebuilds the sea fields and verifies seven layers before
 and after reopening. The placement check covers a clear 17-by-17 area.
-Larger or connected water features, rivers, beaches outside the qualified
-profile and known impassable terrain still require their own mappings.
+Rivers, beaches and known impassable terrain still require their own mappings.
 
-Three adjacent sea cells authored in both editors matched across the
-seven compared layers after save and reopen, in both stroke orders. This
-establishes a connected-terrain control for the audited straight pattern.
-The converter currently admits the separately verified isolated-cell
-profile.
+Three adjacent sea cells and an L-shaped group of five matched across
+the seven compared layers after save and reopen in both editors. The
+three-cell result also matched when the native worker settled the strokes
+together. A separate reconstruction of the L-shaped group preserved the keep
+and seven terrain layers through a fresh editor reopen. The Crusader simulation
+reached the authored victory objective. A 3-by-3 square matched six checked
+layers and differed in four display words. The production converter currently
+admits the separately verified isolated-cell profile.
+
+One-cell and three-cell river controls kept the source height, default
+height, cliff, display, path and visual values at the checked tiles.
+Crusader retained the land flag on eight or twelve cells around the river
+that Stronghold cleared. The Crusader editor reconstructed both rivers,
+preserved the keep through reopen and reached the authored victory
+objective in both cases. The production converter still refuses rivers.
+
+Both native editors also authored active-300 controls. Each of three asymmetric
+markers changed one cell in each height layer. Those changes mapped at
+the same +200 coordinate offset and preserved both layers on reopen. The
+stored extents remained 80,400 and 320,800 cells. An active-300 conversion
+prototype preserved the player-one keep's nine records and the original
+gold objective through a fresh Crusader editor reopen. It reached victory
+in native play. The height-only command produced both exact staged layers.
+The full invasion converter still requires a 400-tile input.
 
 One installed active-400 version 201 map was saved and reopened in the
 Stronghold editor as version 202. Current height, default height, visual
@@ -176,6 +196,13 @@ terrain and physical logic matched the source. The native save rebuilt
 layers were stable through the second save. This establishes a same-edition
 normalization control. Its map role, terrain values, and river coverage
 still require separate Crusader conversion work.
+
+A second same-edition control used an installed version 201 standalone
+invasion with five events. Saving and reopening it as version 202 preserved
+the selected geometry, starting state and complete ordered event table.
+A full decoded audit found other changed sections, including object data,
+and changes in two preamble blocks. The production converter leaves legacy
+maps gated while those differences and the Crusader mappings are investigated.
 
 ## Convert and verify a native invasion
 
@@ -217,9 +244,15 @@ and left the second mission locked. Stale and duplicate results did not
 advance progress.
 
 These controls cover ordered progression, persisted unlocks and native
-outcomes. A February objective remained pending even after an authored clock
-start event survived conversion and a fresh editor reopen. That control's
-simulation advanced 2,560 ticks while its calendar stayed in January.
+outcomes. An authored clock-start action and February objective survived
+conversion and a fresh editor reopen. In the native simulation check, the
+calendar stayed in January through 2,560 ticks. The same fixture went
+through the stock Crusader briefing and Continue action. Across 149
+same-session observations, simulation time advanced from tick 2 to 13,159
+while the date stayed January 1066 and the February objective remained
+pending. Two directly authored Crusader controls also stayed in January
+through 16,384 ticks each. Native readback marked the clock-start event done
+in the second control, and the February event remained pending in both.
 
 ## Author and launch a campaign
 

@@ -1,10 +1,9 @@
 """Transfer verified SH1:DE height layers into a separate Crusader map.
 
-Only v202 SH1 and v236/tag4036 Crusader maps with active size 400 are
-supported. Both height and default-height byte layers are transferred using
-native-authored coordinate witnesses. Terrain types, logic, objects, events
-and all other template sections remain unchanged. This is not a full map or
-scenario converter, and successful writing does not establish native loading.
+Accepts v202 SH1 and v236/tag4036 Crusader maps with matching active size
+400 or 300. Both height layers follow native-authored coordinate witnesses.
+Terrain types, logic, objects, events and other template sections are
+unchanged. A successful height transfer does not establish playability.
 """
 import argparse
 import hashlib
@@ -24,6 +23,7 @@ import shcde_map_rewrite as crusader
 SOURCE_CELLS = 80400
 TARGET_CELLS = 320800
 ACTIVE_SIZE = 400
+SUPPORTED_ACTIVE_SIZES = (300, ACTIVE_SIZE)
 HEIGHT_SECTIONS = ((1005, 3005), (1045, 3045))
 
 
@@ -39,33 +39,38 @@ def crusader_cell_ordinal(x, y):
     return row + x - first_x
 
 
-def embed_height_layer(source, target):
-    """Return an immutable layer; preserve all 240400 outer template cells.
+def _validate_active_size(active_size):
+    if type(active_size) is not int or active_size not in SUPPORTED_ACTIVE_SIZES:
+        raise ValueError("Height transfer requires active size 300 or 400.")
 
-    The fixed source diamond has 400 rows; Crusader's storage has 800. Native
-    asymmetric markers corroborate embedding game coordinates at (+200,+200).
-    This accepts one byte per ordinal only, not arbitrary layers or map sizes.
+
+def _source_cell_ordinal(x, y):
+    row = y * (y + 1) if y < 200 else SOURCE_CELLS - (400 - y) * (401 - y)
+    first_x = 199 - y if y < 200 else y - 200
+    return row + x - first_x
+
+
+def embed_height_layer(source, target, *, active_size=ACTIVE_SIZE):
+    """Copy only the centered active diamond into an immutable target layer.
+
+    Stronghold and Crusader store their full 400- and 800-row diamonds at both
+    qualified sizes. Native asymmetric markers used the same (+200,+200)
+    offset. Inactive Crusader cells retain the template bytes.
     """
+    _validate_active_size(active_size)
     if not isinstance(source, bytes) or len(source) != SOURCE_CELLS:
         raise ValueError("Source height layer must contain exactly 80400 immutable bytes.")
     if not isinstance(target, bytes) or len(target) != TARGET_CELLS:
         raise ValueError("Target height layer must contain exactly 320800 immutable bytes.")
     result = bytearray(target)
-    source_offset = 0
-    for y in range(400):
-        width = 2 * (y + 1) if y < 200 else 2 * (400 - y)
-        first_x = 199 - y if y < 200 else y - 200
-        target_y = y + 200
-        if target_y < 400:
-            target_row = target_y * (target_y + 1)
-            target_first_x = 399 - target_y
-        else:
-            remainder = 800 - target_y
-            target_row = TARGET_CELLS - remainder * (remainder + 1)
-            target_first_x = target_y - 400
-        destination = target_row + first_x + 200 - target_first_x
+    margin = (400 - active_size) // 2
+    for local_y in range(active_size):
+        width = 2 * min(local_y + 1, active_size - local_y)
+        first_x = (400 - width) // 2
+        y = local_y + margin
+        source_offset = _source_cell_ordinal(first_x, y)
+        destination = crusader_cell_ordinal(first_x + 200, y + 200)
         result[destination:destination + width] = source[source_offset:source_offset + width]
-        source_offset += width
     return bytes(result)
 
 
@@ -74,14 +79,14 @@ def _same(path, signature):
         raise ValueError("Map changed during height extraction or encoding.")
 
 
-def _source_heights(path):
+def _source_heights(path, active_size=ACTIVE_SIZE):
     layers, checks = {}, []
     with SectionReader(path, max_output_bytes=SOURCE_CELLS) as reader:
         if reader.directory_version != 202:
             raise ValueError("Height transfer requires the audited Stronghold map version 202.")
         size = reader.read(1050)
-        if not size.raw_size_validated or size.data != struct.pack("<I", ACTIVE_SIZE):
-            raise ValueError("Stronghold raw section 1050 must declare active size 400.")
+        if not size.raw_size_validated or size.data != struct.pack("<I", active_size):
+            raise ValueError(f"Stronghold raw section 1050 must declare active size {active_size}.")
         size_offset = next(item.absolute_offset for item in reader.sections if item.section_id == 1050)
         header_hash = reader.header_sha256
         del size
@@ -96,7 +101,7 @@ def _source_heights(path):
     return layers, checks, header_hash, size_offset
 
 
-def _target_size(path, signature):
+def _target_size(path, signature, active_size=ACTIVE_SIZE):
     layout = crusader.inspect_file(path)
     blocks = layout["preamble_block_bytes"]
     if blocks[5] < 84:
@@ -106,46 +111,49 @@ def _target_size(path, signature):
         if maps.signature(os.fstat(stream.fileno())) != signature:
             raise ValueError("Crusader map changed before its header size read.")
         header = maps.HeaderReader(stream, signature[2])
-        if header.word(world_offset) != ACTIVE_SIZE:
-            raise ValueError("Crusader header world size must agree with raw section 1050 at 400.")
+        if header.word(world_offset) != active_size:
+            raise ValueError(f"Crusader header world size must agree with raw section 1050 at {active_size}.")
         if maps.signature(os.fstat(stream.fileno())) != signature:
             raise ValueError("Crusader map changed during its header size read.")
     size, info = crusader.read_section(path, 1050, max_section_bytes=4, with_info=True)
-    if not info["raw_size_validated"] or size != struct.pack("<I", ACTIVE_SIZE):
-        raise ValueError("Crusader raw section 1050 must declare active size 400.")
+    if not info["raw_size_validated"] or size != struct.pack("<I", active_size):
+        raise ValueError(f"Crusader raw section 1050 must declare active size {active_size}.")
     _same(path, signature)
     return world_offset, info["absolute_offset"]
 
 
-def prepare_heights(source, template):
+def prepare_heights(source, template, *, active_size=ACTIVE_SIZE):
     """Read both height layers for a single verified map rewrite."""
+    _validate_active_size(active_size)
     source = maps.plain(Path(source))
     template = maps.plain(Path(template))
     if any(path.suffix.casefold() != ".map" for path in (source, template)):
         raise ValueError("Select Stronghold and Crusader template .map files.")
     source_signature = maps.signature(source.lstat())
     target_signature = maps.signature(template.lstat())
-    layers, checks, source_header, source_size_offset = _source_heights(source)
+    layers, checks, source_header, source_size_offset = _source_heights(source, active_size)
     _same(source, source_signature)
-    target_header_offset, target_size_offset = _target_size(template, target_signature)
+    target_header_offset, target_size_offset = _target_size(template, target_signature, active_size)
     replacements = {}
     for source_id, target_id in HEIGHT_SECTIONS:
         existing, info = crusader.read_section(template, target_id, max_section_bytes=TARGET_CELLS, with_info=True)
         if not info["crc_verified"] or len(existing) != TARGET_CELLS:
             raise ValueError("Expected a CRC-verified 320800-byte Crusader height layer.")
-        replacements[target_id] = embed_height_layer(layers[source_id], existing)
+        replacements[target_id] = embed_height_layer(layers[source_id], existing, active_size=active_size)
     _same(source, source_signature)
     _same(template, target_signature)
-    details = {"source_version": 202, "target_version": 236, "active_size": ACTIVE_SIZE,
+    active_cells = active_size * (active_size + 2) // 2
+    details = {"source_version": 202, "target_version": 236, "active_size": active_size,
                "source": str(source), "source_header_sha256": source_header, "source_layers": checks,
                "source_raw_size_offset": source_size_offset, "target_raw_size_offset": target_size_offset,
                "target_header_world_size_offset": target_header_offset,
                "layer_mapping": [{"source": a, "target": b} for a, b in HEIGHT_SECTIONS],
-               "transferred_cells_per_layer": SOURCE_CELLS, "outer_target_cells_preserved_per_layer": 240400}
+               "transferred_cells_per_layer": active_cells,
+               "outer_target_cells_preserved_per_layer": TARGET_CELLS - active_cells}
     return replacements, details, source_signature, target_signature
 
 
-def transfer_heights(source, template, output, *, protected_roots=()):
+def transfer_heights(source, template, output, *, protected_roots=(), active_size=ACTIVE_SIZE):
     """Write a new height-only map, preserving inputs and opaque template state.
 
     Source layers are immutable verified snapshots. File identity/size/mtime
@@ -157,7 +165,7 @@ def transfer_heights(source, template, output, *, protected_roots=()):
         raise ValueError("Select an output .map file.")
     source = maps.plain(Path(source))
     template = maps.plain(Path(template))
-    replacements, details, source_signature, target_signature = prepare_heights(source, template)
+    replacements, details, source_signature, target_signature = prepare_heights(source, template, active_size=active_size)
 
     def compress(data):
         _same(source, source_signature)
@@ -181,13 +189,15 @@ def main(argv=None):
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--template", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--active-size", type=int, choices=SUPPORTED_ACTIVE_SIZES, default=ACTIVE_SIZE)
     args = parser.parse_args(argv)
     try:
         games = discover_installs()
         roots = [Path(path) for path in games.get("sh1de", ())]
         for path in games.get("shcde", ()):
             roots.extend(protected_roots(shc_root=Path(path)))
-        receipt = transfer_heights(args.source, args.template, args.output, protected_roots=roots)
+        receipt = transfer_heights(args.source, args.template, args.output, protected_roots=roots,
+                                   active_size=args.active_size)
     except (ValueError, OSError) as error:
         print(json.dumps({"error": str(error), "full_map_converted": False}))
         return 1

@@ -46,11 +46,13 @@ class HeadlessTests(unittest.TestCase):
                 code, result = self.invoke(root, ["check"])
             self.assertEqual(code, 1)
             self.assertIn("found 2", result["error"])
-            code, result = self.invoke(root, ["setup", "--unknown"])
-            self.assertEqual(code, 2)
-            self.assertIn("unrecognized", result["error"])
-            code, result = self.invoke(root, ["setup", "--profile", "required"])
-            self.assertEqual(code, 2)
+            # Even on argument errors the output guard checks installation roots.
+            with patch.object(installer, "discover_installs", return_value={"sh1de": [], "shcde": []}):
+                code, result = self.invoke(root, ["setup", "--unknown"])
+                self.assertEqual(code, 2)
+                self.assertIn("unrecognized", result["error"])
+                code, result = self.invoke(root, ["setup", "--profile", "required"])
+                self.assertEqual(code, 2)
 
     def test_inventory_reads_selected_manifests_without_opening_assets_or_game(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -128,7 +130,9 @@ class HeadlessTests(unittest.TestCase):
             self.assertEqual(report["counts"]["total"], 1)
 
     def test_inventory_distinguishes_missing_library_from_corrupt_manifest(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        # Selection failures still need discovery for the output-root guard.
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.object(installer, "discover_installs", return_value={"sh1de": [], "shcde": []})):
             root = Path(tmp)
             store = root / "store"
             code, missing = self.invoke(root, ["inventory", "--store", str(store)])
