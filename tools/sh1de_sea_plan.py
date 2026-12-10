@@ -289,6 +289,40 @@ def _observation_effects(cells, observations):
         for identity, width, values in observations
     )
 
+def _check_plan_signatures(signatures, *, label):
+    for signature in signatures:
+        if (type(signature) is not tuple or len(signature) != 4
+                or any(type(value) is not int or value < 0 for value in signature)):
+            raise ValueError(label + ' signatures must be immutable identity tuples.')
+
+
+def _check_observation_rows(cells, observations, *, label):
+    """Share exact field/type/extent validation; family semantics remain separate."""
+    if type(observations) is not tuple or len(observations) != len(_LAYERS):
+        raise ValueError(label + ' needs all seven immutable source observations.')
+    for observation, (identity, width, baseline, profile) in zip(observations, _LAYERS):
+        if type(observation) is not tuple or len(observation) != 3:
+            raise ValueError(label + ' observation must be immutable.')
+        observed_id, observed_width, values = observation
+        field_matches = (type(observed_id) is int and type(observed_width) is int
+                         and (observed_id, observed_width) == (identity, width))
+        values_match = (
+            type(values) is tuple and len(values) == len(cells)
+            and all(type(value) is int and 0 <= value < (1 << (8 * width)) for value in values)
+        )
+        if not field_matches or not values_match:
+            raise ValueError(label + ' observation field/extent differs.')
+
+
+def _observation_hashes(observations):
+    return {
+        str(identity): hashlib.sha256(
+            b''.join(value.to_bytes(width, 'little') for value in values)
+        ).hexdigest()
+        for identity, width, values in observations
+    }
+
+
 @dataclass(frozen=True)
 class ConnectedSeaPlan:
     """Measured straight3/L5 replay with immutable actual source observations.
@@ -309,10 +343,7 @@ class ConnectedSeaPlan:
     effect_cells: tuple
 
     def __post_init__(self):
-        for signature in (self.source_signature, self.target_signature):
-            if (type(signature) is not tuple or len(signature) != 4
-                    or any(type(value) is not int or value < 0 for value in signature)):
-                raise ValueError('Connected sea signatures must be immutable identity tuples.')
+        _check_plan_signatures((self.source_signature, self.target_signature), label="Connected sea")
         if type(self.source_cells) is not tuple or type(self.target_cells) is not tuple:
             raise ValueError('Connected sea cells must be immutable tuples.')
         for cell in (*self.source_cells, *self.target_cells):
@@ -334,32 +365,14 @@ class ConnectedSeaPlan:
                     _ordinal(x + dx, y + dy, 400)
         if type(self.comparison_cells) is not tuple or self.comparison_cells != _comparison_cells(points):
             raise ValueError('Connected sea comparison domain is incomplete.')
-        if type(self.observations) is not tuple or len(self.observations) != len(_LAYERS):
-            raise ValueError('Connected sea needs all seven immutable source observations.')
-        for observation, (identity, width, baseline, profile) in zip(self.observations, _LAYERS):
-            if type(observation) is not tuple or len(observation) != 3:
-                raise ValueError('Connected sea observation must be immutable.')
-            observed_id, observed_width, values = observation
-            field_matches = (type(observed_id) is int and type(observed_width) is int
-                             and (observed_id, observed_width) == (identity, width))
-            values_match = (
-                type(values) is tuple and len(values) == len(self.comparison_cells)
-                and all(type(value) is int and 0 <= value < (1 << (8 * width)) for value in values)
-            )
-            if not field_matches or not values_match:
-                raise ValueError('Connected sea observation field/extent differs.')
+        _check_observation_rows(self.comparison_cells, self.observations, label="Connected sea")
         if (type(self.effect_cells) is not tuple
                 or self.effect_cells != _observation_effects(self.comparison_cells, self.observations)):
             raise ValueError('Connected sea exact effect union differs from observations.')
 
     def as_dict(self):
         """Stable semantic witness; values are bound by exact little-endian hashes."""
-        fields = {
-            str(identity): hashlib.sha256(
-                b''.join(value.to_bytes(width, 'little') for value in values)
-            ).hexdigest()
-            for identity, width, values in self.observations
-        }
+        fields = _observation_hashes(self.observations)
         return {
             'kind': 'connected_sea4', 'shape': self.shape, 'mapper': 4,
             'source': [{'x': x, 'y': y, 'ordinal': ordinal} for x, y, ordinal in self.source_cells],
@@ -374,13 +387,13 @@ class ConnectedSeaPlan:
             },
         }
 
-def _check_connected_occupancy(layers, points, size):
+def _check_connected_occupancy(layers, points, size, *, label="Connected sea"):
     for x, y in points:
         for dy in range(-8, 9):
             for dx in range(-8, 9):
                 ordinal = _ordinal(x + dx, y + dy, size)
                 if any((_word(layers[identity], ordinal, 2) for identity in _OCCUPANCY)):
-                    raise ValueError('Connected sea safety neighborhood is occupied.')
+                    raise ValueError(label + ' safety neighborhood is occupied.')
 
 def prepare_sea_replay(source, template):
     """Add observed straight3/L5 plans; retain the original singleton callable.

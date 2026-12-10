@@ -211,7 +211,7 @@ class SingletonSeaReplayTests(unittest.TestCase):
             candidate=plan();candidate["source_sha256"]="a"*64
             def pin(path,expected=None):
                 return {"path":str(path),"bytes":1,"sha256":expected,"signature":(1,2,3,4) if path==source else (5,6,7,8)}
-            with patch.object(replay,"_native_pin",return_value={}),patch.object(replay,"_pin",side_effect=pin),patch.object(replay.objectives,"_require_invasion"),patch.object(replay.geometry,"_target_size"),patch.object(replay.maps,"inspect_stream",return_value={"directory_version":202}),patch.object(replay,"plan_placements",return_value=candidate),patch.object(replay,"prepare_sea",side_effect=ValueError("unprepared sea")),patch.object(replay,"NativeEditor") as native:
+            with patch.object(replay,"_native_pin",return_value={}),patch.object(replay,"_pin",side_effect=pin),patch.object(replay.objectives,"_require_invasion"),patch.object(replay.geometry,"_target_size"),patch.object(replay.maps,"inspect_stream",return_value={"directory_version":202}),patch.object(replay,"plan_placements",return_value=candidate),patch.object(replay.terrain,"inspect_physical_terrain",return_value={"unsupported_feature_counts":{"river":0}}),patch.object(replay,"prepare_sea",side_effect=ValueError("unprepared sea")),patch.object(replay,"NativeEditor") as native:
                 with self.assertRaisesRegex(ValueError,"unprepared sea"):
                     replay.prepare_replay(game_root=root,source=source,expected_source_sha256="a"*64,
                         staged=staged,expected_staged_sha256="b"*64,working_dir=root/"output")
@@ -282,3 +282,120 @@ class ConnectedSeaReplayTests(unittest.TestCase):
             altered=bytearray(after);altered[min(centers)-1]=0
             data["saved",3045]=data["reopened",3045]=bytes(altered)
             with self.assertRaisesRegex(ValueError,"outside"):replay.check_saved_ground("staged","saved","reopened",sea=sea)
+
+
+class RiverReplayTests(unittest.TestCase):
+    def test_complete_river_strokes_keep_per_action_focus_and_raw_results(self):
+        from test_sh1de_river_plan import river_test_plan
+        for shape, count in (("single", 1), ("straight3", 3)):
+            river=river_test_plan(shape);editor=Mock();ticks=Mock()
+            editor.start_action.return_value=14;editor.action.return_value=-1
+            actions=replay._apply_river(editor,ticks,river)
+            self.assertEqual([call.args for call in editor.action.call_args_list],
+                             [(14,x,y,1,1,0,0,state) for x,y,_ in river.target_cells for state in (1,2,2,3)])
+            self.assertEqual([row["result"] for row in actions],[-1]*(4*count))
+            self.assertEqual([call.kwargs for call in ticks.run.call_args_list],
+                             [{"focus":(x,y)} for x,y,_ in river.target_cells for _ in range(4)])
+            editor.reset_mock();ticks.reset_mock();editor.start_action.return_value=0
+            with self.assertRaisesRegex(ValueError,"river mapper"):
+                replay._apply_river(editor,ticks,river)
+            editor.action.assert_not_called();ticks.run.assert_not_called()
+        editor.reset_mock();ticks.reset_mock()
+        self.assertEqual(replay._apply_river(editor,ticks,None),[])
+        self.assertEqual(editor.method_calls,[]);self.assertEqual(ticks.method_calls,[])
+
+    def test_only_typed_three_cell_river_can_raise_the_original_tick_ceiling(self):
+        from test_sh1de_river_plan import river_test_plan
+        self.assertEqual(replay._river_tick_limit(),13)
+        self.assertEqual(replay._river_tick_limit(river_test_plan("single")),13)
+        river=river_test_plan("straight3")
+        self.assertEqual(replay._river_tick_limit(river),18)
+        for value in ({"target_cells":[1,2,3]},True,SimpleNamespace(target_cells=[1,2,3])):
+            with self.assertRaisesRegex(ValueError,"typed bounded"):
+                replay._river_tick_limit(value)
+        call=Mock(return_value=0);editor=Mock();editor.bind.return_value=call
+        spec={**replay._TICK_SPEC,"memory":8,"radar":8,"selected":8}
+        with patch.object(replay,"_TICK_SPEC",spec):
+            ticks=replay._Ticks(editor,river=river)
+        for n in range(18):
+            ticks.run("bounded-river-"+str(n),focus=river.target_cells[-1][:2])
+        with self.assertRaisesRegex(ValueError,"budget"):
+            ticks.run("nineteenth")
+        self.assertEqual(call.call_count,18)
+
+    def test_river_ground_restores_current_height_without_changing_default(self):
+        from test_sh1de_river_plan import river_test_plan
+        for shape in ("single","straight3"):
+            river=river_test_plan(shape);centers={cell[2] for cell in river.target_cells}
+            before=bytes([8])*320800;after=bytearray(before)
+            for index in centers:after[index]=0
+            data={(p,k):before for p in ("staged","saved","reopened") for k in (3005,3045)}
+            data["saved",3005]=data["reopened",3005]=bytes(after)
+            with patch.object(replay.crusader,"read_section",side_effect=lambda p,k:data[str(p),k]):
+                self.assertEqual(replay.check_saved_ground("staged","saved","reopened",river=river),0)
+                with self.assertRaises(ValueError):
+                    replay.check_saved_ground("staged","saved","reopened")
+                bad=bytearray(before);bad[min(centers)]=0
+                data["saved",3045]=data["reopened",3045]=bytes(bad)
+                with self.assertRaisesRegex(ValueError,"default height"):
+                    replay.check_saved_ground("staged","saved","reopened",river=river)
+                data["saved",3045]=data["reopened",3045]=before
+                bad=bytearray(after);bad[min(centers)+50]=0
+                data["saved",3005]=data["reopened",3005]=bytes(bad)
+                with self.assertRaisesRegex(ValueError,"beyond"):
+                    replay.check_saved_ground("staged","saved","reopened",river=river)
+
+    def test_river_admission_is_typed_bound_and_keep_only_before_native_entry(self):
+        from test_sh1de_river_plan import river_test_plan
+        for case in ("valid","untyped","stale","wood"):
+            with self.subTest(case=case),tempfile.TemporaryDirectory() as temporary:
+                root=Path(temporary).resolve();game=root/"game";game.mkdir()
+                source=root/"source.map";staged=root/"staged.map"
+                source.write_bytes(b"original synthetic input");staged.write_bytes(b"original synthetic stage")
+                ss=replay.maps.signature(source.lstat());ts=replay.maps.signature(staged.lstat())
+                candidate=plan();candidate["source_sha256"]="a"*64
+                if case=="wood":
+                    candidate["native_operations"].append({**candidate["native_operations"][0],"mapper":51,"native_x":402,"native_y":406})
+                    candidate["recognized_woodcutters"]=[{"x":202,"y":206}]
+                    candidate["expected_target_buildings"].append({"type":3,"owner":1,"x":402,"y":406})
+                river=river_test_plan(source_signature=ss,target_signature=ts)
+                if case=="untyped":river={"shape":"single"}
+                if case=="stale":river=river_test_plan()
+                def pin(path,expected=None):
+                    return {"path":str(path),"bytes":1,"sha256":expected,"signature":ss if path==source else ts}
+                with patch.object(replay,"_native_pin",return_value={}),patch.object(replay,"_pin",side_effect=pin),patch.object(replay.objectives,"_require_invasion"),patch.object(replay.geometry,"_target_size"),patch.object(replay.maps,"inspect_stream",return_value={"directory_version":202}),patch.object(replay,"plan_placements",return_value=candidate),patch.object(replay.terrain,"inspect_physical_terrain",return_value={"unsupported_feature_counts":{"river":1}}),patch.object(replay,"prepare_river",return_value=river),patch.object(replay,"prepare_sea") as sea,patch.object(replay.crusader,"read_section",return_value=bytes(4000*812)),patch.object(replay,"_unchanged"),patch.object(replay,"NativeEditor") as native:
+                    kwargs=dict(game_root=game,source=source,expected_source_sha256="a"*64,staged=staged,expected_staged_sha256="b"*64,working_dir=root/"output")
+                    if case=="valid":
+                        result=replay.prepare_replay(**kwargs)
+                        self.assertIs(result["river"],river);self.assertIsNone(result["sea"])
+                    else:
+                        with self.assertRaises(ValueError):replay.prepare_replay(**kwargs)
+                    sea.assert_not_called();native.assert_not_called()
+                self.assertFalse((root/"output").exists())
+
+    def test_real_worker_orchestrator_applies_river_before_keep_and_checks_both_saves(self):
+        # Native I/O/calls are explicit stand-ins; the actual orchestrator,
+        # typed action path, ordering, receipt and verification dispatch run.
+        from test_sh1de_river_plan import river_test_plan
+        for shape in ("single","straight3"):
+            with self.subTest(shape=shape),tempfile.TemporaryDirectory() as temporary:
+                river=river_test_plan(shape);root=Path(temporary).resolve();out=root/"owned"
+                staged=root/"staged.map";staged.write_bytes(b"synthetic stage")
+                candidate=plan();expected=replay.validate_plan(candidate)
+                admitted={"working_dir":out,"native":{},"source":{},"staged":{"path":str(staged)},"plan":candidate,"expected":expected,"sea":None,"river":river}
+                editor=Mock();editor.start_action.side_effect=lambda mapper:mapper;editor.action.return_value=-1
+                def save(name):
+                    path=out/name;path.write_bytes(b"synthetic native output")
+                    return {"path":str(path),"bytes":path.stat().st_size,"sha256":"c"*64}
+                editor.save.side_effect=save;ticks=Mock();ticks.log=[]
+                ticks.run.side_effect=lambda label,**kwargs:ticks.log.append({"label":label,"canaries":True,**({"focus":list(kwargs["focus"])} if "focus" in kwargs else {})})
+                with patch.object(replay,"_require_windows_x64"),patch.object(replay,"prepare_replay",return_value=admitted),patch.object(replay,"NativeEditor",return_value=editor),patch.object(replay,"_Ticks",return_value=ticks) as constructor,patch.object(replay,"_isolated_working_directory",side_effect=lambda p:nullcontext()),patch.object(replay.crusader,"read_section",return_value=b"opaque"),patch.object(replay,"active_buildings",return_value=expected),patch.object(replay,"check_saved_ground",return_value=0),patch.object(replay,"check_placement_layers"),patch.object(replay,"check_sea_profile") as sea,patch.object(replay,"check_river_profile") as verify,patch.object(replay,"_unchanged"):
+                    result=replay.replay_staged_invasion(game_root=root,source=root/"source.map",expected_source_sha256="a"*64,staged=staged,expected_staged_sha256="b"*64,working_dir=out)
+                constructor.assert_called_once_with(editor,river=river)
+                count=len(river.target_cells)
+                self.assertEqual([row["mapper"] for row in result["actions"]],[14]*(4*count)+[60]*4)
+                self.assertEqual(len(result["ticks"]),4*count+6)
+                self.assertEqual((result["recognized_river_cells"],result["verified_river_neighborhoods"]),(count,count))
+                self.assertEqual(result["river_replay"],river.as_dict());self.assertIsNone(result["sea_replay"])
+                self.assertEqual([call.args[0] for call in verify.call_args_list],[out/"converted.map",out/"reopened.map"])
+                sea.assert_not_called()

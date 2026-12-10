@@ -167,7 +167,7 @@ logic, display and path fields incomplete. The converter now reconstructs
 one isolated sea cell on the audited surface alongside the player-one keep.
 The native editor rebuilds the sea fields and verifies seven layers before
 and after reopening. The placement check covers a clear 17-by-17 area.
-Rivers, beaches and known impassable terrain still require their own mappings.
+Beaches and known impassable terrain still require their own mappings.
 
 The converter also accepts a horizontal row of three sea cells and the
 verified five-cell L orientation with a sole player-one keep. It compares
@@ -178,12 +178,12 @@ words and was refused before native replay or output publication. The two
 positive controls and the refusal completed in 18.7 seconds with 233 MiB
 peak job commit.
 
-One-cell and three-cell river controls kept the source height, default
-height, cliff, display, path and visual values at the checked tiles.
-Crusader retained the land flag on eight or twelve cells around the river
-that Stronghold cleared. The Crusader editor reconstructed both rivers,
-preserved the keep through reopen and reached the authored victory
-objective in both cases. The production converter still refuses rivers.
+The converter reconstructs one river cell or a horizontal row of three
+on the qualified flat surface with a sole player-one keep. The native
+editor retains the land flag on eight or twelve neighboring cells that
+Stronghold clears. The replay allows exactly those differences and checks
+the other six fields against the original. Both converted maps survived
+reopening and reached their authored victory objectives in native play.
 
 Both native editors also authored active-300 controls. Each of three asymmetric
 markers changed one cell in each height layer. Those changes mapped at

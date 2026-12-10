@@ -151,7 +151,64 @@ def _verify_sea_receipt(receipt, sea_replay, placement_plan):
                     "Worker connected sea action coordinates differ from the admitted order.")
 
 
-def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=None):
+def _verify_river_receipt(receipt, river_replay, placement_plan):
+    actions = receipt.get("actions", [])
+    require(isinstance(actions, list), "Worker actions are not an ordered list.")
+    if river_replay is None:
+        for field in ("recognized_river_cells", "verified_river_neighborhoods"):
+            value = receipt.get(field, 0)
+            require(type(value) is int and value == 0, "Worker reported unsolicited river counts.")
+        require(receipt.get("river_replay") is None
+                and not any(isinstance(action, dict) and action.get("mapper") == 14 for action in actions),
+                "Worker reported river replay for a non-river plan.")
+        return
+    require(isinstance(river_replay, dict) and river_replay.get("kind") == "river14"
+            and type(river_replay.get("mapper")) is int and river_replay["mapper"] == 14,
+            "Unsupported river witness.")
+    count = {"single": 1, "straight3": 3}.get(river_replay.get("shape"))
+    require(count is not None, "Unsupported river shape.")
+    for field in ("source", "target"):
+        cells = river_replay.get(field)
+        require(isinstance(cells, list) and len(cells) == count
+                and all(isinstance(cell, dict) and set(cell) == {"x", "y", "ordinal"}
+                        and all(type(cell[key]) is int for key in cell) for cell in cells),
+                "River witness has invalid cell geometry.")
+    for field in ("recognized_river_cells", "verified_river_neighborhoods"):
+        value = receipt.get(field)
+        require(type(value) is int and value == count, "Worker river counts differ from the admitted river plan.")
+    observed = receipt.get("river_replay")
+    require(isinstance(observed, dict)
+            and json.dumps(observed, sort_keys=True) == json.dumps(river_replay, sort_keys=True),
+            "Worker river witness differs from the staged river plan.")
+    require([op["mapper"] for op in placement_plan["native_operations"]] == [60],
+            "River replay requires the qualified keep-only placement.")
+    states = (1, 2, 2, 3)
+    expected = [(14, state) for _ in range(count) for state in states] + [(60, state) for state in states]
+    require(all(isinstance(action, dict) and all(type(action.get(key)) is int for key in ("mapper", "state", "result"))
+                for action in actions)
+            and [(action["mapper"], action["state"]) for action in actions] == expected,
+            "Worker did not replay complete river actions before the four keep actions.")
+    ticks = receipt.get("ticks")
+    require(isinstance(ticks, list) and len(ticks) == 6 + 4 * count
+            and all(isinstance(row, dict) and row.get("canaries") is True for row in ticks),
+            "Worker river tick cadence differs from the bounded witnessed sequence.")
+    for number, cell in enumerate(river_replay["target"]):
+        focus = [cell["x"], cell["y"]]
+        require(all(type(action.get("native_x")) is int and type(action.get("native_y")) is int
+                    and [action["native_x"], action["native_y"]] == focus
+                    for action in actions[4 * number:4 * number + 4]),
+                "Worker river action coordinates differ from the admitted order.")
+        require(all(row.get("focus") == focus and isinstance(row.get("focus"), list)
+                    and all(type(value) is int for value in row["focus"])
+                    for row in ticks[1 + 4 * number:1 + 4 * number + 4]),
+                "Worker river actions lack their per-action focused ticks.")
+    require(ticks[-1].get("focus") == [river_replay["target"][-1]["x"], river_replay["target"][-1]["y"]]
+            and all(type(value) is int for value in ticks[-1]["focus"]),
+            "Worker river fresh reopen lacks its qualified focus.")
+
+
+def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=None, river_replay=None):
+    require(sea_replay is None or river_replay is None, "Mixed sea/river publication is not qualified.")
     receipt_path = maps.plain(working_dir / "replay-result.json")
     require(stat.S_ISREG(receipt_path.lstat().st_mode), "Worker receipt is not a regular file.")
     with receipt_path.open("rb") as stream:
@@ -174,6 +231,7 @@ def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=No
     geometry._target_size(reopened.path, reopened.signature)
     expected_buildings = native.validate_plan(placement_plan)
     _verify_sea_receipt(receipt, sea_replay, placement_plan)
+    _verify_river_receipt(receipt, river_replay, placement_plan)
     if isinstance(sea_replay, dict) and sea_replay.get("kind") == "connected_sea4":
         # Independently re-read full CRC/extent source and staged arrays after
         # worker retirement, then compare actual fields in both output files.
@@ -185,6 +243,16 @@ def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=No
                 "Connected sea witness differs from the pinned source/staged observations.")
         native.check_sea_profile(converted.path, observed_plan)
         native.check_sea_profile(reopened.path, observed_plan)
+    if river_replay is not None:
+        # Rebind actual full CRC/extent arrays after worker retirement. Hashes in
+        # a matching pair of receipts alone cannot authorize river publication.
+        river = native.prepare_river(source.path, staged.path)
+        require(isinstance(river, native.RiverPlan)
+                and river.source_signature == source.signature and river.target_signature == staged.signature
+                and json.dumps(river.as_dict(), sort_keys=True) == json.dumps(river_replay, sort_keys=True),
+                "River witness differs from the pinned source/staged observations.")
+        native.check_river_profile(converted.path, river)
+        native.check_river_profile(reopened.path, river)
     require(type(receipt.get("verified_buildings")) is int and receipt["verified_buildings"] == sum(expected_buildings.values()),
             "Worker building count differs from the admitted placement plan.")
     require(native.active_buildings(crusader.read_section(reopened.path, 4013)) == expected_buildings,
@@ -279,8 +347,10 @@ def convert_invasion(source, template, output, *, game_root, scratch_dir, protec
 
         working_dir = owned / "replay"
         _run_worker(game_root, input_pin, staged, working_dir)
-        reopened, replay = _verify_replay(working_dir, input_pin, staged, stage["placement_plan"],
-                                         sea_replay=stage.get("sea_replay"))
+        witnesses = {"sea_replay": stage.get("sea_replay")}
+        if "river_replay" in stage:
+            witnesses["river_replay"] = stage["river_replay"]
+        reopened, replay = _verify_replay(working_dir, input_pin, staged, stage["placement_plan"], **witnesses)
         result = {key: value for key, value in replay.items() if key not in ("converted", "reopened", "result_file")}
         result.update({"output_written": True, "template_sha256": template_pin.sha256,
                        "map": {"output": str(output), "output_sha256": reopened.sha256, "output_bytes": reopened.size}})

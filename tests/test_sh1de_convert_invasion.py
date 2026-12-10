@@ -1,5 +1,6 @@
 """File-only controls for invasion orchestration. No native worker is started."""
 from hashlib import sha256
+from copy import deepcopy
 import json
 from pathlib import Path
 import struct
@@ -13,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import sh1de_convert_invasion as convert
 from test_shcde_map_rewrite import fixture
 from test_sh1de_sea_plan import connected_test_plan
+from test_sh1de_river_plan import river_test_plan
 
 
 def digest(data):
@@ -68,7 +70,7 @@ class ConvertInvasionTests(unittest.TestCase):
         self.template.write_bytes(b"synthetic clean template")
         self.source_hash = digest(self.source.read_bytes())
 
-    def stage(self, source, template, output, *, protected_roots, sea=False):
+    def stage(self, source, template, output, *, protected_roots, sea=False, river=False):
         self.assertEqual((source, template), (self.source, self.template))
         output.write_bytes(self.staged_bytes)
         operation = dict(mapper=60, player=1, native_x=399, native_y=399, brush_size=1,
@@ -84,9 +86,11 @@ class ConvertInvasionTests(unittest.TestCase):
         }
         if sea:
             receipt["sea_replay"] = connected_test_plan(sea).as_dict() if isinstance(sea,str) else singleton_sea()
+        if river:
+            receipt["river_replay"] = river_test_plan(river).as_dict()
         return receipt
 
-    def worker(self, game_root, source, staged, working_dir, case, sea=False):
+    def worker(self, game_root, source, staged, working_dir, case, sea=False, river=False):
         self.assertEqual((game_root, source.sha256, staged.sha256),
                          (self.game, self.source_hash, digest(self.staged_bytes)))
         self.assertFalse(working_dir.exists())
@@ -118,6 +122,17 @@ class ConvertInvasionTests(unittest.TestCase):
         elif case == "land-receipt":
             receipt.update(sea_replay=None, recognized_sea_cells=0, verified_sea_neighborhoods=0,
                            actions=[dict(mapper=60, state=state, result=-1) for state in (1, 2, 2, 3)])
+        if river or case == "unexpected-river":
+            observed=river_test_plan(river if river else "single")
+            actions=[dict(mapper=14,state=state,result=-1,native_x=x,native_y=y)
+                     for x,y,_ in observed.target_cells for state in (1,2,2,3)]
+            actions += [dict(mapper=60,state=state,result=-1) for state in (1,2,2,3)]
+            ticks=[dict(label="settle",canaries=True)]
+            ticks += [dict(label="river",canaries=True,focus=[x,y]) for x,y,_ in observed.target_cells for _ in range(4)]
+            ticks += [dict(label="keep",canaries=True) for _ in range(4)]
+            ticks += [dict(label="reopen",canaries=True,focus=list(observed.target_cells[-1][:2]))]
+            receipt.update(river_replay=observed.as_dict(),recognized_river_cells=len(observed.target_cells),
+                           verified_river_neighborhoods=len(observed.target_cells),actions=actions,ticks=ticks)
         if case == "hash":
             receipt["reopened"]["sha256"] = "0" * 64
         elif case == "path":
@@ -152,18 +167,32 @@ class ConvertInvasionTests(unittest.TestCase):
             receipt["actions"].pop(1)
         elif case == "connected-count":
             receipt["verified_sea_neighborhoods"]=1
+        if case=="river-count":
+            receipt["verified_river_neighborhoods"]=True
+        elif case=="river-hash":
+            receipt["river_replay"]["comparison"]["source_fields_sha256"]["1007"]="0"*64
+        elif case=="river-normalization":
+            receipt["river_replay"]["target_logic"]["source_coordinates"].pop()
+        elif case=="river-order":
+            receipt["actions"]=receipt["actions"][4:]+receipt["actions"][:4]
+        elif case=="river-focus":
+            receipt["ticks"][1]["focus"][0]+=1
+        elif case=="river-cadence":
+            receipt["ticks"].pop(1)
         (working_dir / "replay-result.json").write_text(json.dumps(receipt), encoding="utf-8")
 
-    def convert(self, case="good", output=None, *, sea=False):
+    def convert(self, case="good", output=None, *, sea=False, river=False):
         output = self.output if output is None else output
 
         def stage(*args, **kwargs):
-            return self.stage(*args, sea=sea, **kwargs)
+            return self.stage(*args, sea=sea, river=river, **kwargs)
 
         with patch.object(convert, "_require_windows"), patch.object(convert, "stage_invasion", stage), \
-             patch.object(convert, "_run_worker", side_effect=lambda *args: self.worker(*args, case=case, sea=sea)), \
+             patch.object(convert, "_run_worker", side_effect=lambda *args: self.worker(*args, case=case, sea=sea, river=river)), \
              patch.object(convert.native,"prepare_sea",side_effect=lambda src,stg: None if case=="connected-proof" else connected_test_plan(sea,source_signature=convert.maps.signature(src.lstat()),target_signature=convert.maps.signature(stg.lstat()))), \
-             patch.object(convert.native,"check_sea_profile",side_effect=ValueError("connected readback refused") if case=="connected-readback" else None):
+             patch.object(convert.native,"check_sea_profile",side_effect=ValueError("connected readback refused") if case=="connected-readback" else None), \
+             patch.object(convert.native,"prepare_river",side_effect=lambda src,stg: None if case=="river-proof" else river_test_plan(river or "single",source_signature=convert.maps.signature(src.lstat()),target_signature=convert.maps.signature(stg.lstat()))), \
+             patch.object(convert.native,"check_river_profile",side_effect=ValueError("river readback refused") if case=="river-readback" else None):
             return convert.convert_invasion(self.source, self.template, output, game_root=self.game, scratch_dir=self.scratch)
 
     def test_publishes_byte_exact_native_reopen_and_cleans_scratch(self):
@@ -272,6 +301,40 @@ class ConvertInvasionTests(unittest.TestCase):
         square={"kind":"connected_sea4","shape":"square9","mapper":4,"source":[],"target":[]}
         with self.assertRaisesRegex(ValueError,"Unsupported connected"):
             convert._verify_sea_receipt({},square,{"native_operations":[{"mapper":60}]})
+
+
+    def test_river_receipts_and_independent_observations_precede_publication(self):
+        for shape,count in (("single",1),("straight3",3)):
+            with self.subTest(shape=shape):
+                output=self.root/("river-"+shape+".map")
+                result=self.convert(river=shape,output=output)
+                self.assertEqual(result["river_replay"],river_test_plan(shape).as_dict())
+                self.assertEqual((result["recognized_river_cells"],result["verified_river_neighborhoods"]),(count,count))
+                self.assertEqual(output.read_bytes(),self.reopened_bytes)
+                self.assertIsNone(result.get("sea_replay"))
+                self.assertFalse(result["gameplay_verified"])
+                self.assertEqual(list(self.scratch.iterdir()),[])
+
+    def test_river_receipt_counts_fields_cadence_and_rebinding_refuse_before_publish(self):
+        cases=(("river-count","river counts differ"),("river-hash","river witness differs"),
+               ("river-normalization","river witness differs"),("river-order","complete river actions"),
+               ("river-focus","per-action focused ticks"),("river-cadence","tick cadence"),
+               ("river-proof","pinned source/staged observations"),("river-readback","river readback refused"))
+        for case,reason in cases:
+            with self.subTest(case=case),self.assertRaisesRegex(ValueError,reason):
+                self.convert(case,river="straight3")
+            self.assertFalse(self.output.exists());self.assertEqual(list(self.scratch.iterdir()),[])
+
+    def test_nonriver_and_mixed_receipts_cannot_gain_river_replay(self):
+        with self.assertRaisesRegex(ValueError,"unsolicited river counts"):
+            self.convert("unexpected-river")
+        self.assertFalse(self.output.exists());self.assertEqual(list(self.scratch.iterdir()),[])
+        with self.assertRaisesRegex(ValueError,"Mixed sea/river"):
+            self.convert(sea=True,river="single")
+        self.assertFalse(self.output.exists());self.assertEqual(list(self.scratch.iterdir()),[])
+        bad=deepcopy(river_test_plan("single").as_dict());bad["shape"]="L5"
+        with self.assertRaisesRegex(ValueError,"Unsupported river shape"):
+            convert._verify_river_receipt({},bad,{"native_operations":[{"mapper":60}]})
 
 
 if __name__ == "__main__":

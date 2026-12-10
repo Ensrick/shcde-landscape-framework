@@ -8,7 +8,8 @@ Importing this module performs no native load, subprocess, file write or network
 Only v202 source, v236/tag4036 target, active400 and scenario/subtype(3,1) qualify.
 Supported plans are keep60, optional single woodcutter51 and isolated stonewall25.
 An exact singleton, horizontal straight3 or measured L5 may precede a sole keep60.
-Other water refuses. Connected fields are compared to actual source observations.
+One river center or a horizontal straight3 may precede the same sole keep.
+Other water refuses. River normalizes only its qualified nonriver halo logic.
 This worker verifies editor save/reopen, not rendering, gameplay or a complete port.
 """
 from collections import Counter
@@ -35,6 +36,8 @@ from sh1de_keep_plan import plan_placements
 # validation. The dispatchers preserve singleton behavior and add connected plans.
 from sh1de_sea_plan import (SeaPlan, ConnectedSeaPlan, prepare_sea_replay as prepare_sea,
                             check_sea_replay as check_sea_profile)
+from sh1de_river_plan import RiverPlan, prepare_river, check_river_profile
+import sh1de_terrain_transfer as terrain
 from sh1de_output_paths import checked_output
 import shcde_map_rewrite as crusader
 
@@ -159,18 +162,32 @@ def prepare_replay(*,game_root,source,expected_source_sha256,staged,expected_sta
     expected=validate_plan(plan)
     # Recompute the source terrain plan against the exact staged reset rather
     # than trusting a receipt or accepting an arbitrary water bypass flag.
-    sea=prepare_sea(source,staged)
-    if sea is not None:
-        need(isinstance(sea,(SeaPlan,ConnectedSeaPlan)), "A typed admitted SEA4 plan is required")
+    physical=terrain.inspect_physical_terrain(source)
+    sea=None
+    river=None
+    if physical["unsupported_feature_counts"]["river"]:
+        river=prepare_river(source,staged)
+        need(isinstance(river,RiverPlan), "A typed admitted river plan is required")
         need([op["mapper"] for op in plan["native_operations"]]==[60],
-             "SEA4 currently requires the independently qualified sole keep composition")
-        need(sea.source_signature==source_pin["signature"] and sea.target_signature==staged_pin["signature"],
-             "SEA4 inputs changed during preparation")
+             "River replay currently requires the independently qualified sole keep composition")
+        need(river.source_signature==source_pin["signature"] and river.target_signature==staged_pin["signature"],
+             "River inputs changed during preparation")
+    else:
+        sea=prepare_sea(source,staged)
+        if sea is not None:
+            need(isinstance(sea,(SeaPlan,ConnectedSeaPlan)), "A typed admitted SEA4 plan is required")
+            need([op["mapper"] for op in plan["native_operations"]]==[60],
+                 "SEA4 currently requires the independently qualified sole keep composition")
+            need(sea.source_signature==source_pin["signature"] and sea.target_signature==staged_pin["signature"],
+                 "SEA4 inputs changed during preparation")
     need(not active_buildings(crusader.read_section(staged,4013)), "Staged target already contains active buildings")
     out=checked_output(working_dir,(Path(game_root),source,staged))
     need(not out.exists() and out.parent.is_dir(), "Use a fresh nonexistent working directory under an existing owned parent")
     for pin in (native,source_pin,staged_pin):_unchanged(pin)
-    return {"native":native,"source":source_pin,"staged":staged_pin,"working_dir":out,"plan":plan,"expected":expected,"sea":sea}
+    result={"native":native,"source":source_pin,"staged":staged_pin,"working_dir":out,"plan":plan,"expected":expected,"sea":sea}
+    if river is not None:
+        result["river"]=river
+    return result
 
 
 class NativeEditor:
@@ -269,8 +286,19 @@ class _GuardedBuffer:
         need(all(self.storage[end + i] == 0x6A for i in range(self.GUARD)), "Native buffer suffix changed")
 
 
+def _river_tick_limit(river=None):
+    # The original limit stays unchanged. Only the typed three-cell river needs
+    # 1 settle + 12 focused water ticks + 4 keep ticks + 1 focused reopen.
+    if river is None:
+        return 13
+    need(isinstance(river,RiverPlan) and len(river.target_cells) in (1,3),
+         "Only a typed bounded river plan can select its tick budget")
+    return 18 if len(river.target_cells)==3 else 13
+
+
 class _Ticks:
-    def __init__(self, editor):
+    def __init__(self, editor, *, river=None):
+        self.tick_limit = _river_tick_limit(river)
         self.spec = _TICK_SPEC
         self.buffers = {
             "data": _GuardedBuffer(c_int16, self.spec["memory"]),
@@ -288,7 +316,7 @@ class _Ticks:
         self.started = time.monotonic()
 
     def run(self, label, *, focus=None):
-        need(len(self.log) < 13 and time.monotonic() - self.started < 25, "Diagnostic tick budget exceeded")
+        need(len(self.log) < self.tick_limit and time.monotonic() - self.started < 25, "Diagnostic tick budget exceeded")
         for buffer in self.buffers.values():
             buffer.check()
         values = {name: 0 for name in self.spec["order"]}
@@ -340,7 +368,9 @@ class _Ticks:
         return count
 
 
-def check_saved_ground(staged, saved, reloaded, walls=(), sea=None):
+def check_saved_ground(staged, saved, reloaded, walls=(), sea=None, *, river=None):
+    need(river is None or isinstance(river,RiverPlan), "A typed river ground plan is required")
+    need(sea is None or river is None, "Mixed sea/river ground replay is not qualified")
     before = crusader.read_section(staged, 3005)
     canonical = crusader.read_section(saved, 3005)
     defaults = crusader.read_section(staged, 3045)
@@ -358,6 +388,13 @@ def check_saved_ground(staged, saved, reloaded, walls=(), sea=None):
              "SEA4 did not restore the exact staged height/default center")
         need(saved_defaults==reopened_defaults and all(a==b for i,(a,b) in enumerate(zip(defaults,saved_defaults)) if i not in sea_cells),
              "Native SEA4 changed default heights outside its centers or on reopening")
+    river_cells=set()
+    if river is not None:
+        river_cells={cell[2] for cell in river.target_cells}
+        need(all(len(data)==geometry.TARGET_CELLS for data in (before,canonical,defaults,saved_defaults,reopened_defaults)),
+             "River height/default layer extent differs")
+        need(all((before[index],canonical[index],defaults[index],saved_defaults[index])==(8,0,8,8) for index in river_cells),
+             "River did not restore the exact staged current-height center while retaining default8")
     need(canonical == crusader.read_section(reloaded, 3005), "Fresh editor reopen changed native heights")
     perimeter = set()
     for row in range(200, 600):
@@ -370,7 +407,7 @@ def check_saved_ground(staged, saved, reloaded, walls=(), sea=None):
     need(all((before[index], canonical[index], defaults[index]) == (8, 98, 8) for index in wall_cells),
          "Isolated stonewall did not build from the qualified base height")
     changes = [index for index, (source, target) in enumerate(zip(before, canonical))
-               if source != target and index not in wall_cells and index not in sea_cells]
+               if source != target and index not in wall_cells and index not in sea_cells and index not in river_cells]
     need(all(index in perimeter and before[index] == 0 and canonical[index] == defaults[index] for index in changes),
          "Native placement or save changed heights beyond the witnessed perimeter normalization")
     return len(changes)
@@ -436,6 +473,25 @@ def _apply_sea(editor,ticks,sea):
     return actions
 
 
+def _apply_river(editor,ticks,river):
+    if river is None:
+        return []
+    need(isinstance(river,RiverPlan), "A typed admitted river plan is required")
+    editor.set_player(1)
+    actions=[]
+    for cell_number,(x,y,ordinal) in enumerate(river.target_cells):
+        focus=(x,y)
+        _active_coordinate(*focus)
+        need(int(editor.start_action(14))==14, "Native river mapper did not start")
+        for index,state in enumerate((1,2,2,3)):
+            value=int(editor.action(14,x,y,1,1,0,0,state))
+            actions.append({"mapper":14,"state":state,"result":value,"native_x":x,"native_y":y})
+            # Unlike the independently qualified sea batch, river retains one
+            # focused tick after EACH action, exactly as its native controls.
+            ticks.run(f"river14-{cell_number}-{index}",focus=focus)
+    return actions
+
+
 def _apply_operations(editor,ticks,plan):
     actions=[]
     for op in plan["native_operations"]:
@@ -482,14 +538,17 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
     prepared=prepare_replay(game_root=game_root,source=source,expected_source_sha256=expected_source_sha256,
         staged=staged,expected_staged_sha256=expected_staged_sha256,working_dir=working_dir)
     out=prepared["working_dir"];out.mkdir()
-    staged=Path(prepared["staged"]["path"]);plan=prepared["plan"];sea=prepared["sea"]
+    staged=Path(prepared["staged"]["path"]);plan=prepared["plan"];sea=prepared["sea"];river=prepared.get("river")
+    need(sea is None or river is None, "Mixed sea/river replay is not qualified")
     with _isolated_working_directory(out):
         editor=NativeEditor(game_root,out)
         editor.load(staged);editor.set_mode(14,10)
-        ticks=_Ticks(editor)
+        ticks=_Ticks(editor,river=river) if river is not None else _Ticks(editor)
         _native_lifetime.append(ticks)
         ticks.run("settle-staged-invasion")
         actions=_apply_sea(editor,ticks,sea)
+        if river is not None:
+            actions.extend(_apply_river(editor,ticks,river))
         actions.extend(_apply_operations(editor,ticks,plan))
         saved=editor.save("converted.map");saved_path=Path(saved["path"])
         need(active_buildings(crusader.read_section(saved_path,4013))==prepared["expected"], "Native building identities differ from the admitted plan")
@@ -497,16 +556,24 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
         if sea is not None:
             editor.set_mode(14,10)
             ticks.run("reopen-sea4",focus=(sea.target_x,sea.target_y) if isinstance(sea,SeaPlan) else sea.target_cells[-1][:2])
+        if river is not None:
+            editor.set_mode(14,10)
+            ticks.run("reopen-river14",focus=river.target_cells[-1][:2])
         reopened=editor.save("reopened.map");reopened_path=Path(reopened["path"])
         need(active_buildings(crusader.read_section(reopened_path,4013))==prepared["expected"], "Native reopen changed building identities")
         for identity in (1056,1057,1058,1062,1063,3037):
             data=crusader.read_section(staged,identity)
             need(data==crusader.read_section(saved_path,identity)==crusader.read_section(reopened_path,identity), "Native replay changed staged gold/objective/visual data")
-        normalized=check_saved_ground(staged,saved_path,reopened_path,plan["recognized_stonewalls"],sea)
+        if river is not None:
+            normalized=check_saved_ground(staged,saved_path,reopened_path,plan["recognized_stonewalls"],river=river)
+        else:
+            normalized=check_saved_ground(staged,saved_path,reopened_path,plan["recognized_stonewalls"],sea)
         for path in (saved_path,reopened_path):
             check_placement_layers(path,plan)
             if sea is not None:
                 check_sea_profile(path,sea)
+            if river is not None:
+                check_river_profile(path,river)
         for pin in (prepared["native"],prepared["source"],prepared["staged"]):_unchanged(pin)
     result={"native_replay_verified":True,"gameplay_verified":False,"rendering_verified":False,
         "full_conversion_verified":False,"requires_process_retirement":True,
@@ -519,6 +586,9 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
         "sea_replay":sea.as_dict() if sea is not None else None,
         "ticks":ticks.log,"actions":actions,"inputs_unchanged":True,
         "result_file":str(out/"replay-result.json")}
+    if river is not None:
+        result.update(recognized_river_cells=len(river.target_cells),verified_river_neighborhoods=len(river.target_cells),
+                      river_replay=river.as_dict())
     # A dedicated fresh receipt avoids parsing native stdout as JSON. The outer
     # controller must accept only this complete success record and rehash outputs.
     draft=out/(".result-"+uuid.uuid4().hex+".tmp")

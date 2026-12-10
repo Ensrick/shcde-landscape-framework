@@ -19,6 +19,7 @@ from sh1de_keep_plan import plan_placements
 import sh1de_map_inventory as maps
 from sh1de_map_payload import encode_dcl_runs
 from sh1de_sea_plan import SeaPlan, prepare_sea_replay
+from sh1de_river_plan import prepare_river
 import sh1de_terrain_transfer as terrain
 import shcde_map_rewrite as crusader
 
@@ -76,20 +77,29 @@ def stage_invasion(source, template, output, *, protected_roots=()):
         raise ValueError("Select separate source, target template and output .map files.")
     physical = terrain.inspect_physical_terrain(source)
     sea = None
+    river = None
     if not physical["admitted"]:
-        # Only measured singleton/straight3/L5 plans can reconstruct water.
-        # The typed source planner retains all other physical exclusions.
-        if physical["refusal_names"] != ["sea"] or physical["unsupported_feature_counts"]["sea"] not in (1, 3, 5):
+        # Choose one typed family; mixed water and other exclusions never fall
+        # through to a different planner or a visual-only conversion.
+        counts = physical["unsupported_feature_counts"]
+        if physical["refusal_names"] == ["sea"] and counts["sea"] in (1, 3, 5):
+            sea = prepare_sea_replay(source, template)
+            if sea is None:
+                raise ValueError("The source changed during sea placement preparation.")
+        elif physical["refusal_names"] == ["river"] and counts["river"] in (1, 3):
+            river = prepare_river(source, template)
+            if river is None:
+                raise ValueError("The source changed during river placement preparation.")
+        else:
             raise terrain.PhysicalTerrainAdmissionError(physical)
-        sea = prepare_sea_replay(source, template)
-        if sea is None:
-            raise ValueError("The source changed during sea placement preparation.")
     entities = plan_placements(source)
     if not entities["plan_available"]:
         raise ValueError(entities["reason"])
 
     if sea is not None and (entities["recognized_woodcutters"] or entities["recognized_stonewalls"]):
         raise ValueError("Sea replay is qualified only with the player-one keep placement.")
+    if river is not None and (entities["recognized_woodcutters"] or entities["recognized_stonewalls"]):
+        raise ValueError("River replay is qualified only with the player-one keep placement.")
 
     heights, height_info, source_signature, target_signature = height.prepare_heights(source, template)
     land, land_info = terrain.prepare_terrain(source, template)
@@ -99,18 +109,22 @@ def stage_invasion(source, template, output, *, protected_roots=()):
             or tuple(entities["source_signature"]) != source_signature
             or land_info["source_signature"] != source_signature or event_source != source_signature
             or land_info["target_signature"] != target_signature or event_target != target_signature
-            or (sea is not None and (sea.source_signature != source_signature or sea.target_signature != target_signature))):
+            or (sea is not None and (sea.source_signature != source_signature or sea.target_signature != target_signature))
+            or (river is not None and (river.source_signature != source_signature or river.target_signature != target_signature))):
         raise ValueError("The source or template changed between conversion components.")
     visual_types = land[terrain.TARGET_SECTION]
     surface_resets = _stage_stonewall_surface(template, heights, visual_types, entities)
-    if sea is not None:
-        cells = ((sea.target_x, sea.target_y, sea.target_ordinal),) if isinstance(sea, SeaPlan) else sea.target_cells
+    water = sea if sea is not None else river
+    if water is not None:
+        cells = ((water.target_x, water.target_y, water.target_ordinal),) if isinstance(water, SeaPlan) else water.target_cells
+        expected_center = (0, 0, 0) if sea is not None else (0, 8, 0)
         for _, _, index in cells:
-            if (heights[3005][index], heights[3045][index], visual_types[index]) != (0, 0, 0):
-                raise ValueError("The transferred sea cell differs from the verified native stroke.")
-        # Reset only water centers. Native replay restores them and computes all
-        # coupled fields; no source logic/display/path bytes are transplanted.
-        for layer in (3005, 3045):
+            if (heights[3005][index], heights[3045][index], visual_types[index]) != expected_center:
+                family = "sea" if sea is not None else "river"
+                raise ValueError("The transferred " + family + " cell differs from the verified native stroke.")
+        # Sea restores both center layers; river restores current height only.
+        # Native replay computes coupled fields, never copied source logic.
+        for layer in ((3005, 3045) if sea is not None else (3005,)):
             restored = bytearray(heights[layer])
             for _, _, index in cells:
                 restored[index] = 8
@@ -143,6 +157,8 @@ def stage_invasion(source, template, output, *, protected_roots=()):
               "native_replay_required": True, "gameplay_verified": False}
     if sea is not None:
         result["sea_replay"] = sea.as_dict()
+    if river is not None:
+        result["river_replay"] = river.as_dict()
     return result
 
 
