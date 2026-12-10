@@ -47,8 +47,10 @@ terrain conversion.
 An independent managed route census matched 81 installed maps to nine stock
 campaign and siege sequences. Mission85 is the fifth added-economic mission
 and carries an invasion header. The target campaign launcher accepts ordered
-manifests of verified standalone invasions. Every stock sequence still
-contains maps outside those conversion profiles.
+manifests of verified standalone invasions. Four of the 81 maps meet the
+numeric profile's version, size and role checks. Mission85 passes its
+surface checks. The other three have additional surface values that need
+native controls. Every stock sequence still has unconverted maps.
 
 ## Check source files
 
@@ -308,14 +310,33 @@ adjacent cells and rebuilt 7,228 path values. The matched no-op preserved
 the starting grids. The full comparison took 64.8 seconds and peaked at
 219 MiB of job commit. River and Ford movement still need gameplay controls.
 
+A separate editor comparison reproduced 9,654 marsh cells on the river
+and ford base while preserving the keep's support area. It held 194 cells
+from the earlier 9,848-cell marsh mask where terrain or native markers
+overlap the keep. Ordinary keep placement and a fresh editor reopen
+preserved its nine building records, 117 tile references and 25 platform
+cells. The thirteen-step run took 243.8 seconds and peaked at 246 MiB of job
+commit. Gameplay on this combined marsh and keep fixture remains to be
+verified.
+
 A separate private Mission85 fixture combined the River layer, 503 of its
 520 Ford cells, the nine-record player-one keep, and eight Spearmen at
 their original projected positions. Crusader loaded it at the authored
 October 1352 date, accepted the ordinary granary placement, and advanced
 to November both before and after a fresh gameplay save reload. The save
 preserved all 25 authored starting inventory settings, the keep and
-granary, and the eight unit records. The original active events, other
-placements, remaining Ford cells and appearance still require verification.
+granary, and the eight unit records.
+
+When the fixture included the 14 original events, Crusader completed the
+victory objective in December 1352 with eight units placed. The original
+mission stayed unresolved through that interval. A rebuild with 30 verified
+unit placements also stayed unresolved and reached the authored hazards.
+Both games dispatched the November 1353, October 1354 and October 1356
+plagues after ordinary save reloads. They saved both Wheat Die events as
+complete in December 1355 and April 1356. The original event parameters
+and prior completions survived, with victory still pending. Physical
+hazard effects, the remaining Ford cells, other placements and a complete
+original mission victory remain to be verified.
 
 ## Convert and verify a native invasion
 
