@@ -11,10 +11,15 @@ internal sealed class LandscapeLoadDriver : MonoBehaviour
     private Action? stop;
     internal static void Begin(Func<bool> pump, Action stop)
     {
-        var owner = new GameObject("LandscapeFramework.AssetLoading");
-        DontDestroyOnLoad(owner);
+        var owner = CreateOwner("LandscapeFramework.AssetLoading");
         var driver = owner.AddComponent<LandscapeLoadDriver>();
         driver.pump = pump; driver.stop = stop;
+    }
+    internal static GameObject CreateOwner(string name)
+    {
+        var owner = new GameObject(name);
+        DontDestroyOnLoad(owner);
+        return owner;
     }
     private void Update()
     {

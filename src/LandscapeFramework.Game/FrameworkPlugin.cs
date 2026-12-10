@@ -21,12 +21,14 @@ public sealed class FrameworkPlugin : BaseUnityPlugin
     // callback owners therefore remain rooted independently for the process.
     private static EditorRuntime? runtime;
     private static WorldPlacement? world;
+    internal static CampaignRuntime? Campaigns { get; private set; }
     internal static LocalContentService? Content { get; private set; }
     internal static EditorRuntime? Runtime => runtime;
     private void Awake()
     {
         if (runtime != null) return;
         Content ??= new LocalContentService(Path.GetDirectoryName(Info.Location)!, Logger);
+        InitializeCampaigns();
         if (!Config.Bind("Prototype", "EnableEditorPresentation", false,
             "Enable the experimental editor dropdown and imported GUI. Mixed painting additionally requires EnableMixedPlacement.").Value)
         { Logger.LogInfo("Landscape Framework editor prototype is disabled. No UI or placement hooks registered."); return; }
@@ -45,6 +47,25 @@ public sealed class FrameworkPlugin : BaseUnityPlugin
             if (world != null) { HeadlessWorldProbe.StartIfRequested(world, Logger); EditorSelfTest.StartIfRequested(world, runtime.Ui, Logger); }
         }
         catch (Exception error) { Logger.LogError("Landscape Framework editor prototype could not initialize: " + error); }
+    }
+
+    private void InitializeCampaigns()
+    {
+        if (Campaigns != null || !Config.Bind("Campaigns", "EnableImportedCampaigns", false,
+                "Enable progression for explicitly selected local invasion manifests.").Value) return;
+        try
+        {
+            string fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Ensrick", "LandscapeFramework", "CampaignProfiles");
+            string profiles = Config.Bind("Campaigns", "ProfilesDirectory", fallback,
+                "Directory for campaign progress, outside the game and campaign input folders.").Value;
+            Campaigns = new CampaignRuntime(Logger,
+                SynchronizationContext.Current ?? throw new InvalidOperationException("Unity synchronization context unavailable."),
+                profiles);
+            if (!CampaignStartupCommand.StartIfRequested(Campaigns, Logger))
+                CampaignSelfTest.StartIfRequested(Logger, profiles);
+        }
+        catch (Exception error) { Logger.LogError("Imported campaigns could not initialize: " + error); }
     }
 }
 

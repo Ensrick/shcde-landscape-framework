@@ -4,6 +4,13 @@ The content importer retains original maps as local source files. A playable
 conversion needs a Crusader-format file that preserves the map's geometry,
 initial state and applicable mission rules.
 
+Existing map tools provide independent references for the terrain layers.
+The SHC DE Map Editor recommends a native save after castle or height
+edits and documents gaps in derived terrain artwork. MapToPlay exports
+terrain and resources from authored terrain data and leaves mission setup
+to the in-game editor. Sourcehold documents earlier map layout families.
+[SHC DE Map Editor](https://github.com/rustamNSU/shcde-map-editor#scope-and-project-files) · [MapToPlay export](https://maptoplay.com/docs/stronghold-crusader-de/export-and-map-editor) · [Sourcehold map format](https://github.com/sourcehold/sourcehold-maps#map-file-format)
+
 ## Container evidence
 
 The six-block outer framing is shared by the local files inspected. The inner
@@ -137,6 +144,20 @@ Combined staging refuses the witnessed sea, river and impassable flag in the
 source physical terrain layer. These known features need native reconstruction.
 The visual-only operation remains available independently.
 
+A matched sea-cell control shows why this gate matters. After the height-only
+transfer and native reopen, the sea logic, display and path fields still
+differed from the native editor's sea stroke. An explicit sea stroke matched
+the source and target controls across the seven checked layers. The result
+covers one isolated sea cell, which remains outside the combined converter.
+
+One installed active-400 version 201 map was saved and reopened in the
+Stronghold editor as version 202. Current height, default height, visual
+terrain and physical logic matched the source. The native save rebuilt
+13,257 cliff, 18,272 display and 408 path cells. All seven selected
+layers were stable through the second save. This establishes a same-edition
+normalization control. Its map role, terrain values, and river coverage
+still require separate Crusader conversion work.
+
 ## Convert and verify a native invasion
 
 Run the source converter with Windows x64 Python using a clean, active
@@ -179,6 +200,55 @@ These controls cover ordered progression, persisted unlocks and native
 outcomes. A February objective remained pending even after an authored clock
 start event survived conversion and a fresh editor reopen. That control's
 simulation advanced 2,560 ticks while its calendar stayed in January.
+
+## Author and launch a campaign
+
+Put converted invasions below the campaign manifest's directory. List each
+mission in play order. Mission paths are relative to the manifest.
+
+```text
+python tools/sh1de_create_campaign.py --output Campaign/campaign.json --campaign-id local-invasions --mission first Maps/first.map --mission second Maps/second.map
+```
+
+The command writes a new manifest with exact map SHA-256 values and reports
+the SHA-256 of the JSON it wrote. Progress is bound to those manifest bytes
+and a profile ID. Keep the manifest byte-for-byte through an active campaign.
+
+Enable `Campaigns.EnableImportedCampaigns` and supply both game launch
+options to continue an imported campaign at startup.
+
+```text
+--landscape-play-campaign "C:/path/to/Campaign/campaign.json" --landscape-play-profile player-one
+```
+
+The request waits for the stock front end and opens the selected invasion
+through the normal briefing. It expires after two minutes. Unity consumers
+can call `ImportedCampaigns.TryContinue` from the ready front end.
+`Campaigns.ProfilesDirectory` selects a locally owned progress directory
+outside both the campaign directory and game installation. A victory
+unlocks the next mission after its profile update succeeds.
+
+A compatible APIShared mission lifecycle and managed result observer are
+required. The private game rig combines Script Extender 2.15.2 with the
+APIShared 0.87.0 build of PR 203. The adapter consumes the stock result
+setter for the exact admitted gameplay session. Other mods must preserve
+that result path. Between-mission continuation uses campaign progress.
+Stock restart and mid-mission save adoption still need separate bindings.
+
+## Full-game campaign acceptance
+
+A bounded, windowless Crusader run opened the first converted invasion at
+the stock briefing and persisted its victory. Another process read that
+profile, selected the second converted invasion and recorded campaign
+completion. Two launches of a separate losing mission both returned the
+native defeat result and left the second mission locked.
+
+A separate run used a manifest created by the author command. The test
+passed its manifest and profile options through the production startup
+parser and scheduler, observed the exact invasion session, used the
+normal briefing Continue action and read back the saved victory. These
+checks exercise the Windows runtime and its command path from a ready
+front end. Interactive startup and Proton remain separate checks.
 
 ## Verify each conversion layer
 
