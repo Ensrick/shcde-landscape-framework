@@ -316,10 +316,16 @@ from the earlier 9,848-cell marsh mask where terrain or native markers
 overlap the keep. Ordinary keep placement and a fresh editor reopen
 preserved its nine building records, 117 tile references and 25 platform
 cells. The thirteen-step run took 243.8 seconds and peaked at 246 MiB of job
-commit. Gameplay on this combined marsh and keep fixture remains to be
-verified.
+commit.
 
-A separate private Mission85 fixture combined the River layer, 503 of its
+The combined fixture then accepted all 30 qualified troop placements and
+the original date, 25 starting-goods settings and 14 events. Crusader took
+an ordinary granary placement in October 1352 and resumed the gameplay save
+in a fresh process through the November 1353 plague. Both saves retained all
+9,654 marsh words and the 503 verified Ford words. The original victory
+objective stayed pending.
+
+An earlier fixture without marsh combined the River layer, 503 of its
 520 Ford cells, the nine-record player-one keep, and eight Spearmen at
 their original projected positions. Crusader loaded it at the authored
 October 1352 date, accepted the ordinary granary placement, and advanced
