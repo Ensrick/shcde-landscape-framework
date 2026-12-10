@@ -193,6 +193,29 @@ eight-step check took 89.4 seconds and peaked at 235 MiB of job commit.
 The 17 held cells still need separate controls. Unit crossing and the
 rendered surface remain to be verified.
 
+### Replay the legacy player-one keep
+
+Use `tools/sh1de_legacy_keep.py preflight --inputs keep-inputs.json` on
+the verified legacy Ford base before adding marsh, troops or scenario
+settings. The `legacy-keep-inputs/1` object pins the Ford input manifest in
+`ford_inputs` and the completed receipts in `ford_groups`. The current
+profile covers the measured nine-record player-one keep and its terrain
+support area.
+
+Run each `close` in a separate bounded Windows process with a fresh output
+and the pinned game root. Use one `control` without placement, independent
+`place` and `reference-place` workers, and one fresh reopen for each placed
+result. Pass the parent receipt to the fresh process. Run the read-only
+`verify` command with the five phase receipts and retain the owner's
+process-retirement evidence.
+
+The production command matched the independently authored mission85 keep
+on the verified Ford base. The editor preserved nine building records,
+117 referenced tiles and 25 platform tiles. Verification compared the full
+terrain and marker layers across corresponding native phases. The
+seven-step test took 109.5 seconds and peaked at 257 MiB of job commit.
+The separate marsh-and-keep evidence below uses its own controlled recipe.
+
 ## Transfer the verified gold objectives
 
 The source tool transfers an invasion map's January 1066 one-shot win or

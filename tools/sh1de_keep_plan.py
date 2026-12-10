@@ -54,7 +54,7 @@ def _inside_active(x, y, active_size):
     return 200 - width // 2 <= x < 200 + width // 2
 
 
-def _plan_buildings(source, *, allow_woodcutter=False, active_size=400):
+def _plan_buildings(source, *, allow_woodcutter=False, active_size=400, _source_version=202):
     """Return source record evidence and, for the audited subset, one native plan.
 
     Requires v202 requested active-size 300/400 and CRC-verified extended/legacy building arrays
@@ -64,10 +64,15 @@ def _plan_buildings(source, *, allow_woodcutter=False, active_size=400):
     No execution, map output, settings, environment or runtime readiness changes.
     """
     _validate_active_size(active_size)
+    maps.require(type(_source_version) is int and _source_version in (201, 202)
+                 and (_source_version == 202 or active_size == 300),
+                 "Legacy keep source version 201 is limited to explicit active300 planning.", "unsupported")
     source = maps.plain(source)
     signature = maps.signature(source.lstat())
     with SectionReader(source) as reader:
-        maps.require(reader.directory_version == 202, "Keep planning requires audited Stronghold version 202.", "unsupported")
+        maps.require(reader.directory_version == _source_version,
+                     "Keep planning requires audited Stronghold version 202." if _source_version == 202
+                     else "Legacy keep planning requires Stronghold version 201.", "unsupported")
         size = reader.read(1050)
         maps.require(size.raw_size_validated and size.data == struct.pack("<I",active_size),
                      f"Keep planning requires raw active size {active_size}.", "unsupported")
@@ -97,7 +102,7 @@ def _plan_buildings(source, *, allow_woodcutter=False, active_size=400):
         maps.require(maps.signature(os.fstat(stream.fileno())) == signature, "Source changed during keep evidence hash.", "source_changed")
     maps.require(maps.signature(maps.plain(source).lstat()) == signature, "Source changed during keep planning.", "source_changed")
     result = {"plan_available":False,"supported_keep_subset":False,"source":str(source),"source_sha256":digest,
-              "source_signature":list(signature),"source_version":202,"source_header_sha256":header_hash,
+              "source_signature":list(signature),"source_version":_source_version,"source_header_sha256":header_hash,
               "building_section":2013,"building_crc32":building_crc,"building_sha256":building_hash,
               "building_record_bytes":RECORD_BYTES,"active_buildings":rows,"unsupported_lifecycle_states":unsupported_states,
               "unsupported_building_records":rows,"missing_keep_bundle_records":[],
@@ -134,6 +139,76 @@ def _plan_buildings(source, *, allow_woodcutter=False, active_size=400):
                                       "mouse_states":[1,2,2,3],"guarded_editor_tick_after_each":True}],
                   expected_target_buildings=[{"type":k,"owner":1,"x":x+dx+200,"y":y+dy+200} for k,dx,dy in _BUNDLE])
     return result
+
+
+def _check_keep_footprint300_layers(references, records, plan):
+    """Resolve complete target references to source-derived building identities."""
+    maps.require(type(plan.get("active_size")) is int and plan["active_size"] == 300
+                 and plan.get("plan_available") is True,
+                 "Expected an admitted active300 keep plan.")
+    maps.require(type(references) is bytes and len(references) == geometry.TARGET_CELLS * 2
+                 and type(records) is bytes and len(records) == 812 * 4000,
+                 "Active300 target footprint extents differ.")
+    slots = {}
+    for index in range(4000):
+        at = index * 812
+        alive, kind = struct.unpack_from("<HH", records, at + 0xD0)
+        maps.require(alive in (0, 2), "Target building lifecycle is unaudited.")
+        if alive == 2:
+            owner, = struct.unpack_from("<H", records, at + 0xD6)
+            x, y = struct.unpack_from("<HH", records, at + 0xEE)
+            slots[index] = (kind, owner, x, y)
+    identities = Counter((row["type"], row["owner"], row["x"], row["y"])
+                         for row in plan["expected_target_buildings"])
+    maps.require(len(identities) == 9 and Counter(slots.values()) == identities,
+                 "Target keep building identities differ.")
+    observations = plan.get("keep_footprint_observations")
+    maps.require(type(observations) is list and len(observations) == 117,
+                 "Expected 117 complete semantic keep-reference observations.")
+    expected = {}
+    for row in observations:
+        maps.require(type(row) is dict and type(row.get("source_x")) is int
+                     and type(row.get("source_y")) is int
+                     and _inside_active(row["source_x"], row["source_y"], 300),
+                     "Invalid source footprint coordinate.")
+        reference = row.get("reference")
+        maps.require(type(reference) is dict and set(reference) == {"type", "owner", "x", "y"}
+                     and all(type(value) is int for value in reference.values()),
+                     "Invalid semantic footprint reference.")
+        wanted = (reference["type"], reference["owner"], reference["x"] + 200, reference["y"] + 200)
+        maps.require(wanted in identities, "Footprint references a building outside the keep bundle.")
+        index = geometry.crusader_cell_ordinal(row["source_x"] + 200, row["source_y"] + 200)
+        maps.require(index not in expected, "Duplicate source footprint coordinate.")
+        expected[index] = wanted
+    count = 0
+    for index, (reference,) in enumerate(struct.iter_unpack("<H", references)):
+        if reference:
+            maps.require(index in expected and slots.get(reference) == expected[index],
+                         "Target complete semantic keep footprint differs.")
+            count += 1
+    maps.require(count == 117, "Target complete semantic keep footprint is missing references.")
+
+
+def check_keep_footprint300(path, plan):
+    """Read-only native readback of all 117 references and the 25-cell platform.
+
+    Use the source-bound explicit legacy plan. Both CRC/extent-verified target
+    arrays and signature bookends are required. Native target record slots may
+    differ from source slots; semantic type/owner/coordinates must match. This
+    does not qualify unrelated terrain, other placements, or native lifetime.
+    """
+    path = maps.plain(path)
+    signature = maps.signature(path.lstat())
+    check_keep_platform300(path, plan)
+    references, info = crusader.read_section(path, 3012, max_section_bytes=geometry.TARGET_CELLS * 2, with_info=True)
+    maps.require(info["crc_verified"] and len(references) == geometry.TARGET_CELLS * 2,
+                 "Expected CRC-verified complete target building references.")
+    records, info = crusader.read_section(path, 4013, max_section_bytes=812 * 4000, with_info=True)
+    maps.require(info["crc_verified"] and len(records) == 812 * 4000,
+                 "Expected CRC-verified target building records.")
+    _check_keep_footprint300_layers(references, records, plan)
+    maps.require(maps.signature(maps.plain(path).lstat()) == signature,
+                 "Target changed during complete active300 footprint check.", "source_changed")
 
 
 
@@ -413,3 +488,76 @@ def check_keep_platform300(path, plan):
     _check_keep_platform300_layers(layers, records, plan)
     maps.require(maps.signature(maps.plain(path).lstat()) == signature,
                  "Target changed during active300 platform check.", "source_changed")
+
+
+
+def plan_legacy_keep300(source):
+    """Plan the explicit v201/active300 nine-record Player1 keep subset.
+
+    This read-only source plan requires the invasion-role pair (3, 1), exact
+    CRC-verified 712-byte building arrays and their 1000-record mirror, the
+    witnessed complete 117-cell semantic reference shape, and the existing
+    25-cell platform observations. Source record slots remain local identities;
+    references are emitted as building type/owner/coordinates for native
+    reconstruction with independently assigned target slots.
+
+    Only the keep is classified. River, Ford, other terrain and source units
+    remain untransported; their presence outside this footprint is not a claim
+    of conversion or permission to copy opaque records. The caller must bind a
+    qualified target, local occupancy, protected state and separately owned
+    native first/fresh closes. The existing v202 entrypoints are unchanged.
+    """
+    import sh1de_gold_objectives as objectives
+
+    result = _plan_buildings(source, active_size=300, _source_version=201)
+    result.update(placement_subset="legacy201-keep-one/active300",
+                  recognized_woodcutters=[], recognized_stonewalls=[],
+                  unsupported_wall_candidates=[], wall_classification_complete=False,
+                  keep_platform_observations=[], accounted_keep_platform_cells=0,
+                  keep_footprint_observations=[], accounted_keep_footprint_cells=0)
+    source = maps.plain(result["source"])
+    signature = tuple(result["source_signature"])
+    objectives._require_invasion(source, signature)
+    if not result["plan_available"]:
+        return result
+    layers = _placement_layers(source, signature)
+    platform, observations = _keep_platform300(layers, result)
+    if len(platform) != 25:
+        return dict(result, plan_available=False, all_active_buildings_accounted=False,
+                    native_operations=[], reason="Legacy keep requires its exact 25-cell platform fields and references.")
+
+    # Independently authored and native-reopened controls at asymmetric anchors
+    # share this relative reference shape: keep/camp7x7, doors1x1, goods2x2.
+    # These are semantic rectangles, not serialized native record bytes.
+    widths = {40: 7, 55: 7, 71: 1, 73: 1, 72: 1, 10: 2}
+    expected = {}
+    for row in result["active_buildings"]:
+        extent = widths[row["type"]]
+        reference = {key: row[key] for key in ("type", "owner", "x", "y")}
+        for dy in range(extent):
+            for dx in range(extent):
+                xx, yy = row["x"] + dx, row["y"] + dy
+                if not _inside_active(xx, yy, 300):
+                    return dict(result, plan_available=False, all_active_buildings_accounted=False,
+                                native_operations=[], reason="Legacy keep footprint exceeds the active300 diamond.")
+                index = _ordinal(xx, yy)
+                if index in expected or row["record_index"] == 0:
+                    return dict(result, plan_available=False, all_active_buildings_accounted=False,
+                                native_operations=[], reason="Legacy keep footprint overlaps or uses an unrepresentable reference slot.")
+                expected[index] = (row["record_index"], xx, yy, reference)
+    actual = {index: value for index, (value,) in enumerate(struct.iter_unpack("<H", layers[1012])) if value}
+    if len(expected) != 117 or actual != {index: item[0] for index, item in expected.items()}:
+        return dict(result, plan_available=False, all_active_buildings_accounted=False,
+                    native_operations=[], reason="Legacy keep requires its complete exact 117-cell semantic building-reference footprint.")
+    result["keep_footprint_observations"] = [
+        dict(source_x=xx, source_y=yy, reference=reference)
+        for _, (_, xx, yy, reference) in sorted(expected.items())]
+    result["accounted_keep_footprint_cells"] = 117
+    result["keep_platform_observations"] = observations
+    result["accounted_keep_platform_cells"] = 25
+    result["unchecked_placement_categories"] = [
+        "source troops", "independent walls", "vegetation", "rocks",
+        "river/Ford/impassable and other terrain", "other tile-layer placements"]
+    maps.require(maps.signature(maps.plain(source).lstat()) == signature,
+                 "Source changed during legacy keep planning.", "source_changed")
+    return result
