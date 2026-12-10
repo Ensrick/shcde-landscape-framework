@@ -203,19 +203,18 @@ class RiverStageTests(unittest.TestCase):
             self.assertFalse(self.output.exists())
             self.assert_preserved()
 
-    def test_dated_timeline_refuses_river_or_active_300_before_publication(self):
-        for size in (400, 300):
-            with self.subTest(active_size=size), self.components() as boundary:
-                if size == 300:
-                    boundary.physical_reader.return_value["admitted"] = True
-                boundary.placements.return_value["native_operations"] = [{"mapper": 60}]
-                event_plan = boundary.event_reader.return_value[1]
-                event_plan["dated_timeline"] = {"kind": "jan_win_time_on_feb_lose"}
-                with self.assertRaisesRegex(ValueError, "dated timeline requires a dry 400-tile map"):
-                    stage.stage_invasion(self.source, self.template, self.output, active_size=size)
-                boundary.writer.assert_not_called()
-                self.assertFalse(self.output.exists())
-                self.assert_preserved()
+    def test_dated_timeline_refuses_water_small_maps_and_extra_buildings_before_publication(self):
+        for kind in ("jan_win_time_on_feb_lose", "feb_to_aug_hazards_auto_lose"):
+            for size, dry, mapper_ids in ((400, False, (60,)), (300, True, (60,)), (400, True, (60, 51))):
+                with self.subTest(kind=kind, size=size, dry=dry, mappers=mapper_ids), self.components() as boundary:
+                    boundary.physical_reader.return_value["admitted"] = dry
+                    boundary.placements.return_value["native_operations"] = [{"mapper": mapper} for mapper in mapper_ids]
+                    boundary.event_reader.return_value[1]["dated_timeline"] = {"kind": kind}
+                    with self.assertRaisesRegex(ValueError, "dated timeline requires a dry 400-tile map"):
+                        stage.stage_invasion(self.source, self.template, self.output, active_size=size)
+                    boundary.writer.assert_not_called()
+                    self.assertFalse(self.output.exists())
+                    self.assert_preserved()
 
     def test_river_with_wood_wall_or_stale_source_binding_refuses_before_write(self):
         for placement in ("wood", "wall", None):

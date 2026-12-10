@@ -86,10 +86,32 @@ DATED_AUTHORED_ROWS = tuple(bytes.fromhex(value) for value in ('000000002a040000
 DATED_NATIVE_TABLE_SHA256 = 'd94f9b04f9a9c2124e168c040d78bcb924c88a671af192cb4111abb5783d11be'
 
 
+# Independent native-authored six-row control; no saved game assets in tests.
+HAZARD_NATIVE_TARGET_TABLE_SHA256 = "051ba80d0c39b78e1cf4f24e924fb2ab6946667fac3badea5f67dd0b4e7ec862"
+
+
+def authored_hazard_table():
+    table = bytearray(37_600)
+    for index, fields in enumerate((
+        (1, 1, 11, 0, 10), (2, 0, 12, 0, 0), (3, 0, 19, 0, 0),
+        (4, 2, 11, 1, 1), (6, 3, 11, 0, 0), (7, 0, 1, 0, 0),
+    )):
+        month, data, action, interval, count = fields
+        offset = index * 188
+        struct.pack_into("<iiihhiihBB", table, offset, month, 1066, 3, 0, 0, data, action, 1, interval, count)
+        for slot in (5, 6, 7, 17):
+            table[offset + 28 + slot * 4 + 2] = 10
+        for slot, value in ((22, 5), (23, 5), (24, 1)):
+            struct.pack_into("<h", table, offset + 28 + slot * 4, value)
+        if index == 5:
+            table[offset + 31] = 1
+    return bytes(table)
+
+
 class DatedObjectiveTests(unittest.TestCase):
     def prepare(self, records=None, count=3, goods=None, target_count=0, target_records=None,
                 include_starting_gold=True, preserve_start_date=True, source_crc=True, count_raw=True,
-                target_goods=None, require_matching_starting_goods=False):
+                target_goods=None, require_matching_starting_goods=False, target_count_raw=True, target_crc=True):
         import tempfile
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -119,7 +141,9 @@ class DatedObjectiveTests(unittest.TestCase):
 
         def target_read(path, section, *, with_info=False, **ignored):
             value = target_fields[section]
-            return (value, {"raw_size_validated": True}) if with_info else value
+            info = {"raw_size_validated": target_count_raw if section == 1062 else section != 1063,
+                    "crc_verified": section == 1063 and target_crc}
+            return (value, info) if with_info else value
 
         with tempfile.TemporaryDirectory(prefix="lf-dated-objective-") as temporary:
             directory = Path(temporary).resolve(strict=True)
@@ -151,6 +175,54 @@ class DatedObjectiveTests(unittest.TestCase):
         expected_goods = [0] * 25
         expected_goods[15] = 500
         self.assertEqual(struct.unpack("<25i", result[1058]), tuple(expected_goods))
+
+    def test_exact_hazard_profile_preserves_native_rows_and_zero_inventory(self):
+        from hashlib import sha256
+        raw = authored_hazard_table()
+        result, details, _, _ = self.prepare(records=raw, count=6, goods=bytes(100),
+                                              require_matching_starting_goods=True)
+        self.assertEqual(set(result), {1056, 1058, 1062, 1063})
+        self.assertEqual((result[1056], result[1058], result[1062]), (struct.pack("<i", 1066), bytes(100), struct.pack("<I", 6)))
+        self.assertEqual(sha256(result[1063]).hexdigest(), HAZARD_NATIVE_TARGET_TABLE_SHA256)
+        for index in range(6):
+            self.assertEqual(result[1063][index * 228:(index + 1) * 228],
+                             raw[index * 188:(index + 1) * 188] + bytes(40))
+        self.assertEqual(result[1063][6 * 228:], bytes(194 * 228))
+        self.assertEqual(details["objectives"], [])
+        profile = details["dated_timeline"]
+        self.assertEqual(profile["kind"], "feb_to_aug_hazards_auto_lose")
+        self.assertEqual([(row["month"], row["action"], row["action_data"], row["condition"],
+                           row["repeat_interval"], row["repeat_count"]) for row in profile["rows"]],
+                         [(1, 11, 1, None, 0, 10), (2, 12, 0, None, 0, 0), (3, 19, 0, None, 0, 0),
+                          (4, 11, 2, None, 1, 1), (6, 11, 3, None, 0, 0), (7, 1, 0, 0, 0, 0)])
+
+    def test_hazard_profile_refuses_unqualified_rows_stock_and_framing(self):
+        original = authored_hazard_table()
+        for offset in (0, 4, 12, 14, 16, 24, 26, 27, 31, 50, 5 * 188 + 31, 6 * 188):
+            changed = bytearray(original)
+            changed[offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaisesRegex(ValueError, "Hazard timeline"):
+                self.prepare(records=bytes(changed), count=6, goods=bytes(100), require_matching_starting_goods=True)
+        zero_options = dict(records=original, count=6, goods=bytes(100), require_matching_starting_goods=True)
+        goods = bytearray(100)
+        struct.pack_into("<i", goods, 2 * 4, 1)
+        target_gold = bytearray(100)
+        struct.pack_into("<i", target_gold, 15 * 4, 500)
+        for changes in ({"count": 5}, {"goods": bytes(goods)}, {"target_goods": bytes(goods)},
+                        {"target_goods": bytes(target_gold)}, {"source_crc": False}, {"count_raw": False},
+                        {"target_crc": False}, {"target_count_raw": False}, {"target_count": 1},
+                        {"target_records": b"x" + bytes(45599)}):
+            with self.subTest(changes=tuple(changes)), self.assertRaises(ValueError):
+                self.prepare(**(zero_options | changes))
+
+    def test_hazards_remain_unsupported_by_the_standalone_gold_path(self):
+        raw = authored_hazard_table()
+        with self.assertRaises(ValueError):
+            objectives.decode_objectives(struct.pack("<I", 6), raw)
+        with self.assertRaises(ValueError):
+            self.prepare(records=raw, count=6, goods=bytes(100), preserve_start_date=False)
+        with self.assertRaises(ValueError):
+            self.prepare(records=raw, count=6, goods=bytes(100))
 
     def test_direct_gold_codec_and_preparer_defaults_still_refuse_dated_rows(self):
         records = b"".join(DATED_AUTHORED_ROWS) + bytes(197 * 188)

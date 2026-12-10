@@ -303,13 +303,23 @@ tick 22 with the keep intact and reached victory. The full twelve-step
 check took 26.2 seconds and peaked at 230 MiB of job commit with two CPU
 cores.
 
-The dry 400-tile keep-only profile also accepts one qualified dated timeline.
+The dry 400-tile keep-only profile also accepts the qualified clock timeline.
 It starts with 500 gold and zero other starting goods. It preserves the
 January 1066 win at 1,000 gold, the automatic January clock-start action,
 and the February defeat at 123 gold in their original order. The editor
 saves and reopens the complete event table before publication. Production
 conversion, native play and fresh save reload took 7.9 seconds with
 227 MiB peak job commit.
+
+The same dry keep-only profile accepts the exact six-row hazard control with
+all 25 starting inventories zero in both maps. It preserves the January 1066
+start, the verified February, March, April, May and July hazard rows, and
+the August automatic defeat. It retains each 188-byte source row and uses
+the native 40-byte zero extension. The production conversion preserved the
+May and July event states after a fresh January gameplay save reload and
+reached the August defeat. Conversion and verification took 15.0 seconds
+with 230 MiB peak job commit. Physical wheat and cattle effects still need
+separate verification.
 
 The native converter requires the supported Windows DLL cohort. The
 portable inventory and staging commands also run on Linux. Other water

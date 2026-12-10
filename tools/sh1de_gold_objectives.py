@@ -39,6 +39,13 @@ _QUALIFIED_STARTING_GOODS_LIMITS = ((2, 5000), (3, 200), (10, 1000), (11, 1000),
 # (month, action, and/or, active condition, value), in authored native order.
 _DATED_CLOCK_PROFILE = ((0, 0, 1, GOLD_CONDITION, 1000),
                         (0, 7, 0, 0, 0), (1, 1, 1, GOLD_CONDITION, 123))
+# Exact native-authored generic hazard/AUTO loss rows: month, action, data,
+# repeat interval and repeat count. The control establishes stored row state,
+# not living wheat/cow behavior or aggregate population equivalence.
+_DATED_HAZARD_PROFILE = ((1, 11, 1, 0, 10), (2, 12, 0, 0, 0), (3, 19, 0, 0, 0),
+                         (4, 11, 2, 1, 1), (6, 11, 3, 0, 0), (7, 1, 0, 0, 0))
+_HAZARD_DISABLED_CONDITIONS = ((5, 0, 10), (6, 0, 10), (7, 0, 10), (17, 0, 10),
+                               (22, 5, 0), (23, 5, 0), (24, 1, 0))
 
 
 @dataclass(frozen=True)
@@ -119,7 +126,36 @@ def _dated_clock_rows(count_payload, records, starting_goods):
     return tuple(rows)
 
 
-def _transport_dated_clock_rows(rows, count_payload, records):
+def _dated_hazard_rows(count_payload, records, starting_goods):
+    """Recognize only the six verified generic dated rows in native order."""
+    count = _count(count_payload)
+    if len(records) != EVENT_CAPACITY * SOURCE_STRIDE:
+        raise ValueError("Unexpected Stronghold event table size.")
+    if not any(EVENT_HEADER.unpack_from(records, index * SOURCE_STRIDE)[6] in (11, 12, 19)
+               for index in range(count)):
+        return None
+    if count != len(_DATED_HAZARD_PROFILE) or starting_goods != bytes(STARTING_GOODS_BYTES):
+        raise ValueError("Hazard timeline requires its exact six rows and zero source starting goods.")
+    if any(records[count * SOURCE_STRIDE:]):
+        raise ValueError("Hazard timeline has nonzero unused source records.")
+    defaults = {slot: (value, subtype, 0) for slot, value, subtype in _HAZARD_DISABLED_CONDITIONS}
+    rows = []
+    for index, (month, action, data, interval, repeat_count) in enumerate(_DATED_HAZARD_PROFILE):
+        start = index * SOURCE_STRIDE
+        row = bytes(records[start:start + SOURCE_STRIDE])
+        expected = (month, SOURCE_EVENT_YEAR, 3, 0, 0, data, action, 1, interval, repeat_count)
+        if EVENT_HEADER.unpack_from(row) != expected:
+            raise ValueError("Hazard timeline header/order differs from the qualified profile.")
+        for slot in range(40):
+            condition = CONDITION.unpack_from(row, CONDITION_TABLE + slot * CONDITION.size)
+            expected_condition = (0, 0, 1) if action == 1 and slot == 0 else defaults.get(slot, (0, 0, 0))
+            if condition != expected_condition:
+                raise ValueError("Hazard timeline condition differs from the qualified profile.")
+        rows.append(row)
+    return tuple(rows)
+
+
+def _transport_dated_rows(rows, count_payload, records):
     _require_empty_target_events(count_payload, records)
     # These widths are the authenticated v202/v236 format contract. The native
     # saved control preserved all188 source bytes and exactly40 extension zeros.
@@ -203,7 +239,8 @@ def prepare_objectives(source, template, *, include_starting_gold=False, preserv
     Full-invasion matching copies the nine qualified non-gold slots within
     their matched editor bounds; every other slot must already match. The
     staged inventory must match all 25 source words. Standalone gold defaults
-    and the separate exact dated profile retain their previous behavior.
+    and the existing exact clock profile retain their previous behavior.
+    The separate six-row hazard profile requires full-invasion matching.
     """
     import shcde_map_rewrite as crusader
 
@@ -226,27 +263,50 @@ def prepare_objectives(source, template, *, include_starting_gold=False, preserv
         records = original.read(EVENT_RECORDS_SECTION)
         starting_goods = original.read(STARTING_GOODS_SECTION) if include_starting_gold else None
         dated_rows = None
+        hazard = False
         if include_starting_gold is True and preserve_start_date is True:
             dated_rows = _dated_clock_rows(count.data, records.data, starting_goods.data)
+            if dated_rows is None and require_matching_starting_goods is True:
+                dated_rows = _dated_hazard_rows(count.data, records.data, starting_goods.data)
+                hazard = dated_rows is not None
             if dated_rows is not None and (not count.raw_size_validated or not records.crc_verified):
                 raise ValueError("Dated timeline requires a raw count and CRC-verified source records.")
-        objectives = decode_objectives(count.data, records.data) if dated_rows is None else tuple(
-            GoldObjective(value, ("win", "lose")[action])
-            for _, action, _, _, value in _DATED_CLOCK_PROFILE if action in (0, 1))
+        if hazard:
+            objectives = ()
+        elif dated_rows is None:
+            objectives = decode_objectives(count.data, records.data)
+        else:
+            objectives = tuple(GoldObjective(value, ("win", "lose")[action])
+                               for _, action, _, _, value in _DATED_CLOCK_PROFILE if action in (0, 1))
     for section_id, value in ((START_YEAR_SECTION, TARGET_EVENT_YEAR), (START_MONTH_SECTION, 0)):
         field, info = crusader.read_section(template, section_id, max_section_bytes=4, with_info=True)
         if not info["raw_size_validated"] or field != struct.pack("<i", value):
             raise ValueError("Select a Crusader invasion template starting in January 1181.")
-    before_count = crusader.read_section(template, EVENT_COUNT_SECTION)
-    before_records = crusader.read_section(template, EVENT_RECORDS_SECTION)
+    if hazard:
+        before_count, count_info = crusader.read_section(template, EVENT_COUNT_SECTION,
+                                                         max_section_bytes=4, with_info=True)
+        before_records, records_info = crusader.read_section(template, EVENT_RECORDS_SECTION,
+                                                             max_section_bytes=EVENT_CAPACITY * TARGET_STRIDE,
+                                                             with_info=True)
+        if not count_info["raw_size_validated"] or not records_info["crc_verified"]:
+            raise ValueError("Hazard timeline requires a raw target count and a CRC-verified empty event table.")
+    else:
+        before_count = crusader.read_section(template, EVENT_COUNT_SECTION)
+        before_records = crusader.read_section(template, EVENT_RECORDS_SECTION)
     target_year = SOURCE_EVENT_YEAR if preserve_start_date else TARGET_EVENT_YEAR
     replacements = (encode_objectives(objectives, before_count, before_records, target_year=target_year)
-                    if dated_rows is None else _transport_dated_clock_rows(dated_rows, before_count, before_records))
+                    if dated_rows is None else _transport_dated_rows(dated_rows, before_count, before_records))
     if preserve_start_date:
         replacements[START_YEAR_SECTION] = struct.pack("<i", target_year)
     details = {"objectives": [{"threshold": item.threshold, "outcome": item.outcome} for item in objectives],
                "source_version": 202, "target_version": 236, "target_event_year": target_year}
-    if dated_rows is not None:
+    if hazard:
+        details["dated_timeline"] = {"kind": "feb_to_aug_hazards_auto_lose", "rows": [
+            {"month": month, "year": SOURCE_EVENT_YEAR, "action": action, "action_data": data,
+             "condition": 0 if action == 1 else None, "value": 0 if action == 1 else None,
+             "and_or": 1, "repeat_interval": interval, "repeat_count": repeat_count}
+            for month, action, data, interval, repeat_count in _DATED_HAZARD_PROFILE]}
+    elif dated_rows is not None:
         details["dated_timeline"] = {"kind": "jan_win_time_on_feb_lose", "rows": [
             {"month": month, "year": SOURCE_EVENT_YEAR, "action": action,
              "condition": condition, "value": value, "and_or": combine}
@@ -256,6 +316,8 @@ def prepare_objectives(source, template, *, include_starting_gold=False, preserv
             template, STARTING_GOODS_SECTION, max_section_bytes=STARTING_GOODS_BYTES, with_info=True)
         if not starting_goods.raw_size_validated or not target_info["raw_size_validated"]:
             raise ValueError("Expected the verified raw starting goods layout in both maps.")
+        if hazard and target_goods != bytes(STARTING_GOODS_BYTES):
+            raise ValueError("Hazard timeline requires zero Crusader template starting goods.")
         replacement, amount = transfer_starting_gold(starting_goods.data, target_goods)
         if require_matching_starting_goods and dated_rows is None:
             replacement = _transfer_qualified_starting_goods(starting_goods.data, target_goods, replacement)
