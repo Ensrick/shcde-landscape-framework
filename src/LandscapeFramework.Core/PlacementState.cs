@@ -27,6 +27,9 @@ public sealed class PlacementState
     public int UnitCount { get { lock (gate) return units.Count; } }
     public int BuildingCount { get { lock (gate) return buildings.Count; } }
     public int WallCount { get { lock (gate) return walls.Count; } }
+    /// <summary>Whether this map stores any placement records, including native structure decisions.</summary>
+    public bool HasRecords
+    { get { lock (gate) return terrain.Count != 0 || objects.Count != 0 || units.Count != 0 || buildings.Count != 0 || walls.Count != 0; } }
     private static int Cell(int x, int y)
     {
         if (x < 0 || y < 0 || x >= Extent || y >= Extent) throw new ArgumentOutOfRangeException(nameof(x));
@@ -35,6 +38,16 @@ public sealed class PlacementState
     private static long Key(int x, int y, ushort kind) => ((long)Cell(x, y) << 16) | kind;
     public string Ground(int x, int y)
     { lock (gate) return terrain.TryGetValue(Cell(x, y), out var id) ? id : Identity.NativeLandscape; }
+    /// <summary>Distinct ground styles in this map, copied under the state lock for load-time resource preparation.</summary>
+    public IReadOnlyList<string> SnapshotTerrainLandscapes()
+    { lock (gate) return terrain.Values.Distinct(StringComparer.Ordinal).ToArray(); }
+    /// <summary>Whether a saved vegetation, unit, building or wall record uses this style, independently of ground styles.</summary>
+    public bool HasNonTerrainLandscape(string landscape)
+    {
+        lock (gate)
+            return objects.Values.Any(value => value.Landscape == landscape) || units.Values.Any(value => value.Landscape == landscape)
+                || buildings.Values.Any(value => value.Landscape == landscape) || walls.ContainsValue(landscape);
+    }
     public void AcceptGround(int x, int y, string capturedLandscape)
     {
         Identity.Check(capturedLandscape);
