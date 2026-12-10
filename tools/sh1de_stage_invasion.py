@@ -2,7 +2,7 @@
 
 Use a clean native 400-tile Crusader invasion as the target. The generated map
 contains the qualified height, visual terrain, starting gold and objective
-layers. Apply the emitted placement plan in Crusader before gameplay testing.
+layers. Apply the emitted terrain and placement replay in Crusader before gameplay testing.
 """
 import argparse
 import json
@@ -18,6 +18,7 @@ import sh1de_height_transfer as height
 from sh1de_keep_plan import plan_placements
 import sh1de_map_inventory as maps
 from sh1de_map_payload import encode_dcl_runs
+from sh1de_sea_plan import prepare_sea
 import sh1de_terrain_transfer as terrain
 import shcde_map_rewrite as crusader
 
@@ -73,10 +74,22 @@ def stage_invasion(source, template, output, *, protected_roots=()):
     template = maps.plain(Path(template))
     if any(Path(path).suffix.casefold() != ".map" for path in (source, template, output)):
         raise ValueError("Select separate source, target template and output .map files.")
-    physical = terrain.require_physical_terrain_admission(source)
+    physical = terrain.inspect_physical_terrain(source)
+    sea = None
+    if not physical["admitted"]:
+        # Only the independently verified single-sea recipe can reconstruct
+        # physical terrain in this pipeline. Leave all other exclusions in force.
+        if physical["refusal_names"] != ["sea"] or physical["unsupported_feature_counts"]["sea"] != 1:
+            raise terrain.PhysicalTerrainAdmissionError(physical)
+        sea = prepare_sea(source, template)
+        if sea is None:
+            raise ValueError("The source changed during sea placement preparation.")
     entities = plan_placements(source)
     if not entities["plan_available"]:
         raise ValueError(entities["reason"])
+
+    if sea is not None and (entities["recognized_woodcutters"] or entities["recognized_stonewalls"]):
+        raise ValueError("The isolated sea replay is qualified with the player-one keep placement.")
 
     heights, height_info, source_signature, target_signature = height.prepare_heights(source, template)
     land, land_info = terrain.prepare_terrain(source, template)
@@ -85,9 +98,19 @@ def stage_invasion(source, template, output, *, protected_roots=()):
     if (physical["source_signature"] != source_signature
             or tuple(entities["source_signature"]) != source_signature
             or land_info["source_signature"] != source_signature or event_source != source_signature
-            or land_info["target_signature"] != target_signature or event_target != target_signature):
+            or land_info["target_signature"] != target_signature or event_target != target_signature
+            or (sea is not None and (sea.source_signature != source_signature or sea.target_signature != target_signature))):
         raise ValueError("The source or template changed between conversion components.")
-    surface_resets = _stage_stonewall_surface(template, heights, land[terrain.TARGET_SECTION], entities)
+    visual_types = land[terrain.TARGET_SECTION]
+    surface_resets = _stage_stonewall_surface(template, heights, visual_types, entities)
+    if sea is not None:
+        index = sea.target_ordinal
+        if (heights[3005][index], heights[3045][index], visual_types[index]) != (0, 0, 0):
+            raise ValueError("The transferred sea cell differs from the verified native stroke.")
+        # Replay starts on dry ground. The native stroke restores the sea
+        # heights and recomputes its coupled logic, display and path fields.
+        for layer in (3005, 3045):
+            heights[layer] = heights[layer][:index] + bytes([8]) + heights[layer][index + 1:]
 
     replacements = {}
     for component in (heights, land, events):
@@ -110,10 +133,13 @@ def stage_invasion(source, template, output, *, protected_roots=()):
     receipt = crusader.rewrite_map(template, output, replacements, compressor=compress,
                                   protected_roots=(*protected_roots, source),
                                   max_section_bytes=height.TARGET_CELLS, expected_signature=target_signature)
-    return {"map": receipt, "height": height_info, "visual_terrain": land_info, "physical_admission": physical,
-            "objectives": event_info, "placement_plan": entities,
-            "native_surface_resets": surface_resets,
-            "native_replay_required": True, "gameplay_verified": False}
+    result = {"map": receipt, "height": height_info, "visual_terrain": land_info, "physical_admission": physical,
+              "objectives": event_info, "placement_plan": entities,
+              "native_surface_resets": surface_resets,
+              "native_replay_required": True, "gameplay_verified": False}
+    if sea is not None:
+        result["sea_replay"] = sea.as_dict()
+    return result
 
 
 def main(argv=None):

@@ -102,7 +102,38 @@ def _verified_output(row, expected_path):
     return pin
 
 
-def _verify_replay(working_dir, source, staged, placement_plan):
+def _verify_sea_receipt(receipt, sea_replay, placement_plan):
+    expected_count = 0 if sea_replay is None else 1
+    for field in ("recognized_sea_cells", "verified_sea_neighborhoods"):
+        count = receipt.get(field, 0)
+        require(type(count) is int and count == expected_count,
+                "Worker sea counts differ from the admitted singleton plan.")
+
+    observed = receipt.get("sea_replay")
+    actions = receipt.get("actions", [])
+    require(isinstance(actions, list), "Worker actions are not an ordered list.")
+    if sea_replay is None:
+        require(observed is None and not any(isinstance(action, dict) and action.get("mapper") == 4
+                                            for action in actions),
+                "Worker reported sea replay for a land-only plan.")
+        return
+
+    # Compare the JSON values with their types intact. Numeric equality in Python
+    # alone would accept a boolean or float in place of an integer coordinate.
+    require(isinstance(sea_replay, dict) and isinstance(observed, dict)
+            and json.dumps(observed, sort_keys=True) == json.dumps(sea_replay, sort_keys=True),
+            "Worker sea witness differs from the staged singleton plan.")
+    require([op["mapper"] for op in placement_plan["native_operations"]] == [60],
+            "Singleton sea replay requires the qualified keep-only placement.")
+    states = (1, 2, 2, 3)
+    expected = [(mapper, state) for mapper in (4, 60) for state in states]
+    require(all(isinstance(action, dict) and all(type(action.get(key)) is int for key in ("mapper", "state", "result"))
+                for action in actions)
+            and [(action["mapper"], action["state"]) for action in actions] == expected,
+            "Worker did not replay the four sea actions before the four keep actions.")
+
+
+def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=None):
     receipt_path = maps.plain(working_dir / "replay-result.json")
     require(stat.S_ISREG(receipt_path.lstat().st_mode), "Worker receipt is not a regular file.")
     with receipt_path.open("rb") as stream:
@@ -124,6 +155,7 @@ def _verify_replay(working_dir, source, staged, placement_plan):
     objectives._require_invasion(reopened.path, reopened.signature)
     geometry._target_size(reopened.path, reopened.signature)
     expected_buildings = native.validate_plan(placement_plan)
+    _verify_sea_receipt(receipt, sea_replay, placement_plan)
     require(type(receipt.get("verified_buildings")) is int and receipt["verified_buildings"] == sum(expected_buildings.values()),
             "Worker building count differs from the admitted placement plan.")
     require(native.active_buildings(crusader.read_section(reopened.path, 4013)) == expected_buildings,
@@ -218,7 +250,8 @@ def convert_invasion(source, template, output, *, game_root, scratch_dir, protec
 
         working_dir = owned / "replay"
         _run_worker(game_root, input_pin, staged, working_dir)
-        reopened, replay = _verify_replay(working_dir, input_pin, staged, stage["placement_plan"])
+        reopened, replay = _verify_replay(working_dir, input_pin, staged, stage["placement_plan"],
+                                         sea_replay=stage.get("sea_replay"))
         result = {key: value for key, value in replay.items() if key not in ("converted", "reopened", "result_file")}
         result.update({"output_written": True, "template_sha256": template_pin.sha256,
                        "map": {"output": str(output), "output_sha256": reopened.sha256, "output_bytes": reopened.size}})

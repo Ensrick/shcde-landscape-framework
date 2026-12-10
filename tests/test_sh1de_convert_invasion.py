@@ -18,6 +18,12 @@ def digest(data):
     return sha256(data).hexdigest()
 
 
+def singleton_sea():
+    return {"kind": "isolated_sea4", "mapper": 4,
+            "source": {"x": 173, "y": 233, "ordinal": 52484},
+            "target": {"x": 373, "y": 433, "ordinal": 186084}}
+
+
 def native_map(buildings, *, changed_gold=False):
     table = bytearray(4000 * 812)
     for index, row in enumerate(buildings):
@@ -61,13 +67,13 @@ class ConvertInvasionTests(unittest.TestCase):
         self.template.write_bytes(b"synthetic clean template")
         self.source_hash = digest(self.source.read_bytes())
 
-    def stage(self, source, template, output, *, protected_roots):
+    def stage(self, source, template, output, *, protected_roots, sea=False):
         self.assertEqual((source, template), (self.source, self.template))
         output.write_bytes(self.staged_bytes)
         operation = dict(mapper=60, player=1, native_x=399, native_y=399, brush_size=1,
                          in_game_not_editor=False, constructing_only=False, mouse_states=[1, 2, 2, 3],
                          guarded_editor_tick_after_each=True)
-        return {
+        receipt = {
             "native_replay_required": True,
             "placement_plan": dict(source_sha256=self.source_hash, plan_available=True, native_replay_required=True,
                                    native_operations=[operation], expected_target_buildings=self.buildings,
@@ -75,8 +81,11 @@ class ConvertInvasionTests(unittest.TestCase):
             "map": dict(output=str(output), source_sha256=digest(template.read_bytes()),
                         output_sha256=digest(self.staged_bytes), output_bytes=len(self.staged_bytes)),
         }
+        if sea:
+            receipt["sea_replay"] = singleton_sea()
+        return receipt
 
-    def worker(self, game_root, source, staged, working_dir, case):
+    def worker(self, game_root, source, staged, working_dir, case, sea=False):
         self.assertEqual((game_root, source.sha256, staged.sha256),
                          (self.game, self.source_hash, digest(self.staged_bytes)))
         self.assertFalse(working_dir.exists())
@@ -93,6 +102,13 @@ class ConvertInvasionTests(unittest.TestCase):
                        native_sha256=convert.native.NATIVE_SHA256, converted=saved("converted.map"),
                        reopened=saved("reopened.map"), verified_buildings=len(self.buildings),
                        gameplay_verified=False, rendering_verified=False, full_conversion_verified=False)
+        if sea or case == "unexpected-sea":
+            receipt.update(sea_replay=singleton_sea(), recognized_sea_cells=1, verified_sea_neighborhoods=1,
+                           actions=[dict(mapper=mapper, state=state, result=-1)
+                                    for mapper in (4, 60) for state in (1, 2, 2, 3)])
+        elif case == "land-receipt":
+            receipt.update(sea_replay=None, recognized_sea_cells=0, verified_sea_neighborhoods=0,
+                           actions=[dict(mapper=60, state=state, result=-1) for state in (1, 2, 2, 3)])
         if case == "hash":
             receipt["reopened"]["sha256"] = "0" * 64
         elif case == "path":
@@ -103,12 +119,31 @@ class ConvertInvasionTests(unittest.TestCase):
             staged.path.write_bytes(self.staged_bytes + b"x")
         elif case == "collision":
             self.output.write_bytes(b"concurrent winner")
+        elif case == "sea-location":
+            receipt["sea_replay"]["target"]["x"] += 1
+        elif case == "sea-coordinate-type":
+            receipt["sea_replay"]["target"]["x"] = float(receipt["sea_replay"]["target"]["x"])
+        elif case == "sea-count":
+            receipt["verified_sea_neighborhoods"] = True
+        elif case == "sea-missing":
+            receipt.pop("sea_replay")
+        elif case == "sea-after-keep":
+            actions = receipt["actions"]
+            receipt["actions"] = actions[4:] + actions[:4]
+        elif case == "sea-building-count":
+            receipt["verified_buildings"] -= 1
+        elif case == "sea-action-land-only":
+            receipt["actions"] = [dict(mapper=4, state=1, result=-1)]
         (working_dir / "replay-result.json").write_text(json.dumps(receipt), encoding="utf-8")
 
-    def convert(self, case="good", output=None):
+    def convert(self, case="good", output=None, *, sea=False):
         output = self.output if output is None else output
-        with patch.object(convert, "_require_windows"), patch.object(convert, "stage_invasion", self.stage), \
-             patch.object(convert, "_run_worker", side_effect=lambda *args: self.worker(*args, case=case)):
+
+        def stage(*args, **kwargs):
+            return self.stage(*args, sea=sea, **kwargs)
+
+        with patch.object(convert, "_require_windows"), patch.object(convert, "stage_invasion", stage), \
+             patch.object(convert, "_run_worker", side_effect=lambda *args: self.worker(*args, case=case, sea=sea)):
             return convert.convert_invasion(self.source, self.template, output, game_root=self.game, scratch_dir=self.scratch)
 
     def test_publishes_byte_exact_native_reopen_and_cleans_scratch(self):
@@ -120,6 +155,35 @@ class ConvertInvasionTests(unittest.TestCase):
         self.assertEqual(list(self.scratch.iterdir()), [])
         with self.assertRaisesRegex(ValueError, "fresh output"):
             self.convert()
+
+    def test_publishes_exact_sea_reopen_only_with_matching_singleton_receipt(self):
+        result = self.convert(sea=True)
+        self.assertEqual(result["sea_replay"], singleton_sea())
+        self.assertEqual(result["verified_sea_neighborhoods"], 1)
+        self.assertEqual(self.output.read_bytes(), self.reopened_bytes)
+        self.assertEqual(result["map"]["output_sha256"], digest(self.reopened_bytes))
+        self.assertFalse(result["gameplay_verified"])
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_mismatched_sea_authority_and_reopened_content_cannot_publish(self):
+        cases = (("sea-location", "sea witness differs"), ("sea-coordinate-type", "sea witness differs"),
+                 ("sea-missing", "sea witness differs"), ("sea-count", "sea counts differ"),
+                 ("sea-after-keep", "sea actions before"), ("sea-building-count", "building count differs"),
+                 ("hash", "length or SHA-256"), ("payload", "changed staged section 1058"))
+        for case, reason in cases:
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, reason):
+                self.convert(case, sea=True)
+            self.assertFalse(self.output.exists())
+            self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_land_only_plan_refuses_unsolicited_sea_receipt_or_action(self):
+        land_output = self.root / "land.map"
+        self.convert("land-receipt", output=land_output)
+        self.assertEqual(land_output.read_bytes(), self.reopened_bytes)
+        for case, reason in (("unexpected-sea", "sea counts differ"), ("sea-action-land-only", "land-only plan")):
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, reason):
+                self.convert(case)
+            self.assertFalse(self.output.exists())
 
     def test_mismatched_worker_receipts_and_changed_inputs_cannot_publish(self):
         cases = (("hash", "length or SHA-256"), ("path", "exact owned map"),

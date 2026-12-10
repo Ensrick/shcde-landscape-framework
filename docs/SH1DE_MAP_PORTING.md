@@ -140,15 +140,13 @@ the qualified flat surface. The woodcutter's nine occupied cells and building
 record survived reopening. The stonewall's native material, height and flags
 survived reopening. Both resulting scenarios reached victory. Terrain logic,
 derived graphics, resources and other placements require additional mappings.
-Combined staging refuses the witnessed sea, river and impassable flag in the
-source physical terrain layer. These known features need native reconstruction.
-The visual-only operation remains available independently.
-
-A matched sea-cell control shows why this gate matters. After the height-only
-transfer and native reopen, the sea logic, display and path fields still
-differed from the native editor's sea stroke. An explicit sea stroke matched
-the source and target controls across the seven checked layers. The result
-covers one isolated sea cell, which remains outside the combined converter.
+A matched sea-cell control showed that a height-only transfer left native sea
+logic, display and path fields incomplete. The converter now reconstructs
+one isolated sea cell on the audited surface alongside the player-one keep.
+The native editor rebuilds the sea fields and verifies seven layers before
+and after reopening. The placement check covers a clear 17-by-17 area.
+Larger or connected water features, rivers, beaches outside the qualified
+profile and known impassable terrain still require their own mappings.
 
 One installed active-400 version 201 map was saved and reopened in the
 Stronghold editor as version 202. Current height, default height, visual
@@ -174,12 +172,13 @@ the placements, saves, reopens and verifies the result. The JSON receipt
 binds the source, template, DLL and output. Run conversions inside a bounded
 job that includes the child process. The worker times out after 60 seconds.
 
-The Windows acceptance run converted four authored SH1:DE maps, including
-painted height and terrain, a woodcutter, an isolated stonewall and a defeat
-control. The Crusader simulation reached the expected outcome for every
-map. A separate process resumed the save from tick 21 at tick 22 with the
-keep intact and reached victory. The full ten-step check took 22.7 seconds
-and peaked at 228 MiB of job commit with two CPU cores.
+The Windows acceptance run converted five authored SH1:DE maps covering
+painted terrain and height, an isolated sea cell, a woodcutter, an isolated
+stonewall and a defeat control. The Crusader simulation reached the expected
+outcome for every map. A separate process resumed the save from tick 21 at
+tick 22 with the keep intact and reached victory. The full twelve-step
+check took 26.2 seconds and peaked at 230 MiB of job commit with two CPU
+cores.
 
 The native converter requires the supported Windows DLL cohort. The
 portable inventory and staging commands also run on Linux. Physical water,

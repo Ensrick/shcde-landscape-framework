@@ -1,6 +1,8 @@
 """Pure replay-boundary tests. No DLL, engine, process or game is loaded."""
 from copy import deepcopy
 from collections import Counter
+from contextlib import nullcontext
+import json
 import ctypes
 from pathlib import Path
 import struct
@@ -137,3 +139,104 @@ class NativeReplayBoundaryTests(unittest.TestCase):
                     replay.prepare_replay(game_root="unused",source="unused",expected_source_sha256=source_hash,
                         staged="unused",expected_staged_sha256=staged_hash,working_dir="unused")
                 native.assert_not_called()
+
+
+def sea_plan():
+    return replay.SeaPlan(source_signature=(1,2,3,4),target_signature=(5,6,7,8),
+        source_x=173,source_y=233,source_ordinal=52484,
+        target_x=373,target_y=433,target_ordinal=replay.geometry.crusader_cell_ordinal(373,433))
+
+
+class SingletonSeaReplayTests(unittest.TestCase):
+    def test_singleton_sea_actions_use_exact_typed_focus_and_preserve_raw_minus_one(self):
+        sea=sea_plan();editor=Mock();ticks=Mock()
+        editor.start_action.return_value=4;editor.action.return_value=-1
+        actions=replay._apply_sea(editor,ticks,sea)
+        self.assertEqual(actions,[{"mapper":4,"state":state,"result":-1} for state in (1,2,2,3)])
+        self.assertEqual([call.args for call in editor.action.call_args_list],
+                         [(4,373,433,1,1,0,0,state) for state in (1,2,2,3)])
+        self.assertEqual([call.kwargs for call in ticks.run.call_args_list],[{"focus":(373,433)}]*4)
+        editor.action.reset_mock();editor.start_action.return_value=0
+        with self.assertRaisesRegex(ValueError,"SEA4 mapper"):
+            replay._apply_sea(editor,ticks,sea)
+        editor.action.assert_not_called()
+        editor.reset_mock();ticks.reset_mock()
+        self.assertEqual(replay._apply_sea(editor,ticks,None),[])
+        editor.assert_not_called();ticks.run.assert_not_called()
+
+    def test_focus_uses_witnessed_camera_operands_without_relaxing_tick_budget(self):
+        call=Mock(return_value=0);editor=Mock();editor.bind.return_value=call
+        spec={**replay._TICK_SPEC,"memory":8,"radar":8,"selected":8}
+        with patch.object(replay,"_TICK_SPEC",spec):
+            ticks=replay._Ticks(editor)
+        ticks.run("original")
+        old=dict(zip(replay._TICK_ORDER,call.call_args.args))
+        self.assertEqual([old[k] for k in ("mouseOverX","mouseOverY","screenCentrePosX","screenCentrePosY","scrBoundsLeft","scrBoundsRight")],[-1,-1,200,199,94,106])
+        self.assertNotIn("focus",ticks.log[0])
+        ticks.run("sea",focus=(373,433))
+        focused=dict(zip(replay._TICK_ORDER,call.call_args.args))
+        self.assertEqual([focused[k] for k in ("mouseOverX","mouseOverY","screenCentrePosX","screenCentrePosY","screenCentreTileX","screenCentreTileY","scrBoundsLeft","scrBoundsRight","scrBoundsTop","scrBoundsBottom")],[373,433,140,193,373,433,64,76,190,277])
+        self.assertEqual(ticks.log[-1]["focus"],[373,433])
+        count=call.call_count
+        with self.assertRaises(ValueError):ticks.run("bad-focus",focus=(True,433))
+        self.assertEqual(call.call_count,count)
+        for n in range(11):ticks.run("remaining-"+str(n))
+        with self.assertRaisesRegex(ValueError,"budget"):ticks.run("fourteenth")
+        self.assertEqual(call.call_count,13)
+
+    def test_sea_ground_exception_is_exactly_one_height_and_default_center(self):
+        sea=sea_plan();center=sea.target_ordinal
+        before=bytes([8])*replay.geometry.TARGET_CELLS
+        after=bytearray(before);after[center]=0
+        data={(str(p),k):before for p in ("staged","saved","reopened") for k in (3005,3045)}
+        for p in ("saved","reopened"):
+            for k in (3005,3045):data[p,k]=bytes(after)
+        with patch.object(replay.crusader,"read_section",side_effect=lambda p,k:data[str(p),k]):
+            self.assertEqual(replay.check_saved_ground("staged","saved","reopened",sea=sea),0)
+            with self.assertRaises(ValueError):replay.check_saved_ground("staged","saved","reopened")
+            altered=bytearray(after);altered[center+1]=0
+            data["saved",3045]=data["reopened",3045]=bytes(altered)
+            with self.assertRaisesRegex(ValueError,"outside"):replay.check_saved_ground("staged","saved","reopened",sea=sea)
+            data["saved",3045]=data["reopened",3045]=bytes(after)
+            data["saved",3005]=data["reopened",3005]=bytes(altered)
+            with self.assertRaisesRegex(ValueError,"beyond"):replay.check_saved_ground("staged","saved","reopened",sea=sea)
+            data["saved",3005]=bytes(after)
+            with self.assertRaisesRegex(ValueError,"reopen changed"):replay.check_saved_ground("staged","saved","reopened",sea=sea)
+
+    def test_sea_stage_refusal_propagates_before_native_entry_or_output_creation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary).resolve();source=root/"source.map";staged=root/"staged.map"
+            source.write_bytes(b"synthetic original");staged.write_bytes(b"synthetic staged")
+            candidate=plan();candidate["source_sha256"]="a"*64
+            def pin(path,expected=None):
+                return {"path":str(path),"bytes":1,"sha256":expected,"signature":(1,2,3,4) if path==source else (5,6,7,8)}
+            with patch.object(replay,"_native_pin",return_value={}),patch.object(replay,"_pin",side_effect=pin),patch.object(replay.objectives,"_require_invasion"),patch.object(replay.geometry,"_target_size"),patch.object(replay.maps,"inspect_stream",return_value={"directory_version":202}),patch.object(replay,"plan_placements",return_value=candidate),patch.object(replay,"prepare_sea",side_effect=ValueError("unprepared sea")),patch.object(replay,"NativeEditor") as native:
+                with self.assertRaisesRegex(ValueError,"unprepared sea"):
+                    replay.prepare_replay(game_root=root,source=source,expected_source_sha256="a"*64,
+                        staged=staged,expected_staged_sha256="b"*64,working_dir=root/"output")
+                native.assert_not_called()
+            self.assertFalse((root/"output").exists())
+
+    def test_direct_worker_orders_sea_before_keep_and_verifies_both_native_outputs(self):
+        # Native I/O is replaced; the real worker orchestrator and action paths
+        # run. Actual binary profiles/CRC admission live in SeaPlan's own tests.
+        for has_sea in (False,True):
+            with self.subTest(sea=has_sea),tempfile.TemporaryDirectory() as temporary:
+                root=Path(temporary).resolve();out=root/"owned";staged=root/"staged.map";staged.write_bytes(b"synthetic")
+                sea=sea_plan() if has_sea else None;candidate=plan();expected=replay.validate_plan(candidate)
+                admitted={"working_dir":out,"native":{},"source":{},"staged":{"path":str(staged)},"plan":candidate,"expected":expected,"sea":sea}
+                editor=Mock();editor.start_action.side_effect=lambda mapper:mapper;editor.action.return_value=-1
+                def save(name):
+                    path=out/name;path.write_bytes(b"synthetic native output")
+                    return {"path":str(path),"bytes":path.stat().st_size,"sha256":"c"*64}
+                editor.save.side_effect=save;ticks=Mock();ticks.log=[]
+                with patch.object(replay,"prepare_replay",return_value=admitted),patch.object(replay,"NativeEditor",return_value=editor),patch.object(replay,"_Ticks",return_value=ticks),patch.object(replay,"_isolated_working_directory",side_effect=lambda p:nullcontext()),patch.object(replay.crusader,"read_section",return_value=b"opaque"),patch.object(replay,"active_buildings",return_value=expected),patch.object(replay,"check_saved_ground",return_value=0),patch.object(replay,"check_placement_layers"),patch.object(replay,"check_sea_profile") as verify,patch.object(replay,"_unchanged"):
+                    result=replay.replay_staged_invasion(game_root=root,source=root/"source.map",expected_source_sha256="a"*64,
+                        staged=staged,expected_staged_sha256="b"*64,working_dir=out)
+                self.assertEqual([item["mapper"] for item in result["actions"]],([4]*4 if has_sea else [])+[60]*4)
+                self.assertEqual(result["sea_replay"],sea.as_dict() if has_sea else None)
+                self.assertEqual(result["recognized_sea_cells"],int(has_sea))
+                self.assertEqual(result["verified_sea_neighborhoods"],int(has_sea))
+                self.assertEqual([call.args[0] for call in verify.call_args_list],[out/"converted.map",out/"reopened.map"] if has_sea else [])
+                self.assertEqual(json.loads((out/"replay-result.json").read_bytes())["sea_replay"],result["sea_replay"])
+                self.assertEqual(result["verified_buildings"],9)
