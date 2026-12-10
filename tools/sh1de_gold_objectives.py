@@ -168,10 +168,13 @@ def _require_invasion(path, signature):
             raise ValueError("Map changed while reading its scenario type.")
 
 
-def prepare_objectives(source, template, *, include_starting_gold=False, preserve_start_date=False):
-    """Read the verified fields and prepare replacements for one atomic map write."""
+def prepare_objectives(source, template, *, include_starting_gold=False, preserve_start_date=False,
+                       require_matching_starting_goods=False):
+    """Prepare verified replacements, optionally requiring the same non-gold inventory."""
     import shcde_map_rewrite as crusader
 
+    if require_matching_starting_goods and not include_starting_gold:
+        raise ValueError("Matching starting goods requires starting-gold transfer.")
     source = maps.plain(Path(source))
     template = maps.plain(Path(template))
     source_signature = maps.signature(source.lstat())
@@ -222,6 +225,13 @@ def prepare_objectives(source, template, *, include_starting_gold=False, preserv
         replacement, amount = transfer_starting_gold(starting_goods.data, target_goods)
         if dated_rows is not None and replacement != starting_goods.data:
             raise ValueError("Dated timeline requires the original complete starting economy.")
+        if require_matching_starting_goods and replacement != starting_goods.data:
+            source_slots = struct.unpack("<25i", starting_goods.data)
+            staged_slots = struct.unpack("<25i", replacement)
+            differing = [str(index) for index, (source_amount, staged_amount)
+                         in enumerate(zip(source_slots, staged_slots)) if source_amount != staged_amount]
+            raise ValueError("Non-gold starting goods differ from the Crusader template at slots "
+                             + ", ".join(differing) + ".")
         replacements[STARTING_GOODS_SECTION] = replacement
         details["starting_gold"] = amount
     if maps.signature(source.lstat()) != source_signature or maps.signature(template.lstat()) != target_signature:

@@ -150,7 +150,9 @@ invasion from the audited version 202 source and an empty native Crusader
 invasion of the same active size. It stages both height layers, supported visual
 terrain types, ordinary starting gold, the source date and verified objectives
 in one atomic file write. Its receipt includes the keep placement plan for
-native editor replay.
+native editor replay. Staging refuses source units or unverified unit tables
+and reports non-gold inventory slots whose quantities differ from those in the
+Crusader template. Choose a template with the same non-gold starting goods.
 
 ```text
 python tools/sh1de_stage_invasion.py --source source.map --template empty-invasion.map --output prepared.map
@@ -240,6 +242,22 @@ terrain layers, keep and tile references, date, starting goods and all
 1014 between the two native saves. Crusader's separate load of the
 normalized copy hit the same native read error before writing a map.
 The original map stayed intact.
+
+A separate height-only export of mission85 opened in Crusader and
+survived a fresh editor reopen. The first save applied the same 1,196
+current-height perimeter changes from 0 to 8 seen on the authored
+300-tile control. Every other current-height byte and the complete
+default-height layer stayed exact. Both layers stayed stable on reopen.
+
+The private terrain projection preserved or translated numeric visual
+values on 45,265 of 45,300 active tiles. A paired brush test established
+the Crusader representation for the 224 maximum-height tiles. Crusader
+added the land flag at the 132 mapped cells that carried it in Stronghold.
+The next fresh editor load preserved all seven complete terrain grids
+and the template's placement, event and stock data. The 35 river-effect
+visuals retain the template's values in this projection. River and ford
+behavior, original placements and events, and rendered appearance remain
+separate checks for a playable conversion.
 
 ## Convert and verify a native invasion
 

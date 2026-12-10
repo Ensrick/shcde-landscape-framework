@@ -16,7 +16,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import sh1de_stage_invasion as stage
+from test_sh1de_map_inventory import fixture as source_fixture
 from test_sh1de_river_plan import river_test_plan
+from test_sh1de_sea_plan import wrapped
 
 
 class RiverStageTests(unittest.TestCase):
@@ -41,7 +43,8 @@ class RiverStageTests(unittest.TestCase):
         self.assertEqual(set(self.foreign.iterdir()), {self.foreign_file})
 
     @contextmanager
-    def components(self, shape="single", *, bad=None, mixed=False, placement=None, stale=False):
+    def components(self, shape="single", *, bad=None, mixed=False, placement=None, stale=False,
+                   check_units=False):
         source_signature = stage.maps.signature(self.source.lstat())
         target_signature = stage.maps.signature(self.template.lstat())
         plan = river_test_plan(shape, source_signature=source_signature, target_signature=target_signature)
@@ -85,6 +88,8 @@ class RiverStageTests(unittest.TestCase):
             sea_factory = stack.enter_context(patch.object(stage, "prepare_sea_replay", side_effect=AssertionError("Unexpected sea selection")))
             river_factory = stack.enter_context(patch.object(stage, "prepare_river", return_value=plan))
             placements = stack.enter_context(patch.object(stage, "plan_placements", return_value=entities))
+            if not check_units:
+                stack.enter_context(patch.object(stage, "_require_empty_source_unit_tables"))
             height_reader = stack.enter_context(patch.object(stage.height, "prepare_heights", return_value=(heights, {}, source_signature, target_signature)))
             visual_reader = stack.enter_context(patch.object(stage.terrain, "prepare_terrain", return_value=(land, land_info)))
             event_reader = stack.enter_context(patch.object(stage.objectives, "prepare_objectives", return_value=(events, {}, source_signature, target_signature)))
@@ -103,6 +108,9 @@ class RiverStageTests(unittest.TestCase):
                 boundary.river_factory.assert_called_once_with(self.source, self.template)
                 boundary.sea_factory.assert_not_called()
                 boundary.writer.assert_called_once()
+                boundary.event_reader.assert_called_once_with(
+                    self.source, self.template, include_starting_gold=True, preserve_start_date=True,
+                    require_matching_starting_goods=True)
                 replacements = boundary.writer.call_args.args[2]
                 self.assertEqual(set(replacements), {3005, 3045, 3037, 1062})
                 for x, y, ordinal in boundary.plan.target_cells:
@@ -127,6 +135,50 @@ class RiverStageTests(unittest.TestCase):
                 self.assertEqual(self.output.read_bytes(), b"declared writer marker")
                 self.assert_preserved()
             self.output.unlink()
+
+    def test_stage_checks_real_unit_payloads_before_publication(self):
+        extents = {1010: 160_800, 1015: 1_566_000, 2015: 3_132_000}
+        cases = (
+            ("empty", None), ("indexed", 1010), ("legacy", 1015), ("extended", 2015),
+            ("missing", 2015), ("short", 1010), ("bad-crc", 1010),
+        )
+        for case, affected in cases:
+            with self.subTest(case=case):
+                entries = []
+                for section_id, extent in extents.items():
+                    if case == "missing" and section_id == affected:
+                        continue
+                    length = extent - int(case == "short" and section_id == affected)
+                    decoded = bytearray(length)
+                    if section_id == affected and case in ("indexed", "legacy", "extended"):
+                        decoded[-1] = 1  # The extended case lies outside the legacy view.
+                    stored = bytearray(wrapped(bytes(decoded)))
+                    if case == "bad-crc" and section_id == affected:
+                        stored[8] ^= 1
+                    entries.append((section_id, 1, length, bytes(stored)))
+                original, _ = source_fixture(version=202, entries=entries)
+                self.source.write_bytes(original)
+                with self.components(check_units=True) as boundary:
+                    if case == "empty":
+                        stage.stage_invasion(self.source, self.template, self.output)
+                        boundary.writer.assert_called_once()
+                        self.output.unlink()
+                    else:
+                        pattern = "CRC" if case == "bad-crc" else f"unit.*section {affected}"
+                        with self.assertRaisesRegex(ValueError, pattern):
+                            stage.stage_invasion(self.source, self.template, self.output)
+                        boundary.writer.assert_not_called()
+                        self.assertFalse(self.output.exists())
+                self.assertEqual(self.source.read_bytes(), original)
+
+    def test_stage_does_not_publish_after_a_starting_goods_refusal(self):
+        with self.components() as boundary:
+            boundary.event_reader.side_effect = ValueError("Non-gold starting goods differ at slot 1.")
+            with self.assertRaisesRegex(ValueError, "Non-gold starting goods"):
+                stage.stage_invasion(self.source, self.template, self.output)
+            boundary.writer.assert_not_called()
+            self.assertFalse(self.output.exists())
+            self.assert_preserved()
 
     def test_wrong_transferred_center_default_or_visual_tuple_refuses_before_writer(self):
         for shape in ("single", "straight3"):

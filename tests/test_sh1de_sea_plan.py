@@ -486,7 +486,12 @@ class ConnectedSeaPlanTests(unittest.TestCase):
         original=prepared.copy()
         entities={"plan_available":True,"recognized_woodcutters":[],"recognized_stonewalls":[],"source_signature":source_signature}
         metadata={"source_signature":source_signature,"target_signature":target_signature}
-        with patch.object(stage,"plan_placements",return_value=entities),patch.object(stage.height,"prepare_heights",return_value=(prepared,{},source_signature,target_signature)),patch.object(stage.terrain,"prepare_terrain",return_value=({3037:bytes(320800)},metadata)),patch.object(stage.objectives,"prepare_objectives",return_value=({}, {}, source_signature,target_signature)),patch.object(stage.crusader,"rewrite_map",return_value={}) as writer:
+        with patch.object(stage,"plan_placements",return_value=entities), \
+             patch.object(stage,"_require_empty_source_unit_tables"), \
+             patch.object(stage.height,"prepare_heights",return_value=(prepared,{},source_signature,target_signature)), \
+             patch.object(stage.terrain,"prepare_terrain",return_value=({3037:bytes(320800)},metadata)), \
+             patch.object(stage.objectives,"prepare_objectives",return_value=({}, {}, source_signature,target_signature)), \
+             patch.object(stage.crusader,"rewrite_map",return_value={}) as writer:
             result=stage.stage_invasion(self.source,self.target,self.root/"out.map")
         replacements=writer.call_args.args[2]
         centers={ordinal(x+200,y+200,800) for x,y in points}

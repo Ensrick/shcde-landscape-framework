@@ -17,12 +17,34 @@ import sh1de_gold_objectives as objectives
 import sh1de_height_transfer as height
 from sh1de_keep_plan import plan_placements
 import sh1de_map_inventory as maps
-from sh1de_map_payload import encode_dcl_runs
+from sh1de_map_payload import SectionReader, encode_dcl_runs
 from sh1de_sea_plan import SeaPlan, prepare_sea_replay
 from sh1de_river_plan import prepare_river
 from sh1de_rocky_plan import prepare_rocky
 import sh1de_terrain_transfer as terrain
 import shcde_map_rewrite as crusader
+
+
+def _require_empty_source_unit_tables(source, source_signature):
+    # The native v202 300/400 controls have these same packed extents.
+    # Check the index and both record views so an empty index cannot hide units.
+    unit_sections = ((1010, 160_800), (1015, 1_566_000), (2015, 3_132_000))
+    if maps.signature(source.lstat()) != source_signature:
+        raise ValueError("The Stronghold map changed before checking source units.")
+    with SectionReader(source, max_output_bytes=3_132_000) as reader:
+        if reader.directory_version != 202:
+            raise ValueError("Source unit validation requires Stronghold map version 202.")
+        declared = {row.section_id: row.uncompressed_bytes for row in reader.sections}
+        for section_id, extent in unit_sections:
+            if declared.get(section_id) != extent:
+                raise ValueError(f"Expected the verified source unit section {section_id}.")
+            section = reader.read(section_id)
+            if not section.crc_verified or len(section.data) != extent:
+                raise ValueError(f"Source unit section {section_id} lacks its verified payload.")
+            if section.data.count(b"\0") != extent:
+                raise ValueError(f"Source contains units or unqualified unit records in section {section_id}.")
+    if maps.signature(source.lstat()) != source_signature:
+        raise ValueError("The Stronghold map changed while checking source units.")
 
 
 def _stage_stonewall_surface(template, heights, visual_types, placement_plan):
@@ -118,10 +140,12 @@ def stage_invasion(source, template, output, *, protected_roots=(), active_size=
     if rocky is not None and [op["mapper"] for op in entities["native_operations"]] != [60]:
         raise ValueError("Rocky replay is qualified only with the player-one keep placement.")
 
+    _require_empty_source_unit_tables(source, tuple(entities["source_signature"]))
     heights, height_info, source_signature, target_signature = height.prepare_heights(source, template, **size_options)
     land, land_info = terrain.prepare_terrain(source, template, **size_options)
     events, event_info, event_source, event_target = objectives.prepare_objectives(
-        source, template, include_starting_gold=True, preserve_start_date=True)
+        source, template, include_starting_gold=True, preserve_start_date=True,
+        require_matching_starting_goods=True)
     if "dated_timeline" in event_info and (
             active_size != 400 or not physical["admitted"]
             or [op["mapper"] for op in entities["native_operations"]] != [60]):

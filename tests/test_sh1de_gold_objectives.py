@@ -89,7 +89,7 @@ DATED_NATIVE_TABLE_SHA256 = 'd94f9b04f9a9c2124e168c040d78bcb924c88a671af192cb411
 class DatedObjectiveTests(unittest.TestCase):
     def prepare(self, records=None, count=3, goods=None, target_count=0, target_records=None,
                 include_starting_gold=True, preserve_start_date=True, source_crc=True, count_raw=True,
-                target_goods=None):
+                target_goods=None, require_matching_starting_goods=False):
         import tempfile
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -130,7 +130,8 @@ class DatedObjectiveTests(unittest.TestCase):
                  patch.object(objectives, "_require_invasion"), \
                  patch.object(crusader, "read_section", side_effect=target_read):
                 return objectives.prepare_objectives(source, target,
-                    include_starting_gold=include_starting_gold, preserve_start_date=preserve_start_date)
+                    include_starting_gold=include_starting_gold, preserve_start_date=preserve_start_date,
+                    require_matching_starting_goods=require_matching_starting_goods)
 
     def test_authored_complete_rows_preserve_the_actual_ordered_native_table(self):
         import hashlib
@@ -207,6 +208,26 @@ class DatedObjectiveTests(unittest.TestCase):
             self.assertEqual(result[1063][slot * 228:slot * 228 + 188], row)
         self.assertEqual(result[1063][188:228], bytes(40))
         self.assertEqual(result[1063][684:], bytes(45600 - 684))
+
+    def test_full_invasion_requires_matching_non_gold_stock_in_both_directions(self):
+        records = sh1_records()
+        for source_amount, template_amount in ((12, 0), (0, 12), (12, 24), (12, 12)):
+            with self.subTest(source=source_amount, template=template_amount):
+                source_slots = [0] * 25
+                template_slots = [0] * 25
+                source_slots[1], source_slots[15] = source_amount, 500
+                template_slots[1], template_slots[15] = template_amount, 900
+                options = dict(records=records, count=1, goods=struct.pack("<25i", *source_slots),
+                               target_goods=struct.pack("<25i", *template_slots))
+                legacy, _, _, _ = self.prepare(**options)
+                template_slots[15] = 500
+                self.assertEqual(legacy[1058], struct.pack("<25i", *template_slots))
+                if source_amount == template_amount:
+                    accepted, _, _, _ = self.prepare(**options, require_matching_starting_goods=True)
+                    self.assertEqual(accepted[1058], options["goods"])
+                else:
+                    with self.assertRaisesRegex(ValueError, r"Non-gold starting goods.*slots 1\."):
+                        self.prepare(**options, require_matching_starting_goods=True)
 
     def test_legacy_gold_preparer_receipt_and_output_remain_unchanged(self):
         source = sh1_records()
