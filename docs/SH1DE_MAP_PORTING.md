@@ -92,6 +92,14 @@ height marker and the full default layer. Crusader set the current height
 to 8 in 636 and 796 perimeter cells respectively. At some of those cells,
 the preserved default height was 9 or 10.
 
+For a version 201 source, use `--source-profile sh1de-201-height` with
+`--active-size 300` or `--active-size 400` and a matching Crusader
+template. The tool reads both original height layers directly. The
+production tests used mission85 at 300 tiles and 4 Rivers and mission15
+at 400 tiles. All three outputs matched the height layers derived from
+Stronghold's own version 202 saves. Every other template section was
+preserved. The profile stages height only.
+
 ## Transfer the verified gold objectives
 
 The source tool transfers an invasion map's January 1066 one-shot win or

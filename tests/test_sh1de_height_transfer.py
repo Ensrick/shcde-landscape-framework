@@ -383,5 +383,182 @@ class HeightTransferTests(unittest.TestCase):
         self.assertEqual(list(self.root.rglob(".shc-rewrite-*")), [])
 
 
+    def source_for_profile(self, *, version=201, active_size=400, role=(3, 1), height_entries=None):
+        # Existing synthetic source framing has a deliberately opaque fifth
+        # block. Replace that block with the observed two-Int32 role shape;
+        # changing the directory version alone is not a legacy-role fixture.
+        if height_entries is None:
+            height_entries = [compressed(1005, self.source_height), compressed(1045, self.source_default)]
+        data, _ = source_fixture(version=version, entries=[
+            (1050, 0, 4, struct.pack("<I", active_size)), *height_entries,
+            (1999, 0, 13, b"source opaque")], tail=b"source trailing bytes")
+        position = 4
+        for _ in range(4):
+            position += 4 + struct.unpack_from("<I", data, position)[0]
+        previous = struct.unpack_from("<I", data, position)[0]
+        block = role if isinstance(role, bytes) else struct.pack("<ii", *role)
+        return data[:position] + struct.pack("<I", len(block)) + block + data[position + 4 + previous:]
+
+    def template_for_size(self, active_size):
+        data = self.target_bytes
+        size_offset = section(data, 1050, True)["absolute_offset"]
+        blocks = layout(data, True)["preamble_block_bytes"]
+        header_offset = 4 + sum(4 + count for count in blocks[:5]) + 4 + 80
+        return changed(changed(data, size_offset, active_size), header_offset, active_size)
+
+    def test_legacy_height_profile_is_explicit_and_retains_actual_version_role(self):
+        for active_size, role in ((400, (0, 3)), (400, (3, 1)), (300, (3, 1))):
+            with self.subTest(active_size=active_size, role=role):
+                original = self.source_for_profile(active_size=active_size, role=role)
+                template = self.template_for_size(active_size)
+                self.source.write_bytes(original)
+                self.template.write_bytes(template)
+                prepared = height.prepare_heights(self.source, self.template, active_size=active_size,
+                                                  source_profile="sh1de-201-height")
+                self.assertEqual(len(prepared), 4)
+                replacements, details, source_signature, target_signature = prepared
+                self.assertEqual(source_signature, inventory.signature(self.source.lstat()))
+                self.assertEqual(target_signature, inventory.signature(self.template.lstat()))
+                self.assertEqual((details["source_version"], details["source_profile"], details["source_role"]),
+                                 (201, "sh1de-201-height", list(role)))
+                for identity, values, target in ((3005, self.source_height, self.target_height),
+                                                 (3045, self.source_default, self.target_default)):
+                    self.assertEqual(replacements[identity], height.embed_height_layer(values, target, active_size=active_size))
+                self.assertEqual(details["transferred_cells_per_layer"], active_size * (active_size + 2) // 2)
+                self.assertEqual(details["outer_target_cells_preserved_per_layer"],
+                                 TARGET_CELLS - active_size * (active_size + 2) // 2)
+                self.assertEqual((self.source.read_bytes(), self.template.read_bytes()), (original, template))
+        # Default modern behavior still accepts its existing opaque role block.
+        self.source.write_bytes(self.source_bytes)
+        self.template.write_bytes(self.target_bytes)
+        default = height.prepare_heights(self.source, self.template)
+        explicit = height.prepare_heights(self.source, self.template, source_profile="sh1de-202")
+        self.assertEqual(default, explicit)
+        self.assertEqual(default[1]["source_version"], 202)
+        self.assertNotIn("source_profile", default[1])
+        self.assertNotIn("source_role", default[1])
+
+    def test_legacy_profile_refuses_other_actual_versions_dimensions_roles_and_profiles(self):
+        legacy = self.source_for_profile()
+        self.refuse(source=legacy)  # No automatic legacy detection.
+        self.refuse(source=legacy, source_profile="sh1de-202")
+        for actual in (154, 202):
+            with self.subTest(actual_version=actual):
+                self.refuse(source=self.source_for_profile(version=actual), source_profile="sh1de-201-height")
+        for profile in (None, True, "legacy", "sh1de-201", "unknown"):
+            with self.subTest(profile=profile):
+                self.refuse(source=legacy, source_profile=profile)
+        for active_size in (160, 200):
+            with self.subTest(active_size=active_size):
+                self.refuse(source=self.source_for_profile(active_size=active_size),
+                            target=self.template_for_size(active_size), active_size=active_size,
+                            source_profile="sh1de-201-height")
+        for active_size, role in ((400, (0, 0)), (400, (3, 0)), (300, (0, 3)), (300, (2, 1)),
+                                  (400, b"short")):
+            with self.subTest(active_size=active_size, role=role):
+                self.refuse(source=self.source_for_profile(active_size=active_size, role=role),
+                            target=self.template_for_size(active_size), active_size=active_size,
+                            source_profile="sh1de-201-height")
+        directory = layout(legacy)["directory_offset"]
+        self.refuse(source=changed(legacy, directory, 4036), source_profile="sh1de-201-height")
+        # A selected profile must not mask a mismatched source raw size or the
+        # independent target header/raw size pair.
+        self.refuse(source=self.source_for_profile(active_size=300), source_profile="sh1de-201-height")
+        self.refuse(source=legacy, target=self.template_for_size(300), source_profile="sh1de-201-height")
+
+    def test_legacy_height_profile_keeps_each_full_plane_crc_and_extent_contract(self):
+        original = self.source_for_profile()
+        options = {"source_profile": "sh1de-201-height"}
+        for target, data, identities in ((False, original, (1005, 1045)),
+                                          (True, self.target_bytes, (3005, 3045))):
+            for identity in identities:
+                row = section(data, identity, target)
+                old_crc = struct.unpack_from("<I", data, row["absolute_offset"] + 8)[0]
+                invalid = changed(data, row["absolute_offset"] + 8, old_crc ^ 1)
+                with self.subTest(target=target, section=identity, failure="crc"):
+                    self.refuse(source=original, target=invalid, **options) if target else self.refuse(source=invalid, **options)
+        for identity in (1005, 1045):
+            values = {1005: self.source_height, 1045: self.source_default}
+            for raw in (False, True):
+                entries = [compressed(section_id, (value[:-1] if section_id == identity else value))
+                           for section_id, value in values.items()]
+                if raw:
+                    entries = [(section_id, 0, len(values[section_id]), values[section_id]) if section_id == identity else entry
+                               for section_id, entry in zip(values, entries)]
+                invalid = self.source_for_profile(height_entries=entries)
+                with self.subTest(section=identity, failure="raw" if raw else "short"):
+                    self.refuse(source=invalid, **options)
+        for identity in (3005, 3045):
+            values = {3005: self.target_height, 3045: self.target_default}
+            values[identity] = values[identity][:-1]
+            invalid, _ = target_fixture(entries=[(1050, 0, struct.pack("<I", 400)),
+                (3005, 1, values[3005]), (3045, 1, values[3045])], sixth=bytes(80) + struct.pack("<I", 400))
+            with self.subTest(section=identity, failure="target-short"):
+                self.refuse(source=original, target=invalid, **options)
+
+    def test_legacy_transfer_changes_only_two_height_sections_and_keeps_false_scope_flags(self):
+        original = self.source_for_profile(active_size=300)
+        template = self.template_for_size(300)
+        self.source.write_bytes(original)
+        self.template.write_bytes(template)
+        receipt = height.transfer_heights(self.source, self.template, self.output, active_size=300,
+                                          source_profile="sh1de-201-height")
+        result = self.output.read_bytes()
+        self.assertEqual((receipt["source_version"], receipt["source_profile"], receipt["source_role"]),
+                         (201, "sh1de-201-height", [3, 1]))
+        self.assertEqual(receipt["map"]["replaced_sections"], [3005, 3045])
+        before, after = layout(template, True), layout(result, True)
+        self.assertEqual(result[:after["directory_offset"]], template[:before["directory_offset"]])
+        self.assertEqual(result[-before["opaque_tail_bytes"]:], template[-before["opaque_tail_bytes"]:])
+        for old, new in zip(before["sections"], after["sections"]):
+            if old["id"] not in (3005, 3045):
+                self.assertEqual(template[old["absolute_offset"]:old["absolute_offset"] + old["stored_bytes"]],
+                                 result[new["absolute_offset"]:new["absolute_offset"] + new["stored_bytes"]])
+        for identity, values, target in ((3005, self.source_height, self.target_height),
+                                         (3045, self.source_default, self.target_default)):
+            self.assertEqual(rewrite.read_section(self.output, identity),
+                             height.embed_height_layer(values, target, active_size=300))
+        for key in ("full_map_converted", "native_loading_verified", "gameplay_verified"):
+            self.assertIs(receipt[key], False)
+        self.assertEqual((self.source.read_bytes(), self.template.read_bytes()), (original, template))
+
+    def test_legacy_profile_preserves_no_overwrite_alias_and_protected_output_rules(self):
+        original = self.source_for_profile()
+        self.source.write_bytes(original)
+        sentinel = b"existing independent map"
+        self.output.write_bytes(sentinel)
+        options = {"source_profile": "sh1de-201-height"}
+        for output in (self.output, self.source, self.template):
+            with self.subTest(output=output.name), self.assertRaises((ValueError, OSError)):
+                height.transfer_heights(self.source, self.template, output, **options)
+        self.assertEqual(self.output.read_bytes(), sentinel)
+        self.assertEqual((self.source.read_bytes(), self.template.read_bytes()), (original, self.target_bytes))
+        self.output.unlink()
+        protected = self.root / "protected"
+        protected.mkdir()
+        self.output = protected / "new.map"
+        self.refuse(source=original, protected_roots=(protected,), **options)
+
+    def test_legacy_profile_refuses_input_mutation_during_encoding_without_restoring_foreign_changes(self):
+        original = self.source_for_profile()
+        encode = height.encode_dcl_runs
+        for changing_source in (True, False):
+            self.source.write_bytes(original)
+            self.template.write_bytes(self.target_bytes)
+            altered = self.source if changing_source else self.template
+            before = altered.read_bytes()
+            def mutate(data, **options):
+                altered.write_bytes(before + b"concurrent change")
+                return encode(data, **options)
+            with self.subTest(source=changing_source), patch.object(height, "encode_dcl_runs", side_effect=mutate):
+                with self.assertRaises((ValueError, OSError)):
+                    height.transfer_heights(self.source, self.template, self.output, source_profile="sh1de-201-height")
+            self.assertFalse(self.output.exists())
+            self.assertEqual(altered.read_bytes(), before + b"concurrent change")
+            stable = self.template if changing_source else self.source
+            self.assertEqual(stable.read_bytes(), self.target_bytes if changing_source else original)
+            self.assertEqual(list(self.root.rglob(".shc-rewrite-*")), [])
+
+
 if __name__ == "__main__":
     unittest.main()
