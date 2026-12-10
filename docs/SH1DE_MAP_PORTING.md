@@ -186,12 +186,16 @@ words and was refused before native replay or output publication. The two
 positive controls and the refusal completed in 18.7 seconds with 233 MiB
 peak job commit.
 
-The converter reconstructs one river cell or a horizontal row of three
-on the qualified flat surface with a sole player-one keep. The native
-editor retains the land flag on eight or twelve neighboring cells that
-Stronghold clears. The replay allows exactly those differences and checks
-the other six fields against the original. Both converted maps survived
-reopening and reached their authored victory objectives in native play.
+The converter reconstructs one river cell, a horizontal row of three, or
+the three-cell bend at `(x,y)`, `(x+1,y)` and `(x+1,y+1)`. The qualified
+surface is flat and has a sole player-one keep. The Crusader editor retains
+the land flag on eight neighboring cells for the single cell and on twelve
+for each three-cell shape. The replay allows exactly those differences
+and checks the other six fields against the original. All three converted
+maps survived reopening and reached their authored victory objectives in
+native play. The bend matched all seven complete terrain arrays in the
+independently authored Crusader control after a fresh reopen. Conversion,
+play and verification took 12.4 seconds with 229 MiB peak job commit.
 
 The 400-tile profile also reconstructs one isolated flat rocky tile with
 a sole player-one keep. Crusader's rocky brush reproduces all seven

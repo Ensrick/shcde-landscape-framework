@@ -1,6 +1,6 @@
 """Portable synthetic RiverPlan checks; no retained maps, native calls or paths.
 
-The numeric rows reproduce the qualified single/horizontal-three observations.
+The numeric rows reproduce the measured single/straight3/bent3 observations.
 Constructor signatures are explicit test metadata, not file authority. Public
 reader cases separately bind generated CRC-verified source/template files.
 """
@@ -50,6 +50,15 @@ PROFILES = {
                255,251,0,0,0,191,255,255,253,252,124,126,127,255,255,255,255,255,255,255,255),
         1037: (0,) * 35,
     },
+    "bent3": {
+        1003: (32768, 32768, 32768, 32768, 32768, 32768, 32768, 0, 0, 0, 0, 32768, 32768, 0, 1048576, 1048576, 0, 32768, 32768, 0, 0, 1048576, 0, 32768, 32768, 32768, 0, 0, 0, 32768, 32768, 32768, 32768, 32768, 32768),
+        1005: (8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 0, 0, 8, 8, 8, 8, 8, 0, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8),
+        1045: (8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8),
+        1006: (0, 0, 0, 0, 0, 0, 0, 8, 8, 8, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        1007: (16, 16, 16, 16, 16, 16, 16, 19, 18, 18, 16, 16, 16, 17, 0, 0, 16, 16, 16, 16, 17, 0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16),
+        1030: (255, 255, 255, 255, 255, 255, 255, 247, 231, 207, 223, 255, 255, 251, 0, 0, 159, 255, 255, 253, 248, 0, 63, 255, 255, 255, 253, 254, 127, 255, 255, 255, 255, 255, 255),
+        1037: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+    },
 }
 NATIVE_LOGIC = {
     "single": (32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,
@@ -58,21 +67,24 @@ NATIVE_LOGIC = {
     "straight3": (32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,
                   32768,32768,1048576,1048576,1048576,32768,32768,32768,32768,32768,32768,32768,32768,32768,
                   32768,32768,32768,32768,32768,32768,32768),
+    "bent3": (32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 1048576, 1048576, 32768, 32768, 32768, 32768, 32768, 1048576, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768),
 }
 
 
 def plan_for(shape, origin=(173, 233), *, source_signature=(1, 2, 3, 4), target_signature=(5, 6, 7, 8)):
-    count = 1 if shape == "single" else 3
-    cells = tuple((origin[0] + i, origin[1], fixture.ordinal(origin[0] + i, origin[1], 400)) for i in range(count))
+    offsets = {"single": ((0, 0),), "straight3": ((0, 0), (1, 0), (2, 0)),
+               "bent3": ((0, 0), (1, 0), (1, 1))}[shape]
+    points = tuple((origin[0] + dx, origin[1] + dy) for dx, dy in offsets)
+    cells = tuple((x, y, fixture.ordinal(x, y, 400)) for x, y in points)
     targets = tuple((x + 200, y + 200, fixture.ordinal(x + 200, y + 200, 800)) for x, y, _ in cells)
-    coordinates = tuple((x, y) for y in range(origin[1] - 2, origin[1] + 3)
-                        for x in range(origin[0] - 2, origin[0] + count + 2))
+    coordinates = tuple(sorted({(x + dx, y + dy) for x, y in points
+                                for dy in range(-2, 3) for dx in range(-2, 3)}, key=lambda p: (p[1], p[0])))
     observations = tuple((identity, width, PROFILES[shape][identity]) for identity, width in FIELDS)
     return river.RiverPlan(source_signature, target_signature, cells, targets, coordinates, observations)
 
 
 def river_test_plan(shape="single", *, source_signature=(1, 2, 3, 4), target_signature=(5, 6, 7, 8)):
-    """Cheap original numeric plan for single/straight3 at the off-keep origin.
+    """Cheap original numeric plan for measured river shapes at the off-keep origin.
 
     No files or game state are consulted; supplied signatures remain explicit
     fixture metadata rather than production authority or readiness.
@@ -178,7 +190,8 @@ class RiverPlanTests(unittest.TestCase):
     def test_both_numeric_shapes_allow_only_the_eight_or_twelve_physical_substitutions(self):
         expected_effects = {
             "single": {1003: 9, 1005: 1, 1045: 0, 1006: 3, 1007: 4, 1030: 9, 1037: 0},
-            "straight3": {1003: 15, 1005: 3, 1045: 0, 1006: 5, 1007: 8, 1030: 15, 1037: 0}}
+            "straight3": {1003: 15, 1005: 3, 1045: 0, 1006: 5, 1007: 8, 1030: 15, 1037: 0},
+            "bent3": {1003: 15, 1005: 3, 1045: 0, 1006: 5, 1007: 8, 1030: 15, 1037: 0}}
         for shape, plan in self.plans.items():
             with self.subTest(shape=shape):
                 self.assertEqual(plan.shape, shape)
@@ -239,6 +252,10 @@ class RiverPlanTests(unittest.TestCase):
                     ((173,233),(174,233),(173,234)), ((173,233),(175,233),(177,233)))
         for points in variants:
             cells = tuple((x, y, fixture.ordinal(x, y, 400)) for x, y in points)
+            # Check classification itself: stale target geometry must not make
+            # an accidentally admitted rotation look like a genuine refusal.
+            with self.subTest(classification=points), self.assertRaises(ValueError):
+                river._shape(cells)
             with self.subTest(points=points), self.assertRaises(ValueError):
                 replace(plan, source_cells=cells)
         with self.assertRaises(ValueError):

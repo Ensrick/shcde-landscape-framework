@@ -304,7 +304,7 @@ class ConvertInvasionTests(unittest.TestCase):
 
 
     def test_river_receipts_and_independent_observations_precede_publication(self):
-        for shape,count in (("single",1),("straight3",3)):
+        for shape,count in (("single",1),("straight3",3),("bent3",3)):
             with self.subTest(shape=shape):
                 output=self.root/("river-"+shape+".map")
                 result=self.convert(river=shape,output=output)

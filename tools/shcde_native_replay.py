@@ -9,7 +9,7 @@ Only v202 source, v236/tag4036 target and scenario/subtype(3,1) qualify.
 Active400 is the default. Explicit active300 supports only a dry player-one keep.
 Supported plans are keep60, optional single woodcutter51 and isolated stonewall25.
 An exact singleton, horizontal straight3 or measured L5 may precede a sole keep60.
-One river center or a horizontal straight3 may precede the same sole keep.
+One river center, horizontal straight3 or the measured bent3 may precede that keep.
 Other water refuses. River normalizes only its qualified nonriver halo logic.
 This worker verifies editor save/reopen, not rendering, gameplay or a complete port.
 """

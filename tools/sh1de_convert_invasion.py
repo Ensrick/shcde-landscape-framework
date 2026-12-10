@@ -168,7 +168,7 @@ def _verify_river_receipt(receipt, river_replay, placement_plan):
     require(isinstance(river_replay, dict) and river_replay.get("kind") == "river14"
             and type(river_replay.get("mapper")) is int and river_replay["mapper"] == 14,
             "Unsupported river witness.")
-    count = {"single": 1, "straight3": 3}.get(river_replay.get("shape"))
+    count = {"single": 1, "straight3": 3, "bent3": 3}.get(river_replay.get("shape"))
     require(count is not None, "Unsupported river shape.")
     for field in ("source", "target"):
         cells = river_replay.get(field)

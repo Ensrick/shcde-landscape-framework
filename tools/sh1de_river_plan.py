@@ -1,4 +1,4 @@
-"""Read-only plans for the measured singleton/horizontal-three river replay.
+"""Read-only plans for measured singleton, straight3 and one bent3 river replay.
 
 Source v202 and target v236 active400 use the existing shared CRC/geometry
 readers. Native replay must reproduce six fields exactly and the qualified
@@ -14,7 +14,8 @@ import sh1de_terrain_transfer as terrain
 _FIELDS = tuple((identity, width) for identity, width, _, _ in common._LAYERS)
 _RIVER = 0x00100000
 _LAND = 0x00008000
-_SHAPES = {((0, 0),): "single", ((0, 0), (1, 0), (2, 0)): "straight3"}
+_SHAPES = {((0, 0),): "single", ((0, 0), (1, 0), (2, 0)): "straight3",
+           ((0, 0), (1, 0), (1, 1)): "bent3"}
 
 
 def _ordered(values):
@@ -34,7 +35,7 @@ def _signature(value):
 
 def _cells(value, size):
     if type(value) is not tuple or not value or len(value) > 3:
-        raise ValueError("Only one river center or the measured horizontal three are admitted.")
+        raise ValueError("Only one river center or a measured three-cell shape is admitted.")
     for item in value:
         if type(item) is not tuple or len(item) != 3 or any(type(v) is not int for v in item):
             raise ValueError("River cells require immutable integer x/y/ordinal triples.")
@@ -52,7 +53,7 @@ def _shape(cells):
     x0, y0, _ = cells[0]
     normalized = tuple((x - x0, y - y0) for x, y, _ in cells)
     if normalized not in _SHAPES:
-        raise ValueError("Only measured single/horizontal-three river shapes are admitted.")
+        raise ValueError("Only measured single, straight3 or bent3 river shapes are admitted.")
     return _SHAPES[normalized]
 
 
@@ -165,7 +166,7 @@ def _observations(layers, cells, size):
 
 
 def prepare_river(source, target):
-    """Prepare only single/horizontal-three, or None if no river is present.
+    """Prepare only single, straight3 or measured bent3, or None if no river is present.
 
     The shared readers require source 202 / target 236, active 400, exact CRC/widths
     for all seven fields and both occupancy layers. Whole-source sea/impassable
@@ -183,7 +184,7 @@ def prepare_river(source, target):
     if not counts["river"]:
         return None
     if counts["river"] not in (1, 3):
-        raise ValueError("Only one river center or the measured horizontal three are admitted.")
+        raise ValueError("Only one river center or a measured three-cell shape is admitted.")
     ss, ts = tuple(physical["source_signature"]), common.maps.signature(target.lstat())
     layers = common._read_source(source, ss)
     source_cells = tuple((*common._coordinates(at), at) for at in physical["sample_ordinals"]["river"])
