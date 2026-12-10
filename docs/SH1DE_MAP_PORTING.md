@@ -44,6 +44,12 @@ individual checks of the events and placements. The census reads headers
 and scenario scalars, so its counts describe admission before event or
 terrain conversion.
 
+An independent managed route census matched 81 installed maps to nine stock
+campaign and siege sequences. Mission85 is the fifth added-economic mission
+and carries an invasion header. The target campaign launcher accepts ordered
+manifests of verified standalone invasions. Every stock sequence still
+contains maps outside those conversion profiles.
+
 ## Check source files
 
 Run the read-only preflight from source against an explicit local maps folder.
@@ -262,9 +268,23 @@ the Crusader representation for the 224 maximum-height tiles. Crusader
 added the land flag at the 132 mapped cells that carried it in Stronghold.
 The next fresh editor load preserved all seven complete terrain grids
 and the template's placement, event and stock data. The 35 river-effect
-visuals retain the template's values in this projection. River and ford
-behavior, original placements and events, and rendered appearance remain
-separate checks for a playable conversion.
+visuals retain the template's values in this projection.
+
+On that exact terrain projection, stock Crusader editor painting and the
+typed River stage produced the same seven complete terrain grids. Both
+recreated the 5,612 original River cells, set the native land flag on 1,176
+adjacent cells and rebuilt 7,228 path values. The matched no-op preserved
+the starting grids. The full comparison took 64.8 seconds and peaked at
+219 MiB of job commit. River and Ford movement still need gameplay controls.
+
+A separate private Mission85 fixture combined the River layer, 503 of its
+520 Ford cells, the nine-record player-one keep, and eight Spearmen at
+their original projected positions. Crusader loaded it at the authored
+October 1352 date, accepted the ordinary granary placement, and advanced
+to November both before and after a fresh gameplay save reload. The save
+preserved all 25 authored starting inventory settings, the keep and
+granary, and the eight unit records. The original active events, other
+placements, remaining Ford cells and appearance still require verification.
 
 ## Convert and verify a native invasion
 
