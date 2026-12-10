@@ -382,9 +382,12 @@ first to 38 verified placements with eight southwestern Archers, then
 to 52 with eleven additional Spearmen and three Pikemen. Both runs
 accepted the granary, resumed through the first plague, and preserved
 the same terrain cells.
-The subsequent 61-unit editor fixture retained all saved positions and
-published the nine new unit records in independent native camera views.
-It still needs its own gameplay check.
+The 61-unit opening also passed the ordinary granary placement and fresh
+reload through the first plague. A separate 62-unit fixture added one
+Archer on his original Ford cell. Its opening save retained all 62
+placements, and both gameplay saves preserved all 504 verified Ford
+cells. The new cell's display value stayed at the native Crusader value
+of 0. Stronghold stores 2 at that cell.
 
 An earlier fixture without marsh combined the River layer, 503 of its
 520 Ford cells, the nine-record player-one keep, and eight Spearmen at
