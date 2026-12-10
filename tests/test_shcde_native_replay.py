@@ -1,7 +1,7 @@
 """Pure replay-boundary tests. No DLL, engine, process or game is loaded."""
 from copy import deepcopy
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import contextmanager, ExitStack, nullcontext
 import json
 import ctypes
 from pathlib import Path
@@ -211,7 +211,7 @@ class SingletonSeaReplayTests(unittest.TestCase):
             candidate=plan();candidate["source_sha256"]="a"*64
             def pin(path,expected=None):
                 return {"path":str(path),"bytes":1,"sha256":expected,"signature":(1,2,3,4) if path==source else (5,6,7,8)}
-            with patch.object(replay,"_native_pin",return_value={}),patch.object(replay,"_pin",side_effect=pin),patch.object(replay.objectives,"_require_invasion"),patch.object(replay.geometry,"_target_size"),patch.object(replay.maps,"inspect_stream",return_value={"directory_version":202}),patch.object(replay,"plan_placements",return_value=candidate),patch.object(replay.terrain,"inspect_physical_terrain",return_value={"unsupported_feature_counts":{"river":0}}),patch.object(replay,"prepare_sea",side_effect=ValueError("unprepared sea")),patch.object(replay,"NativeEditor") as native:
+            with patch.object(replay,"_native_pin",return_value={}),patch.object(replay,"_pin",side_effect=pin),patch.object(replay.objectives,"_require_invasion"),patch.object(replay.geometry,"_target_size"),patch.object(replay.maps,"inspect_stream",return_value={"directory_version":202}),patch.object(replay,"plan_placements",return_value=candidate),patch.object(replay.archers,"source_has_units",return_value=False),patch.object(replay.terrain,"inspect_physical_terrain",return_value={"unsupported_feature_counts":{"river":0}}),patch.object(replay,"prepare_sea",side_effect=ValueError("unprepared sea")),patch.object(replay,"NativeEditor") as native:
                 with self.assertRaisesRegex(ValueError,"unprepared sea"):
                     replay.prepare_replay(game_root=root,source=source,expected_source_sha256="a"*64,
                         staged=staged,expected_staged_sha256="b"*64,working_dir=root/"output")
@@ -363,7 +363,7 @@ class RiverReplayTests(unittest.TestCase):
                 if case=="stale":river=river_test_plan()
                 def pin(path,expected=None):
                     return {"path":str(path),"bytes":1,"sha256":expected,"signature":ss if path==source else ts}
-                with patch.object(replay,"_native_pin",return_value={}),patch.object(replay,"_pin",side_effect=pin),patch.object(replay.objectives,"_require_invasion"),patch.object(replay.geometry,"_target_size"),patch.object(replay.maps,"inspect_stream",return_value={"directory_version":202}),patch.object(replay,"plan_placements",return_value=candidate),patch.object(replay.terrain,"inspect_physical_terrain",return_value={"unsupported_feature_counts":{"river":1}}),patch.object(replay,"prepare_river",return_value=river),patch.object(replay,"prepare_sea") as sea,patch.object(replay.crusader,"read_section",return_value=bytes(4000*812)),patch.object(replay,"_unchanged"),patch.object(replay,"NativeEditor") as native:
+                with patch.object(replay,"_native_pin",return_value={}),patch.object(replay,"_pin",side_effect=pin),patch.object(replay.objectives,"_require_invasion"),patch.object(replay.geometry,"_target_size"),patch.object(replay.maps,"inspect_stream",return_value={"directory_version":202}),patch.object(replay,"plan_placements",return_value=candidate),patch.object(replay.archers,"source_has_units",return_value=False),patch.object(replay.terrain,"inspect_physical_terrain",return_value={"unsupported_feature_counts":{"river":1}}),patch.object(replay,"prepare_river",return_value=river),patch.object(replay,"prepare_sea") as sea,patch.object(replay.crusader,"read_section",return_value=bytes(4000*812)),patch.object(replay,"_unchanged"),patch.object(replay,"NativeEditor") as native:
                     kwargs=dict(game_root=game,source=source,expected_source_sha256="a"*64,staged=staged,expected_staged_sha256="b"*64,working_dir=root/"output")
                     if case=="valid":
                         result=replay.prepare_replay(**kwargs)
@@ -533,3 +533,199 @@ class Active300ReplayTests(unittest.TestCase):
             self.assertEqual(result["verified_keep_platform_cells"], 25)
             self.assertEqual(result["active_size"], 300)
             self.assertFalse(result["gameplay_verified"])
+
+
+class StandingArcherReplayTests(unittest.TestCase):
+    """Exercise production orchestration; native/editor/serialized-map boundaries are doubles."""
+
+    @contextmanager
+    def _context(self, root, step, *, changed_layer=False, bad_index=False):
+        game = root / "game"
+        game.mkdir()
+        native_file = game / "synthetic.dll"
+        native_file.write_bytes(b"original synthetic native pin")
+        source = root / "source.map"
+        base = root / "base.map"
+        source.write_bytes(b"original synthetic source")
+        base.write_bytes(b"original synthetic prepared keep")
+        source_pin = replay._pin(source)
+        base_pin = replay._pin(base)
+        native_pin = replay._pin(native_file)
+        candidate = plan()
+        candidate.update(source_sha256=source_pin["sha256"], source_signature=source_pin["signature"])
+        expected = replay.validate_plan(candidate)
+        unit = replay.archers.StandingArcherPlan(270, 243, "0" * 64,
+            source_signature=source_pin["signature"], source_sha256=source_pin["sha256"])
+        out = root / "owned"
+        events = []
+        words = [0] * 21
+        copied = []
+        editor = Mock()
+        editor.load.side_effect = lambda path: events.append(("load", path))
+        editor.set_mode.side_effect = lambda *args: events.append(("mode", args))
+        editor.set_player.side_effect = lambda player: events.append(("player", player))
+        editor.start_action.side_effect = lambda mapper: events.append(("start", mapper)) or 270
+        editor.action.side_effect = lambda *args: events.append(("action", args)) or -1
+
+        def save(name):
+            events.append(("save", name))
+            # A fresh-view proof must own its data before this next native call.
+            if copied:
+                words[20] = 24
+            path = out / name
+            path.write_bytes(b"synthetic completed output")
+            saved_pin = replay._pin(path)
+            return {key: saved_pin[key] for key in ("path", "bytes", "sha256")}
+
+        editor.save.side_effect = save
+        ticks = SimpleNamespace(log=[], buffers={"data": SimpleNamespace(pointer=words)}, spec={"memory": 21})
+
+        def tick(label, **options):
+            events.append(("tick", label))
+            self.assertEqual(options, {"focus": (470, 443), "unit_view": True})
+            ticks.log.append({"label": label, "focus": [470, 443], "canaries": True})
+            words[:] = [0] * 21
+            for offset, value in ((0, 2), (1, 470), (2, 443), (3, 1), (10, 1), (20, 22)):
+                words[offset] = value
+            return 1
+
+        ticks.run = tick
+        actual_copy = replay.archers.copy_native_archer
+
+        def copy(pointer, count, capacity, actual_unit):
+            events.append(("copy", len(ticks.log)))
+            self.assertIs(pointer, words)
+            self.assertIs(actual_unit, unit)
+            result = actual_copy(pointer, count, capacity, actual_unit)
+            copied.append(True)
+            return result
+
+        def read(path, identity, **unused):
+            value = ("synthetic section " + str(identity)).encode("ascii")
+            if changed_layer and Path(path).parent == out and identity == 1058:
+                return value + b" changed"
+            return value
+
+        def index(path, actual_unit):
+            self.assertIs(actual_unit, unit)
+            if bad_index and Path(path).parent == out:
+                raise ValueError("synthetic saved index disagreement")
+
+        lifetime = []
+        with ExitStack() as stack:
+            patches = (
+                patch.object(replay, "_require_windows_x64"),
+                patch.object(replay, "_native_pin", return_value=native_pin),
+                patch.object(replay.objectives, "_require_invasion"),
+                patch.object(replay.geometry, "_target_size"),
+                patch.object(replay, "plan_placements", return_value=candidate),
+                patch.object(replay.archers, "qualify_source_role", return_value=unit),
+                patch.object(replay.archers, "check_surface"),
+                patch.object(replay.archers, "require_empty_target_units"),
+                patch.object(replay.archers, "check_target_index", side_effect=index),
+                patch.object(replay.archers, "copy_native_archer", side_effect=copy),
+                patch.object(replay.crusader, "read_section", side_effect=read),
+                patch.object(replay, "active_buildings", return_value=expected),
+                patch.object(replay, "_isolated_working_directory", side_effect=lambda path: nullcontext()),
+                patch.object(replay, "_native_lifetime", lifetime),
+            )
+            for item in patches:
+                stack.enter_context(item)
+            constructor = stack.enter_context(patch.object(replay, "NativeEditor", return_value=editor))
+            tick_constructor = stack.enter_context(patch.object(replay, "_Ticks", return_value=ticks))
+            arguments = dict(game_root=game, source=source, expected_source_sha256=source_pin["sha256"],
+                staged=base, expected_staged_sha256=base_pin["sha256"], working_dir=out, step=step)
+            yield SimpleNamespace(arguments=arguments, out=out, events=events, editor=editor, ticks=ticks,
+                constructor=constructor, tick_constructor=tick_constructor, lifetime=lifetime,
+                source=source, base=base)
+
+    def test_fixed_archer_lifetimes_copy_first_view_and_keep_minus_one_non_oracle(self):
+        for step in ("place", "reopen"):
+            with self.subTest(step=step), tempfile.TemporaryDirectory() as temporary:
+                with self._context(Path(temporary).resolve(), step) as context:
+                    result = replay.replay_standing_archer(**context.arguments)
+                    context.constructor.assert_called_once_with(context.arguments["game_root"], context.out)
+                    context.tick_constructor.assert_called_once_with(context.editor)
+                    self.assertEqual(context.lifetime, [context.ticks])
+                    self.assertEqual(result["observation"]["ids"], [1])
+                    self.assertEqual(result["observation"]["final_matching_records"][0][20], 22)
+                    self.assertEqual(json.loads((context.out / "archer-result.json").read_text()), result)
+                    self.assertEqual(result["verified_buildings"], 9)
+                    for key in ("gameplay_verified", "rendering_verified", "full_conversion_verified"):
+                        self.assertIs(result[key], False)
+                    names = [row[0] for row in context.events]
+                    if step == "place":
+                        context.editor.start_action.assert_called_once_with(270)
+                        context.editor.action.assert_called_once_with(270, 470, 443, 0, 1, 0, 0, 3)
+                        self.assertEqual(result["actions"][0]["raw_result"], -1)
+                        self.assertIs(result["actions"][0]["raw_result_is_success_proof"], False)
+                        self.assertEqual([row[1] for row in context.events if row[0] == "tick"],
+                            ["archer-baseline-0", "archer-baseline-1", "archer-first-post-create"])
+                        self.assertLess(names.index("save"), names.index("copy"))
+                    else:
+                        context.editor.start_action.assert_not_called()
+                        context.editor.action.assert_not_called()
+                        self.assertEqual(result["actions"], [])
+                        self.assertEqual([row[1] for row in context.events if row[0] == "tick"], ["archer-first-fresh-view"])
+                        self.assertLess(names.index("copy"), names.index("save"))
+
+    def test_actual_unit_view_keeps_cursor_off_map_and_checks_both_canary_boundaries(self):
+        call = Mock(return_value=0)
+        editor = Mock()
+        editor.bind.return_value = call
+        ticks = replay._Ticks(editor)
+        ticks.run("unit-first", focus=(470, 443), unit_view=True)
+        values = dict(zip(replay._TICK_ORDER, call.call_args.args))
+        self.assertEqual((values["mouseOverX"], values["mouseOverY"]), (-1, -1))
+        self.assertEqual((values["screenCentreTileX"], values["screenCentreTileY"]), (470, 443))
+        self.assertEqual((ticks.tick_limit, len(ticks.log)), (13, 1))
+        with self.assertRaisesRegex(ValueError, "Unit views"):
+            ticks.run("missing-focus", unit_view=True)
+        with self.assertRaisesRegex(ValueError, "Unit views"):
+            ticks.run("nonboolean", focus=(470, 443), unit_view=1)
+        self.assertEqual(call.call_count, 1)
+        data = ticks.buffers["data"]
+        data.storage[0] = 0
+        with self.assertRaisesRegex(ValueError, "prefix"):
+            ticks.run("corrupt-before", focus=(470, 443), unit_view=True)
+        self.assertEqual(call.call_count, 1)
+        data.storage[0] = 0x35
+        def corrupt_during_call(*arguments):
+            data.storage[data.GUARD + data.count] = 0
+            return 0
+        call.side_effect = corrupt_during_call
+        with self.assertRaisesRegex(ValueError, "suffix"):
+            ticks.run("corrupt-after", focus=(470, 443), unit_view=True)
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(len(ticks.log), 1)
+
+    def test_archer_admission_and_output_disagreements_never_publish_success(self):
+        arguments = dict(game_root="unused", source="unused.map", expected_source_sha256="a" * 64,
+            staged="base.map", expected_staged_sha256="b" * 64, working_dir="not-created", step="place")
+        with patch.object(replay, "os", SimpleNamespace(name="posix")), \
+             patch.object(replay, "_native_pin") as pin, patch.object(replay, "NativeEditor") as native:
+            with self.assertRaisesRegex(ValueError, "Windows"):
+                replay.replay_standing_archer(**arguments)
+            pin.assert_not_called()
+            native.assert_not_called()
+        for changed in ({"step": "other"}, {"active_size": 300}, {"active_size": True}):
+            with self.subTest(changed=changed), patch.object(replay, "_require_windows_x64"), \
+                 patch.object(replay, "_native_pin") as pin, patch.object(replay, "NativeEditor") as native:
+                with self.assertRaisesRegex(ValueError, "explicit active400"):
+                    replay.replay_standing_archer(**dict(arguments, **changed))
+                pin.assert_not_called()
+                native.assert_not_called()
+        with tempfile.TemporaryDirectory() as temporary:
+            with self._context(Path(temporary).resolve(), "place") as context, \
+                 patch.object(replay.maps, "inspect_stream", return_value={"directory_version": 202}), \
+                 patch.object(replay.archers, "source_has_units", return_value=True):
+                with self.assertRaisesRegex(ValueError, "Keep-only replay refuses"):
+                    replay.prepare_replay(**{key: value for key, value in context.arguments.items() if key != "step"})
+                context.constructor.assert_not_called()
+                self.assertFalse(context.out.exists())
+        for changed in ({"changed_layer": True}, {"bad_index": True}):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as temporary:
+                with self._context(Path(temporary).resolve(), "place", **changed) as context:
+                    with self.assertRaisesRegex(ValueError, "static placement layers|saved index disagreement"):
+                        replay.replay_standing_archer(**context.arguments)
+                    self.assertFalse((context.out / "archer-result.json").exists())

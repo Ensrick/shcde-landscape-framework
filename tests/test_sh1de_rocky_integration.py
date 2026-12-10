@@ -116,6 +116,7 @@ class RockyIntegrationTests(unittest.TestCase):
             with ExitStack() as stack:
                 for owner, name, value in ((replay, "_native_pin", {}), (replay, "plan_placements", candidate),
                         (replay.maps, "inspect_stream", {"directory_version": 202}),
+                        (replay.archers, "source_has_units", False),
                         (replay.terrain, "inspect_physical_terrain", {"unsupported_feature_counts": {"river": 0, "impassable_bit_0x80": 1}}),
                         (replay, "prepare_rocky", rock), (replay.crusader, "read_section", bytes(4000 * 812))):
                     stack.enter_context(patch.object(owner, name, return_value=value))

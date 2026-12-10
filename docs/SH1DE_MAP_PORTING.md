@@ -284,6 +284,17 @@ the placements, saves, reopens and verifies the result. The JSON receipt
 binds the source, template, DLL and output. Run conversions inside a bounded
 job that includes the child process. The worker times out after 60 seconds.
 
+The 400-tile converter also reconstructs one initial player-one Archer on
+an audited dry January 1066 invasion with a sole player-one keep and an
+ordinary gold objective. It verifies the source unit and its clear 17-by-17
+site, then uses the stock Crusader editor to place the Archer. A separate
+editor process reopens the map and verifies the unit before publication.
+Standalone staging still refuses units. Multiple units, other troop types,
+and orders outside the verified standing state require further controls.
+The resulting scenario retained the Archer after a gameplay save and fresh
+reload and reached victory from both sessions. Conversion and verification
+took 18.2 seconds with 231 MiB peak job commit.
+
 The Windows acceptance run converted five authored SH1:DE maps covering
 painted terrain and height, an isolated sea cell, a woodcutter, an isolated
 stonewall and a defeat control. The Crusader simulation reached the expected

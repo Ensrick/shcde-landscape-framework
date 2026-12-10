@@ -44,6 +44,7 @@ from sh1de_map_payload import SectionReader
 from sh1de_sea_plan import _coordinates as _source_coordinates
 from sh1de_output_paths import checked_output
 import shcde_map_rewrite as crusader
+import sh1de_archer_plan as archers
 
 NATIVE_SHA256 = "fbcb93195fc7efca9bdac5204852efdd76f9818f59a6711750d77c9cef2831e2"
 NATIVE_BYTES = 3451392
@@ -154,7 +155,8 @@ def active_buildings(data):
     return rows
 
 
-def prepare_replay(*,game_root,source,expected_source_sha256,staged,expected_staged_sha256,working_dir,active_size=400):
+def prepare_replay(*,game_root,source,expected_source_sha256,staged,expected_staged_sha256,working_dir,active_size=400,
+                   defer_standing_archer=False):
     """Read/validate exact inputs only; no directory creation or native load."""
     _require_active_size(active_size)
     size_options = {"active_size": active_size} if active_size != 400 else {}
@@ -177,6 +179,13 @@ def prepare_replay(*,game_root,source,expected_source_sha256,staged,expected_sta
     plan=plan_placements(source, **size_options)
     need(plan["source_sha256"]==expected_source_sha256, "Source changed during plan preparation")
     expected=validate_plan(plan, **size_options)
+    need(type(defer_standing_archer) is bool,"Expected the fixed Archer deferral policy")
+    has_units=archers.source_has_units(source)
+    need(has_units==defer_standing_archer,
+         "Keep-only replay refuses source units unless the full converter explicitly owns their later Archer phases")
+    deferred=None
+    if defer_standing_archer:
+        deferred=archers.prepare_archer(source,staged,plan,active_size=active_size)
     # Recompute the source terrain plan against the exact staged reset rather
     # than trusting a receipt or accepting an arbitrary water bypass flag.
     physical=terrain.inspect_physical_terrain(source, **size_options)
@@ -224,6 +233,8 @@ def prepare_replay(*,game_root,source,expected_source_sha256,staged,expected_sta
         result["river"]=river
     if rocky is not None:
         result["rocky"]=rocky
+    if deferred is not None:
+        result["deferred_archer"]=deferred
     return result
 
 
@@ -359,7 +370,9 @@ class _Ticks:
         self.log = []
         self.started = time.monotonic()
 
-    def run(self, label, *, focus=None):
+    def run(self, label, *, focus=None, unit_view=False):
+        need(type(unit_view) is bool and (not unit_view or (focus is not None and self.active_size==400)),
+             "Unit views require the fixed active400 focused camera")
         need(len(self.log) < self.tick_limit and time.monotonic() - self.started < 25, "Diagnostic tick budget exceeded")
         for buffer in self.buffers.values():
             buffer.check()
@@ -413,6 +426,10 @@ class _Ticks:
             values.update(screenCentrePosX=2*col, screenCentrePosY=300-row,
                           scrBoundsLeft=max(1, col-6), scrBoundsRight=min(150, col+6),
                           scrBoundsTop=max(1, row-17), scrBoundsBottom=min(300, row+70))
+        if unit_view:
+            # Stock Archer controls used an off-map cursor independently of
+            # their focused camera. Do not let hover change the unit view.
+            values.update(mouseOverX=-1,mouseOverY=-1)
         need(set(values) == set(self.spec["order"]), "Unexpected tick operand")
         count = int(self.call(*(values[name] for name in self.spec["order"])))
         for buffer in self.buffers.values():
@@ -658,7 +675,8 @@ def _require_windows_x64():
     need(os.name=="nt" and sizeof(c_void_p)==8, "Native replay requires an isolated Windows x64 worker")
 
 
-def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expected_staged_sha256,working_dir,active_size=400):
+def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expected_staged_sha256,working_dir,active_size=400,
+                           defer_standing_archer=False):
     """Replay exact admitted files in one caller-owned isolated process.
 
     Hashes come from the existing stage receipt. working_dir must not exist and
@@ -668,11 +686,13 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
     memory/CPU/deadline containment before this call and retire the process after it.
     """
     _require_active_size(active_size)
+    need(type(defer_standing_archer) is bool,"Expected the fixed Archer deferral policy")
     size_options = {"active_size": active_size} if active_size != 400 else {}
     _require_windows_x64()
     game_root=maps.plain(Path(game_root))
     prepared=prepare_replay(game_root=game_root,source=source,expected_source_sha256=expected_source_sha256,
-        staged=staged,expected_staged_sha256=expected_staged_sha256,working_dir=working_dir, **size_options)
+        staged=staged,expected_staged_sha256=expected_staged_sha256,working_dir=working_dir,
+        **size_options,**({"defer_standing_archer":True} if defer_standing_archer else {}))
     out=prepared["working_dir"];out.mkdir()
     staged=Path(prepared["staged"]["path"]);plan=prepared["plan"];sea=prepared["sea"];river=prepared.get("river")
     rocky=prepared.get("rocky")
@@ -748,6 +768,9 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
                       river_replay=river.as_dict())
     if rocky is not None:
         result.update(recognized_rocky_cells=1,verified_rocky_neighborhoods=1,rocky_replay=rocky.as_dict())
+    if defer_standing_archer:
+        need(isinstance(prepared.get("deferred_archer"),archers.StandingArcherPlan),"Missing typed deferred Archer plan")
+        result.update(standing_archer_deferred=True,units_replayed=False)
     # A dedicated fresh receipt avoids parsing native stdout as JSON. The outer
     # controller must accept only this complete success record and rehash outputs.
     draft=out/(".result-"+uuid.uuid4().hex+".tmp")
@@ -762,6 +785,89 @@ def replay_staged_invasion(*,game_root,source,expected_source_sha256,staged,expe
     return result
 
 
+def replay_standing_archer(*,game_root,source,expected_source_sha256,staged,expected_staged_sha256,
+                           working_dir,step,active_size=400):
+    """One fixed placement or independent fresh-view lifetime after keep replay.
+
+    Separate externally contained CLI children preserve the measured stock
+    cadence: settled full keep -> one release/save -> first borrowed unit tick;
+    then a fresh native lifetime loads that save without any creation action.
+    Camera updates are deltas, so no same-context camera switch is a snapshot.
+    The parent waits for both children and verifies their bytes before publishing.
+    """
+    _require_windows_x64()
+    need(type(active_size) is int and active_size==400 and step in ("place","reopen"),
+         "Only the explicit active400 standing-Archer steps qualify")
+    native=_native_pin(game_root)
+    source_pin=_pin(Path(source),expected_source_sha256)
+    base_pin=_pin(Path(staged),expected_staged_sha256)
+    source=Path(source_pin["path"]);base=Path(base_pin["path"])
+    need(source.suffix.casefold()==base.suffix.casefold()==".map","Archer replay requires separate map files")
+    objectives._require_invasion(base,base_pin["signature"])
+    geometry._target_size(base,base_pin["signature"])
+    buildings=plan_placements(source)
+    expected=validate_plan(buildings)
+    unit=archers.qualify_source_role(source,buildings)
+    need(unit.source_sha256==expected_source_sha256 and unit.source_signature==source_pin["signature"],
+         "Archer source changed during preparation")
+    need(active_buildings(crusader.read_section(base,4013))==expected,"Archer input lacks the exact source-derived keep")
+    archers.check_surface(base,unit)
+    if step=="place":
+        archers.require_empty_target_units(base)
+    else:
+        archers.check_target_index(base,unit)
+    protected={key:crusader.read_section(base,key,max_section_bytes=geometry.TARGET_CELLS*2)
+               for key in (1056,1057,1058,1062,1063,3005,3045,3037,3012)}
+    out=checked_output(working_dir,(Path(game_root),source,base))
+    need(not out.exists() and out.parent.is_dir(),"Use a fresh owned Archer context")
+    for pin in (native,source_pin,base_pin):_unchanged(pin)
+    out.mkdir()
+    operation=unit.native_operation(); xy=(unit.target_x,unit.target_y)
+    actions=[]
+    with _isolated_working_directory(out):
+        editor=NativeEditor(game_root,out)
+        editor.load(base);editor.set_mode(14,10);editor.set_player(1)
+        ticks=_Ticks(editor);_native_lifetime.append(ticks)
+        if step=="place":
+            # These two baseline ticks match the stock author control. Serialized
+            # table checks above prove absence; empty deltas are not that proof.
+            ticks.run("archer-baseline-0",focus=xy,unit_view=True)
+            ticks.run("archer-baseline-1",focus=xy,unit_view=True)
+            started=int(editor.start_action(270))
+            need(started>=0,"Native stock Archer mapper selection refused")
+            arguments=[270,*xy,0,1,0,0,3]
+            raw=int(editor.action(*arguments))
+            actions.append({"arguments":arguments,"start_result":started,"raw_result":raw,
+                            "raw_result_is_success_proof":False})
+            saved=editor.save("converted.map")
+            count=ticks.run("archer-first-post-create",focus=xy,unit_view=True)
+        else:
+            # Copy the first native view before another RunTick borrows this data.
+            count=ticks.run("archer-first-fresh-view",focus=xy,unit_view=True)
+        observation=archers.copy_native_archer(ticks.buffers["data"].pointer,count,ticks.spec["memory"],unit)
+        if step=="reopen":
+            saved=editor.save("reopened.map")
+        path=Path(saved["path"])
+        archers.check_target_index(path,unit)
+        need(active_buildings(crusader.read_section(path,4013))==expected,"Archer replay changed keep identities")
+        for key,data in protected.items():
+            need(crusader.read_section(path,key,max_section_bytes=geometry.TARGET_CELLS*2)==data,
+                 "Archer replay changed prepared settings/objectives/static placement layers")
+        for pin in (native,source_pin,base_pin):_unchanged(pin)
+    result={"schema":"standing-archer-native-replay/1","step":step,"native_replay_verified":True,
+            "archer_editor_view_verified":True,"producer_pid":os.getpid(),"source_sha256":expected_source_sha256,
+            "input_sha256":expected_staged_sha256,"native_sha256":NATIVE_SHA256,
+            "archer_plan":unit.as_dict(),"saved":saved,"actions":actions,"observation":observation,
+            "ticks":ticks.log,"verified_buildings":sum(expected.values()),"inputs_unchanged":True,
+            "requires_process_retirement":True,"gameplay_verified":False,"rendering_verified":False,
+            "full_conversion_verified":False}
+    encoded=(json.dumps(result,indent=2)+"\n").encode("utf8")
+    need(len(encoded)<=64*1024,"Archer receipt exceeds its fixed bound")
+    with (out/"archer-result.json").open("xb") as stream:
+        stream.write(encoded);stream.flush();os.fsync(stream.fileno())
+    return result
+
+
 def main(argv=None):
     import argparse
     parser=argparse.ArgumentParser(description=__doc__)
@@ -769,10 +875,16 @@ def main(argv=None):
         parser.add_argument("--"+flag,type=Path,required=True)
     parser.add_argument("--source-sha256",required=True);parser.add_argument("--staged-sha256",required=True)
     parser.add_argument("--active-size",type=int,choices=(300,400),default=400)
+    roles=parser.add_mutually_exclusive_group()
+    roles.add_argument("--archer-step",choices=("place","reopen"))
+    roles.add_argument("--defer-standing-archer",action="store_true")
     args=parser.parse_args(argv)
     try:
-        result=replay_staged_invasion(game_root=args.game_root,source=args.source,expected_source_sha256=args.source_sha256,
-            staged=args.staged,expected_staged_sha256=args.staged_sha256,working_dir=args.working_dir,active_size=args.active_size)
+        replay=replay_staged_invasion if args.archer_step is None else replay_standing_archer
+        options=({"defer_standing_archer":True} if args.defer_standing_archer else {}) if args.archer_step is None else {"step":args.archer_step}
+        result=replay(game_root=args.game_root,source=args.source,expected_source_sha256=args.source_sha256,
+            staged=args.staged,expected_staged_sha256=args.staged_sha256,working_dir=args.working_dir,
+            active_size=args.active_size,**options)
     except (ValueError,OSError,RuntimeError) as error:
         print(json.dumps({"native_replay_verified":False,"error":str(error),"requires_process_retirement":True}),file=sys.stderr)
         return 1

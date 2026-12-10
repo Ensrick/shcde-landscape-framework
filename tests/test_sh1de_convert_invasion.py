@@ -70,8 +70,9 @@ class ConvertInvasionTests(unittest.TestCase):
         self.template.write_bytes(b"synthetic clean template")
         self.source_hash = digest(self.source.read_bytes())
 
-    def stage(self, source, template, output, *, protected_roots, sea=False, river=False):
+    def stage(self, source, template, output, *, protected_roots, _allow_standing_archer, sea=False, river=False):
         self.assertEqual((source, template), (self.source, self.template))
+        self.assertIs(_allow_standing_archer, True)
         output.write_bytes(self.staged_bytes)
         operation = dict(mapper=60, player=1, native_x=399, native_y=399, brush_size=1,
                          in_game_not_editor=False, constructing_only=False, mouse_states=[1, 2, 2, 3],
@@ -335,6 +336,120 @@ class ConvertInvasionTests(unittest.TestCase):
         bad=deepcopy(river_test_plan("single").as_dict());bad["shape"]="L5"
         with self.assertRaisesRegex(ValueError,"Unsupported river shape"):
             convert._verify_river_receipt({},bad,{"native_operations":[{"mapper":60}]})
+
+    def archer_controller(self, *, detected=True, failure=None):
+        """Execute the real controller with explicit native-child boundaries.
+
+        The existing base-map receipt verifier and final atomic publisher stay
+        real. Archer child execution/verification are controlled seams here;
+        their actual record/action contracts have separate native-worker tests.
+        """
+        events = []
+        unit = convert.archers.StandingArcherPlan(270, 243, "a" * 64)
+        real_base_verifier = convert._verify_replay
+        real_publish = convert._publish
+        final_bytes = self.reopened_bytes + b"controlled fresh archer bytes"
+
+        def stage(source, template, output, *, protected_roots, **options):
+            # The stage owns the single CRC-backed classification pass. The
+            # controller branches on its actual receipt rather than rescanning.
+            self.assertEqual(options, {"_allow_standing_archer": True})
+            events.append("stage")
+            result = self.stage(source, template, output, protected_roots=protected_roots,
+                                _allow_standing_archer=True)
+            if detected:
+                result["archer_replay"] = unit.as_dict()
+            return result
+
+        def worker(game, source, base, working, **options):
+            role = options.get("archer_step", "keep")
+            self.assertFalse(self.output.exists())
+            events.append("run-" + role)
+            if role == "keep":
+                self.assertEqual(options, {"defer_standing_archer": True} if detected else {})
+                self.worker(game, source, base, working, case="good")
+                receipt_path = working / "replay-result.json"
+                receipt = json.loads(receipt_path.read_text(encoding="utf8"))
+                if detected and failure != "base-deferral":
+                    receipt.update(standing_archer_deferred=True, units_replayed=False)
+                receipt_path.write_text(json.dumps(receipt), encoding="utf8")
+            else:
+                self.assertEqual(options, {"archer_step": role})
+                self.assertEqual(events[-2], "verify-base" if role == "place" else "verify-place")
+                self.assertFalse(working.exists())
+                working.mkdir()
+                leaf = "converted.map" if role == "place" else "reopened.map"
+                contents = self.reopened_bytes + b"controlled placed archer bytes" if role == "place" else final_bytes
+                (working / leaf).write_bytes(contents)
+            events.append("returned-" + role)
+
+        def verify_base(*args, **options):
+            self.assertEqual(events[-1], "returned-keep")
+            self.assertEqual(options.get("deferred_archer", False), detected)
+            value = real_base_verifier(*args, **options)
+            events.append("verify-base")
+            return value
+
+        def verify_archer(working, source, base, placement, step):
+            self.assertEqual(events[-1], "returned-" + step)
+            self.assertEqual(source.path, self.source)
+            self.assertEqual(placement["source_sha256"], self.source_hash)
+            self.assertEqual(base.path.parent.name, "replay" if step == "place" else "archer-place")
+            if failure == step:
+                raise ValueError("controlled Archer " + step + " refusal")
+            leaf = "converted.map" if step == "place" else "reopened.map"
+            saved = convert._MapPin.read(working / leaf)
+            source.require_unchanged()
+            base.require_unchanged()
+            events.append("verify-" + step)
+            return saved, {"step": step, "controlled_native_boundary": True}
+
+        def publish(*args):
+            self.assertEqual(events[-1], "verify-reopen" if detected else "verify-base")
+            events.append("publish")
+            return real_publish(*args)
+
+        with patch.object(convert, "_require_windows"), \
+             patch.object(convert.archers, "prepare_archer", return_value=unit,
+                          side_effect=ValueError("controlled Archer eligibility refusal") if failure == "eligibility" else None), \
+             patch.object(convert.archers, "read_source", return_value=unit), \
+             patch.object(convert, "stage_invasion", side_effect=stage), \
+             patch.object(convert, "_run_worker", side_effect=worker), \
+             patch.object(convert, "_verify_replay", side_effect=verify_base), \
+             patch.object(convert, "_verify_archer_replay", side_effect=verify_archer) as archer_verify, \
+             patch.object(convert, "_publish", side_effect=publish):
+            result = convert.convert_invasion(self.source, self.template, self.output,
+                                             game_root=self.game, scratch_dir=self.scratch)
+            self.assertEqual(archer_verify.call_count, 2 if detected else 0)
+        return result, events, final_bytes
+
+    def test_auto_archer_detection_runs_and_verifies_each_fresh_child_before_publish(self):
+        result, events, expected = self.archer_controller()
+        self.assertEqual(events, ["stage", "run-keep", "returned-keep", "verify-base",
+                                  "run-place", "returned-place", "verify-place",
+                                  "run-reopen", "returned-reopen", "verify-reopen", "publish"])
+        self.assertEqual(self.output.read_bytes(), expected)
+        self.assertEqual(result["map"]["output_sha256"], digest(expected))
+        self.assertTrue(result["archer_replay"]["editor_verified"])
+        self.assertFalse(result["archer_replay"]["gameplay_verified"])
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_auto_empty_source_preserves_one_base_child_without_archer_role(self):
+        result, events, _ = self.archer_controller(detected=False)
+        self.assertEqual(events, ["stage", "run-keep", "returned-keep", "verify-base", "publish"])
+        self.assertNotIn("archer_replay", result)
+        self.assertEqual(self.output.read_bytes(), self.reopened_bytes)
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_auto_archer_eligibility_deferral_or_child_verification_failure_cannot_publish(self):
+        for failure, reason in (("eligibility", "eligibility refusal"),
+                                ("base-deferral", "explicitly defer Archer"),
+                                ("place", "Archer place refusal"),
+                                ("reopen", "Archer reopen refusal")):
+            with self.subTest(failure=failure), self.assertRaisesRegex(ValueError, reason):
+                self.archer_controller(failure=failure)
+            self.assertFalse(self.output.exists())
+            self.assertEqual(list(self.scratch.iterdir()), [])
 
 
 class Active300PublicationTests(unittest.TestCase):

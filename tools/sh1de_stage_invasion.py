@@ -23,6 +23,7 @@ from sh1de_river_plan import prepare_river
 from sh1de_rocky_plan import prepare_rocky
 import sh1de_terrain_transfer as terrain
 import shcde_map_rewrite as crusader
+from sh1de_archer_plan import prepare_archer
 
 
 def _require_empty_source_unit_tables(source, source_signature):
@@ -87,7 +88,7 @@ def _stage_stonewall_surface(template, heights, visual_types, placement_plan):
     return resets
 
 
-def stage_invasion(source, template, output, *, protected_roots=(), active_size=400):
+def stage_invasion(source, template, output, *, protected_roots=(), active_size=400, _allow_standing_archer=False):
     """Publish one new intermediate map for a separately validated native replay.
 
     Inputs must stay fixed through preparation and writing. No live-game
@@ -96,6 +97,8 @@ def stage_invasion(source, template, output, *, protected_roots=(), active_size=
     """
     if type(active_size) is not int or active_size not in (300, 400):
         raise ValueError("Invasion conversion supports only active sizes 300 and 400.")
+    if type(_allow_standing_archer) is not bool:
+        raise ValueError("Select the explicit standing-Archer role with a boolean.")
     size_options = {"active_size": active_size} if active_size != 400 else {}
     source = maps.plain(Path(source))
     template = maps.plain(Path(template))
@@ -140,12 +143,22 @@ def stage_invasion(source, template, output, *, protected_roots=(), active_size=
     if rocky is not None and [op["mapper"] for op in entities["native_operations"]] != [60]:
         raise ValueError("Rocky replay is qualified only with the player-one keep placement.")
 
-    _require_empty_source_unit_tables(source, tuple(entities["source_signature"]))
+    archer = None
+    if _allow_standing_archer:
+        # Full conversion owns both later unit workers. Empty ordinary maps get
+        # only one complete table scan; a positive result is not unit admission.
+        from sh1de_archer_plan import source_has_units
+        if source_has_units(source):
+            archer = prepare_archer(source, template, entities, active_size=active_size)
+    else:
+        _require_empty_source_unit_tables(source, tuple(entities["source_signature"]))
     heights, height_info, source_signature, target_signature = height.prepare_heights(source, template, **size_options)
     land, land_info = terrain.prepare_terrain(source, template, **size_options)
     events, event_info, event_source, event_target = objectives.prepare_objectives(
         source, template, include_starting_gold=True, preserve_start_date=True,
         require_matching_starting_goods=True)
+    if archer is not None and "dated_timeline" in event_info:
+        raise ValueError("Standing-Archer replay does not admit the dated-timeline composition.")
     if "dated_timeline" in event_info and (
             active_size != 400 or not physical["admitted"]
             or [op["mapper"] for op in entities["native_operations"]] != [60]):
@@ -209,6 +222,8 @@ def stage_invasion(source, template, output, *, protected_roots=(), active_size=
         result["river_replay"] = river.as_dict()
     if rocky is not None:
         result["rocky_replay"] = rocky.as_dict()
+    if archer is not None:
+        result["archer_replay"] = archer.as_dict()
     return result
 
 
@@ -227,7 +242,8 @@ def main(argv=None):
         roots = [Path(path) for path in games.get("sh1de", ())]
         for path in games.get("shcde", ()):
             roots.extend(protected_roots(shc_root=Path(path)))
-        receipt = stage_invasion(args.source, args.template, args.output, protected_roots=roots, active_size=args.active_size)
+        receipt = stage_invasion(args.source, args.template, args.output, protected_roots=roots,
+                                 active_size=args.active_size)
     except (ValueError, OSError) as error:
         print(json.dumps({"error": str(error), "output_written": False}))
         return 1

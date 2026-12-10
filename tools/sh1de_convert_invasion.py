@@ -28,6 +28,7 @@ from sh1de_output_paths import checked_output, protected_roots as installation_r
 from sh1de_stage_invasion import stage_invasion
 import shcde_map_rewrite as crusader
 import shcde_native_replay as native
+import sh1de_archer_plan as archers
 
 
 REPLAY_TIMEOUT_SECONDS = 60
@@ -71,7 +72,7 @@ def _require_windows():
             "Native invasion conversion requires Windows x64 Python.")
 
 
-def _run_worker(game_root, source, staged, working_dir, *, active_size=400):
+def _run_worker(game_root, source, staged, working_dir, *, active_size=400, archer_step=None, defer_standing_archer=False):
     worker = Path(__file__).resolve().with_name("shcde_native_replay.py")
     command = [sys.executable, "-I", "-B", str(worker),
                "--game-root", str(game_root), "--source", str(source.path), "--source-sha256", source.sha256,
@@ -79,10 +80,16 @@ def _run_worker(game_root, source, staged, working_dir, *, active_size=400):
     native._require_active_size(active_size)
     if active_size != 400:
         command.extend(("--active-size", str(active_size)))
+    if archer_step is not None:
+        require(archer_step in ("place","reopen") and active_size==400,"Unsupported Archer worker role.")
+        command.extend(("--archer-step",archer_step))
+    if defer_standing_archer:
+        require(archer_step is None and active_size==400,"Archer deferral cannot mix native roles.")
+        command.append("--defer-standing-archer")
     windows = os.environ.get("SystemRoot", r"C:\Windows")
     environment = {"SystemRoot": windows, "PATH": str(Path(windows) / "System32"),
                    "TEMP": str(working_dir.parent), "TMP": str(working_dir.parent)}
-    diagnostics = working_dir.parent / "worker-error.txt"
+    diagnostics = working_dir.parent / ("worker-error.txt" if archer_step is None else "worker-error-archer-"+archer_step+".txt")
     try:
         with diagnostics.open("xb") as error_log:
             result = subprocess.run(command, cwd=working_dir.parent, env=environment,
@@ -252,7 +259,8 @@ def _verify_rocky_receipt(receipt, rocky_replay, placement_plan):
             "Worker rocky replay lacks its qualified focused ticks.")
 
 
-def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=None, river_replay=None, rocky_replay=None, active_size=400):
+def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=None, river_replay=None, rocky_replay=None, active_size=400,
+                   deferred_archer=False):
     native._require_active_size(active_size)
     size_options = {"active_size": active_size} if active_size != 400 else {}
     require(active_size != 300 or (sea_replay is None and river_replay is None and rocky_replay is None), "Active-300 publication requires dry terrain.")
@@ -264,6 +272,11 @@ def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=No
         encoded = stream.read(_MAX_RECEIPT_BYTES + 1)
     require(0 < len(encoded) <= _MAX_RECEIPT_BYTES, "Missing or oversized worker receipt.")
     receipt = json.loads(encoded)
+    if deferred_archer:
+        require(receipt.get("standing_archer_deferred") is True and receipt.get("units_replayed") is False,
+                "Keep replay did not explicitly defer Archer reconstruction.")
+    else:
+        require(receipt.get("standing_archer_deferred",False) is False,"Unsolicited deferred Archer role.")
     require(isinstance(receipt, dict) and receipt.get("native_replay_verified") is True
             and receipt.get("inputs_unchanged") is True
             and receipt.get("requires_process_retirement") is True
@@ -367,6 +380,68 @@ def _verify_replay(working_dir, source, staged, placement_plan, *, sea_replay=No
     return reopened, receipt
 
 
+def _verify_archer_replay(working_dir, source, base, placement_plan, step):
+    """Rebind source, exact actions and native view after each child has exited."""
+    require(step in ("place","reopen"),"Unsupported Archer result role.")
+    path=maps.plain(working_dir/"archer-result.json")
+    require(stat.S_ISREG(path.lstat().st_mode) and 0<path.stat().st_size<=_MAX_RECEIPT_BYTES,
+            "Missing or oversized Archer receipt.")
+    receipt=json.loads(path.read_bytes())
+    unit=archers.qualify_source_role(source.path,placement_plan)
+    require(isinstance(receipt,dict) and receipt.get("schema")=="standing-archer-native-replay/1"
+            and receipt.get("step")==step and receipt.get("native_replay_verified") is True
+            and receipt.get("archer_editor_view_verified") is True and receipt.get("inputs_unchanged") is True
+            and receipt.get("requires_process_retirement") is True
+            and receipt.get("source_sha256")==source.sha256 and receipt.get("input_sha256")==base.sha256
+            and receipt.get("native_sha256")==native.NATIVE_SHA256
+            and json.dumps(receipt.get("archer_plan"),sort_keys=True)==json.dumps(unit.as_dict(),sort_keys=True),
+            "Archer receipt does not bind the exact source and retired child role.")
+    for field in ("gameplay_verified","rendering_verified","full_conversion_verified"):
+        require(receipt.get(field) is False,"Archer worker claims unsupported verification scope.")
+    actions=receipt.get("actions")
+    if step=="place":
+        require(isinstance(actions,list) and len(actions)==1 and isinstance(actions[0],dict),
+                "Archer replay requires exactly one primitive action.")
+        action=actions[0]
+        require(action.get("arguments")==[270,unit.target_x,unit.target_y,0,1,0,0,3]
+                and all(type(v) is int for v in action["arguments"])
+                and type(action.get("start_result")) is int and action["start_result"]>=0
+                and type(action.get("raw_result")) is int and action.get("raw_result_is_success_proof") is False,
+                "Archer action differs from the source-derived stock release.")
+    else:
+        require(actions==[],"Fresh Archer verification must not create another unit.")
+    observation=receipt.get("observation")
+    require(isinstance(observation,dict) and isinstance(observation.get("records"),list)
+            and 0<len(observation["records"])<=64,"Archer receipt lacks bounded native records.")
+    rows=observation["records"]
+    require(all(isinstance(row,list) and len(row)==21
+                and all(type(v) is int and -32768<=v<=32767 for v in row) for row in rows),
+            "Archer native record framing differs.")
+    words=[v for row in rows for v in row]
+    require(archers.copy_native_archer(words,len(rows),len(words),unit)==observation,
+            "Archer native update/delete proof differs from its saved observation.")
+    ticks=receipt.get("ticks")
+    labels=(["archer-baseline-0","archer-baseline-1","archer-first-post-create"] if step=="place"
+            else ["archer-first-fresh-view"])
+    require(isinstance(ticks,list) and len(ticks)==len(labels)
+            and all(isinstance(row,dict) and row.get("canaries") is True
+                    and row.get("focus")==[unit.target_x,unit.target_y] for row in ticks)
+            and [row.get("label") for row in ticks]==labels,"Archer native tick cadence differs.")
+    leaf="converted.map" if step=="place" else "reopened.map"
+    saved=_verified_output(receipt.get("saved"),working_dir/leaf)
+    archers.check_target_index(saved.path,unit)
+    expected=native.validate_plan(placement_plan)
+    require(native.active_buildings(crusader.read_section(saved.path,4013))==expected
+            and type(receipt.get("verified_buildings")) is int
+            and receipt["verified_buildings"]==sum(expected.values()),"Archer output changed the source-derived keep.")
+    for identity in (*_PRESERVED_SECTIONS,3005,3045,3012):
+        require(crusader.read_section(saved.path,identity,max_section_bytes=geometry.TARGET_CELLS*2)
+                ==crusader.read_section(base.path,identity,max_section_bytes=geometry.TARGET_CELLS*2),
+                "Archer output changed prepared source metadata, terrain or building references.")
+    source.require_unchanged();base.require_unchanged()
+    return saved,receipt
+
+
 def _require_output_parent(output, roots, parent_identity):
     checked_output(output, roots)
     parent = maps.plain(output.parent).lstat()
@@ -422,6 +497,9 @@ def convert_invasion(source, template, output, *, game_root, scratch_dir, protec
     protected = (*protected_roots, *installation_roots(shc_root=game_root))
     input_pin = _MapPin.read(source)
     template_pin = _MapPin.read(template)
+    # The typed internal stage policy classifies complete source tables once.
+    # Only its positive witness requests additional native unit lifetimes.
+    stage_options = {**size_options,"_allow_standing_archer":True}
     roots = (*protected, input_pin.path, template_pin.path)
     output = checked_output(output, roots)
     require(all(path.suffix.casefold() == ".map" for path in (input_pin.path, template_pin.path, output)),
@@ -435,7 +513,8 @@ def convert_invasion(source, template, output, *, game_root, scratch_dir, protec
     with tempfile.TemporaryDirectory(prefix=".sh1de-invasion-", dir=scratch_dir, ignore_cleanup_errors=True) as owned:
         owned = checked_output(Path(owned), (*roots, output))
         staged_path = owned / "staged.map"
-        stage = stage_invasion(input_pin.path, template_pin.path, staged_path, protected_roots=protected, **size_options)
+        stage = stage_invasion(input_pin.path, template_pin.path, staged_path, protected_roots=protected, **stage_options)
+        standing_archer = "archer_replay" in stage
         staged = _MapPin.read(staged_path)
         require(stage["native_replay_required"] is True
                 and stage["placement_plan"]["source_sha256"] == input_pin.sha256
@@ -446,17 +525,40 @@ def convert_invasion(source, template, output, *, game_root, scratch_dir, protec
                 "Staging receipt does not bind the original source, template and stage.")
         if active_size == 300:
             require(type(stage.get("active_size")) is int and stage["active_size"] == 300, "Staging did not bind active size 300.")
+        if standing_archer:
+            unit=archers.prepare_archer(input_pin.path,template_pin.path,stage["placement_plan"],active_size=active_size)
+            require(json.dumps(stage.get("archer_replay"),sort_keys=True)==json.dumps(unit.as_dict(),sort_keys=True),
+                    "Staged Archer witness differs from the original source and template.")
+        else:
+            require("archer_replay" not in stage,"Staging introduced an unsolicited Archer role.")
         input_pin.require_unchanged()
         template_pin.require_unchanged()
 
         working_dir = owned / "replay"
-        _run_worker(game_root, input_pin, staged, working_dir, **size_options)
+        _run_worker(game_root, input_pin, staged, working_dir, **size_options,
+                    **({"defer_standing_archer":True} if standing_archer else {}))
         witnesses = {"sea_replay": stage.get("sea_replay")}
         if "river_replay" in stage:
             witnesses["river_replay"] = stage["river_replay"]
         if "rocky_replay" in stage:
             witnesses["rocky_replay"] = stage["rocky_replay"]
-        reopened, replay = _verify_replay(working_dir, input_pin, staged, stage["placement_plan"], **witnesses, **size_options)
+        reopened, replay = _verify_replay(working_dir, input_pin, staged, stage["placement_plan"], **witnesses, **size_options,
+                                         **({"deferred_archer":True} if standing_archer else {}))
+        if standing_archer:
+            # Each invocation exits before the next lifetime begins. A fresh
+            # process is required for the original first-view unit evidence;
+            # same-context camera deltas cannot establish that snapshot.
+            place_dir=owned/"archer-place"
+            _run_worker(game_root,input_pin,reopened,place_dir,archer_step="place")
+            placed,placed_receipt=_verify_archer_replay(place_dir,input_pin,reopened,stage["placement_plan"],"place")
+            fresh_dir=owned/"archer-reopen"
+            _run_worker(game_root,input_pin,placed,fresh_dir,archer_step="reopen")
+            reopened,fresh_receipt=_verify_archer_replay(fresh_dir,input_pin,placed,stage["placement_plan"],"reopen")
+            replay["archer_replay"]={"plan":archers.read_source(input_pin.path).as_dict(),
+                                     "placement":placed_receipt,"fresh_reopen":fresh_receipt,
+                                     "editor_verified":True,"gameplay_verified":False}
+            replay.update(standing_archer_deferred=False,units_replayed=True,
+                          recognized_archers=1,verified_archers=1)
         result = {key: value for key, value in replay.items() if key not in ("converted", "reopened", "result_file")}
         result.update({"output_written": True, "template_sha256": template_pin.sha256,
                        "map": {"output": str(output), "output_sha256": reopened.sha256, "output_bytes": reopened.size}})
