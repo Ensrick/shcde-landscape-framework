@@ -29,6 +29,21 @@ The version column records observed samples. It does not define the set of
 formats either game can load. Firefly documents old map imports within each
 game's own lineage. [Stronghold map compatibility](https://support.fireflyops.com/hc/articles/12/can-i-play-my-old-stronghold-or-stronghold-hd-maps-in-stronghold-definitive-edition) · [Crusader map compatibility](https://support.fireflyops.com/hc/articles/61/can-i-play-my-old-stronghold-crusader-or-hd-maps-in-stronghold-crusader-definitive-edition)
 
+## Installed map coverage
+
+The local header census recognized 173 installed maps. It found 2 version
+152 maps, 45 version 154 maps, 16 version 155 maps, 37 version 158 maps and
+73 version 201 maps. The playable conversion controls use version 202 maps
+saved by the Stronghold editor.
+
+Among the installed maps, 70 use the current pipeline's active size of 400
+tiles. Nine of those have the standalone invasion role. Their starting
+dates all differ from the qualified January 1066 start. Supporting these
+maps requires a legacy layout path, additional starting dates and
+individual checks of the events and placements. The census reads headers
+and scenario scalars, so its counts describe admission before event or
+terrain conversion.
+
 ## Check source files
 
 Run the read-only preflight from source against an explicit local maps folder.
@@ -147,6 +162,12 @@ The native editor rebuilds the sea fields and verifies seven layers before
 and after reopening. The placement check covers a clear 17-by-17 area.
 Larger or connected water features, rivers, beaches outside the qualified
 profile and known impassable terrain still require their own mappings.
+
+Three adjacent sea cells authored in both editors matched across the
+seven compared layers after save and reopen, in both stroke orders. This
+establishes a connected-terrain control for the audited straight pattern.
+The converter currently admits the separately verified isolated-cell
+profile.
 
 One installed active-400 version 201 map was saved and reopened in the
 Stronghold editor as version 202. Current height, default height, visual
