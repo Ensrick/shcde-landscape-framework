@@ -216,6 +216,34 @@ terrain and marker layers across corresponding native phases. The
 seven-step test took 109.5 seconds and peaked at 257 MiB of job commit.
 The separate marsh-and-keep evidence below uses its own controlled recipe.
 
+### Stage the legacy starting date, inventory and active events
+
+Use the explicit `sh1de-201-active-scenario300` profile after the terrain and
+placement workers have closed. The original must be a version 201, 300-tile
+invasion. The finished world base must be a version 236, 300-tile Crusader
+invasion with an empty event table. Choose a new map inside your workspace.
+
+```text
+python tools/sh1de_legacy_scenario.py --source original.map --base world.map --source-profile sh1de-201-active-scenario300 --output staged.map
+```
+
+The start date and all 25 starting goods match the source. Starting-goods
+slots outside the verified transfer set must already match in the base.
+Active rows keep their original order and all 188 source bytes. Crusader
+adds 40 zero bytes per row. If the source contains nonzero inactive rows, the
+command stops by default. `--inactive-source-policy active-only-source-tail-held`
+produces a partial stage and reports the omitted slots and a source-tail hash.
+The original file retains those rows.
+
+The mission85 native replay started with 61 verified troop placements and
+all 14 active events. It accepted a granary in October 1352 and reached the
+first November 1353 plague after reopening the gameplay save in a fresh
+process. The protected keep and terrain readbacks matched, and the victory
+objective remained pending. The four-step check took 15.0 seconds and peaked
+at 226 MiB of job commit. This evidence covers that opening and checkpoint.
+Other event actions and a complete original campaign require separate
+qualification.
+
 ## Transfer the verified gold objectives
 
 The source tool transfers an invasion map's January 1066 one-shot win or
