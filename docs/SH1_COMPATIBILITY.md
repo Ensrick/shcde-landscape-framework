@@ -43,8 +43,10 @@ data `Assets` and `StreamingAssets` directories, using an explicit format
 allowlist. Embedded AudioClip payloads, the TextAsset and actual font bytes are
 extracted without running the SH1 engine. Unknown files are listed as excluded; executable code,
 Unity engine assemblies and shaders are not treated as portable game content.
-FSB banks are retained as source bytes. The installer does not bundle FMOD or
-claim to decode them. WAV/Ogg/M4A payloads retain their original encodings.
+FSB banks are retained as source bytes. WAV/Ogg/M4A payloads retain their original
+encodings. The optional audio exporter can convert single-stream FSB5 Vorbis
+banks individually or in a resumable batch with a separately supplied decoder.
+See [audio export](LOCAL_INSTALLER.md#export-embedded-audio).
 
 All source content is namespaced. SH1 resources do not overwrite Crusader files;
 mods use verified resource IDs and load the local paths through their appropriate
@@ -62,6 +64,12 @@ after Steam is ready. Imported XAML/HTML/data are inert; no automatic execution.
 Source maps use format `sh1-map` with `RequiresConversion=true`. Raw FSB and
 opaque data also require conversion. Importing them does not register playable
 maps, invasions, campaigns, unit appearances or audio playback in Crusader.
+
+Loose WAV, Ogg and MP3 speech can be discovered through the audio category.
+Existing libraries retain their IDs and declared metadata while returning
+these files in audio discovery. New imports classify the files as audio.
+Music remains a separate category. Audio encoding support and in-game
+playback are verified separately.
 
 ## Gameplay conversion acceptance
 

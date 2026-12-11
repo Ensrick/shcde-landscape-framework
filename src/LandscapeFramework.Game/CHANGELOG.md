@@ -1,5 +1,18 @@
 # Landscape Framework game adapter
 
+## Unreleased
+
+- Keep the selected terrain brush active when switching landscapes. The next
+  stroke uses the newly selected landscape.
+- Prepare mapped European rock sprites before the European rock tools become
+  usable. A one-cell Rocky or Boulders stroke can change the landscape of the
+  same native feature while leaving its geometry intact.
+- Registered editor packs can supply their own ground frame bindings. Maps can
+  use those bindings alongside the European palette and retain both landscape
+  identities in the existing map metadata.
+- Added Moorland, an original flat-grass reference pack, and an opt-in editor
+  test that saves and reopens a disposable map using both palettes.
+
 ## 0.3.14 candidate (2026-12-08; rig only, not installed)
 
 - Editor self-test only; the runtime paths are unchanged from 0.3.11. From the 0.3.13 rig run (47 of 49 checks):

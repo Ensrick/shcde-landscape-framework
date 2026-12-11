@@ -191,6 +191,12 @@ public static class LandscapeFrameworkApi
         catch (Exception error) { reason = error.Message; return false; }
     }
     public static string SelectedLandscape => FrameworkPlugin.Runtime?.SelectedId ?? Core.Identity.NativeLandscape;
+    /// <summary>
+    /// Registers an editor palette and its optional pack-local terrain bindings.
+    /// Call on the Unity startup thread after Landscape Framework initializes and
+    /// before HUD creation. Palette IDs are unique for the process and persist in
+    /// map metadata. Registered art is prepared when selected or needed by a map.
+    /// </summary>
     public static bool TryRegisterEditorPack(string ownerGuid, string packDirectory, out string reason)
     {
         var runtime = FrameworkPlugin.Runtime;
