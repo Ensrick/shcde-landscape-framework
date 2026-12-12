@@ -71,6 +71,11 @@ outcome and return code. A separately supplied, hash-pinned official APIShared
 archive can install that missing dependency explicitly; it is not bundled.
 See [the local script validation record](docs/UNATTENDED_SETUP_2026-10-15.md).
 
+**Local content tools:** build a library independently of framework installation
+with the packaged importer. Current source also provides a read-only library
+inventory and optional WAV export for embedded audio. See
+[local import and export commands](docs/LOCAL_INSTALLER.md).
+
 **Expanded target:** playable SH1 maps, invasions and campaigns in Crusader,
 separate music/audio choices, and independent European/Crusader appearances for
 the Lord, Swordsman and Knight. These gameplay adapters and the in-game options
@@ -126,6 +131,7 @@ implementation. See [dependency policy](docs/DEPENDENCIES.md).
 - [Initial implementation](docs/IMPLEMENTATION_2026-10-15.md): verification and open runtime gates.
 - [Editor prototype](docs/EDITOR_PROTOTYPE.md): GUI contract, runtime build and pending placement integration.
 - [Mixed editor candidate](docs/MIXED_EDITOR.md): accepted painting, object identity, rendering and remaining acceptance.
+- [Registered terrain packs](docs/REGISTERED_TERRAIN_PACKS.md): create and register a second editor landscape.
 - [Dependencies](docs/DEPENDENCIES.md): Script Extender and APIShared integration.
 - [Release process](docs/RELEASING.md): source synchronization, packaging and account ownership.
 - [Backlog](docs/BACKLOG.md): planned work and explicit acceptance gates.

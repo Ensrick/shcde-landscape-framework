@@ -17,6 +17,25 @@ import sh1de_bridge as bridge
 
 ALLOWED_FILES = {".map", ".wav", ".ogg", ".mp3", ".png", ".jpg", ".jpeg",
                  ".webm", ".html", ".css", ".ttf", ".txt", ".tex", ".mlb"}
+LOOSE_AUDIO_FORMATS = {"wav", "ogg", "mp3"}
+
+
+def discoverable_category(row):
+    """Correct discovery for older manifests without changing their declared metadata."""
+    category = row.get("category", "data")
+    if (category == "data" and row.get("source_type") == "SourceFile"
+            and row.get("format") in LOOSE_AUDIO_FORMATS and row.get("requires_conversion", False) is False):
+        return "audio"
+    return category
+
+
+def loose_category(relative, extension):
+    if extension == ".map":
+        return "map"
+    if extension[1:] in LOOSE_AUDIO_FORMATS:
+        music = any(part.casefold() == "music" for part in Path(relative).parts[:-1])
+        return "music" if music else "audio"
+    return "video" if extension == ".webm" else "data"
 
 
 def plain(path):
@@ -70,7 +89,9 @@ def plan(game_root, catalog):
     objects = [row for row in catalog["objects"] if row["type"] in ("AudioClip", "TextAsset", "Font")]
     ids = [file_id(row["source"]) for row in candidates] + [object_id(row) for row in objects]
     bridge.require(len(ids) == len(set(ids)), "Ambiguous source media IDs; source mapping review required")
-    definition = {"schema": 1, "source_fingerprint": catalog["source_fingerprint"],
+    # Include classification in the revision identity. Reusing a prior source
+    # plan must not silently keep its old labels after rebuilding the library.
+    definition = {"schema": 1, "loose_category_revision": 2, "source_fingerprint": catalog["source_fingerprint"],
                   "files": candidates, "objects": objects, "excluded_files": excluded}
     definition["fingerprint"] = hashlib.sha256(json.dumps(definition, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return definition
@@ -120,7 +141,7 @@ def import_sources(game_root, catalog, definition, output, report=print):
         relative = row["source"]
         identity = file_id(relative)
         extension = Path(relative).suffix.lower()
-        category = "map" if extension == ".map" else "music" if "/Music/" in relative else "video" if extension == ".webm" else "data"
+        category = loose_category(relative, extension)
         filename = "files/" + hashlib.sha256(identity.encode()).hexdigest() + extension
         target = output / filename
         target.parent.mkdir(exist_ok=True)
