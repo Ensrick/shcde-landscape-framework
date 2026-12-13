@@ -8,6 +8,7 @@ import argparse
 import contextlib
 import configparser
 from datetime import datetime, timezone
+import io
 import json
 import os
 import sys
@@ -16,6 +17,8 @@ import traceback
 
 import local_installer as installer
 import setup_workflow as workflow
+import sh1de_inventory
+from sh1de_output_paths import checked_output, protected_roots
 
 
 class Parser(argparse.ArgumentParser):
@@ -25,26 +28,33 @@ class Parser(argparse.ArgumentParser):
 
 def parser():
     result = Parser(description=__doc__)
-    result.add_argument("action", choices=("setup", "check", "verify", "remove", "update"), nargs="?", default="setup")
+    result.add_argument("action", choices=("setup", "check", "verify", "remove", "update", "inventory", "export-audio"), nargs="?", default="setup")
     result.add_argument("--framework-package", type=Path)
     result.add_argument("--sh1-root", type=Path)
     result.add_argument("--shc-root", type=Path)
     content = result.add_mutually_exclusive_group()
     content.add_argument("--store", type=Path)
-    content.add_argument("--library", type=Path, help="Reuse a selected, previously converted revision; all files are verified")
+    content.add_argument("--library", type=Path, help="Use a converted revision; inventory reads metadata only")
     result.add_argument("--profile", choices=("all", "european", "required"), default="all")
     result.add_argument("--requirements", type=Path)
     result.add_argument("--catalog", type=Path)
     result.add_argument("--graphics-only", action="store_true")
     result.add_argument("--editor", choices=("keep", "enable", "disable"), default="keep")
     result.add_argument("--apishared-archive", type=Path, help="Opt in to installing the separate official APIShared 0.9.2 ZIP")
+    audio = result.add_argument_group("export-audio options")
+    audio.add_argument("--asset-id", help="Exact source asset ID of one imported FSB5 Vorbis bank")
+    audio.add_argument("--all-banks", action="store_true", help="Export or verify each imported bank sequentially")
+    audio.add_argument("--vgmstream-archive", type=Path, help="Official vgmstream r2168 Windows x64 ZIP, acquired separately")
+    audio.add_argument("--out", type=Path, help="New local .wav file outside the game installations and content store")
+    audio.add_argument("--out-dir", type=Path, help="Existing local directory for resumable per-bank exports")
     result.add_argument("--log-file", type=Path)
     result.add_argument("--result-file", type=Path)
     return result
 
 
-def roots(args):
-    found = installer.discover_installs()
+def roots(args, found=None):
+    if found is None:
+        found = installer.discover_installs()
     paths = {}
     for kind, explicit in (("sh1de", args.sh1_root), ("shcde", args.shc_root)):
         if explicit:
@@ -92,8 +102,20 @@ def installed_state(shc, sh1, full=True):
             "content_integrity_verified": full, "campaign_playable": False, "game_launched": False}
 
 
-def operate(args, package):
-    paths = roots(args)
+def operate(args, package, *, found=None, selection=None):
+    if args.action == "export-audio":
+        import sh1de_audio_export
+        if args.all_banks:
+            return sh1de_audio_export.export_all_banks(archive=args.vgmstream_archive, out_dir=args.out_dir,
+                                                       shc_root=args.shc_root, store=args.store, library=args.library,
+                                                       selection=selection)
+        return sh1de_audio_export.export_audio(asset_id=args.asset_id, archive=args.vgmstream_archive, out=args.out,
+                                               shc_root=args.shc_root, store=args.store, library=args.library,
+                                               selection=selection)
+    if args.action == "inventory":
+        installer.bridge.require(not args.apishared_archive, "--apishared-archive only applies to setup")
+        return sh1de_inventory.inventory(shc_root=args.shc_root, store=args.store, library=args.library)
+    paths = roots(args, found)
     shc, sh1 = paths["shcde"], paths.get("sh1de")
     if args.action == "remove":
         installer.bridge.require(not args.apishared_archive, "--apishared-archive only applies to setup")
@@ -160,18 +182,100 @@ def write_result(path, result):
         os.replace(staging, path)
 
 
+def in_batch_entry(path, directory):
+    if directory is None or not path.is_relative_to(directory) or path == directory:
+        return False
+    entry = path.relative_to(directory).parts[0].lower()
+    return len(entry) == 64 and all(character in "0123456789abcdef" for character in entry)
+
+
+def _arguments(argv):
+    args = parser().parse_args(argv)
+    if args.action == "setup" and not args.library and args.profile == "required" and not args.requirements:
+        raise ValueError("--profile required needs --requirements")
+    audio = (args.asset_id, args.vgmstream_archive, args.out, args.all_banks, args.out_dir)
+    if args.action == "export-audio":
+        single = args.asset_id and args.out and not (args.all_banks or args.out_dir)
+        batch = args.all_banks and args.out_dir and not (args.asset_id or args.out)
+        if not (args.vgmstream_archive and (single or batch)):
+            raise ValueError("export-audio needs --vgmstream-archive and either --asset-id with --out or --all-banks with --out-dir")
+        if args.apishared_archive or args.sh1_root:
+            raise ValueError("export-audio selects an imported library and does not take --apishared-archive or --sh1-root")
+    elif any(audio):
+        raise ValueError("Audio export options only apply to export-audio")
+    return args
+
+
+def _output_roots(locations, args):
+    """Find known inputs before opening any user-selected log or report."""
+    action = args.action if args is not None else None
+    shc = locations.shc_root
+    found = None
+    selection = None
+    if action in ("inventory", "export-audio") or locations.store or locations.library:
+        if not (shc or locations.store or locations.library):
+            found = installer.discover_installs()
+            if len(found["shcde"]) == 1:
+                shc = found["shcde"][0]
+        if shc or locations.store or locations.library:
+            try:
+                selection = sh1de_inventory.select_library(shc_root=shc, store=locations.store, library=locations.library)
+            except (OSError, ValueError):
+                # Protect the explicit roots and connected pointer even when the
+                # ensuing operation must diagnose an invalid selected revision.
+                pass
+
+    if selection is None and found is None and not (locations.sh1_root and shc):
+        found = installer.discover_installs()
+    targets = (shc,) if shc else (found or {}).get("shcde", ())
+    exports = [path for path in (locations.library, locations.store) if path is not None]
+    if locations.sh1_root is None:
+        exports.extend((found or {}).get("sh1de", ()))
+    for target in targets or (None,):
+        exports.extend(protected_roots(sh1_root=locations.sh1_root, shc_root=target, selection=selection))
+    return exports, found, selection
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     # Recover output locations even when the remaining arguments are invalid.
     output = Parser(add_help=False)
     output.add_argument("--log-file", type=Path)
     output.add_argument("--result-file", type=Path)
+    output.add_argument("--out", type=Path)
+    output.add_argument("--out-dir", type=Path)
+    output.add_argument("--vgmstream-archive", type=Path)
+    output.add_argument("--store", type=Path)
+    output.add_argument("--library", type=Path)
+    output.add_argument("--sh1-root", type=Path)
+    output.add_argument("--shc-root", type=Path)
     locations, _ = output.parse_known_args(argv)
+    arguments_help = io.StringIO()
+    args = argument_error = argument_exit = None
+    with contextlib.redirect_stdout(arguments_help):
+        try:
+            args = _arguments(argv)
+        except ValueError as error:
+            argument_error = str(error)
+        except SystemExit as error:
+            argument_exit = int(error.code or 0)
+
     directory = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "LandscapeFramework/Logs"
     stem = "headless-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    log_path = (locations.log_file or directory / (stem + ".log")).resolve()
-    result_path = (locations.result_file or log_path.with_suffix(".json")).resolve()
-    if log_path == result_path:
+    log_candidate = locations.log_file or directory / (stem + ".log")
+    result_candidate = locations.result_file or log_candidate.with_suffix(".json")
+    try:
+        blocked_roots, found, selection = _output_roots(locations, args)
+        log_path = checked_output(log_candidate, blocked_roots)
+        result_path = checked_output(result_candidate, blocked_roots)
+    except (OSError, ValueError) as error:
+        if sys.stderr is not None:
+            print(error, file=sys.stderr)
+        return 2
+    audio_paths = {path.resolve() for path in (locations.out, locations.vgmstream_archive) if path is not None}
+    batch = locations.out_dir.resolve() if locations.out_dir else None
+    if (log_path == result_path or audio_paths.intersection((log_path, result_path))
+            or any(path == batch or in_batch_entry(path, batch) for path in (log_path, result_path))):
         return 2
     result = {"schema": 1, "success": False, "action": None, "exit_code": 1,
               "log_file": str(log_path), "result_file": str(result_path), "game_launched": False}
@@ -180,16 +284,15 @@ def main(argv=None):
         with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
             print("Unattended setup started " + datetime.now(timezone.utc).isoformat(), flush=True)
             try:
-                try:
-                    args = parser().parse_args(argv)
-                    if args.action == "setup" and not args.library and args.profile == "required" and not args.requirements:
-                        raise ValueError("--profile required needs --requirements")
-                except ValueError as error:
+                if argument_error is not None:
                     result["exit_code"] = 2
-                    raise error
+                    raise ValueError(argument_error)
+                if argument_exit is not None:
+                    print(arguments_help.getvalue(), end="")
+                    raise SystemExit(argument_exit)
                 result["action"] = args.action
                 bundled = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "framework"
-                data = operate(args, (args.framework_package or bundled).resolve())
+                data = operate(args, (args.framework_package or bundled).resolve(), found=found, selection=selection)
                 result["result"] = data
                 code = 1 if data.get("ready") is False else 3 if data.get("warnings") else 0
                 result.update(success=code == 0, exit_code=code)

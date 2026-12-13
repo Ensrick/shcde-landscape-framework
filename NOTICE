@@ -34,3 +34,6 @@ importer dependencies with their separate notices. PyInstaller is a build tool
 licensed under GPL with its bootloader exception; see its bundled license.
 These dependencies' licences do not grant rights to game artwork. The installer
 does not establish Firefly permission for cross-game asset reuse.
+
+The map payload decoder adapts Mark Adler's blast 1.3 from zlib to Python.
+Its original notice and license are preserved in tools/sh1de_map_payload.py.

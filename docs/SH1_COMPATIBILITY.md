@@ -14,8 +14,8 @@ This document records requirements, not a claim that the complete port works.
 | Swordsman appearance: Crusader / European | Independent cosmetic selection | Mapping, runtime adapter and menu pending |
 | Knight appearance: Crusader / European | Independent cosmetic selection | Mapping, runtime adapter and menu pending |
 | Music: Crusader / SH1 | Selects the music source independently of sound effects/voices | Local music import implemented; playback routing and menu pending |
-| Audio: Crusader / SH1 | Selects supported effects/voices independently of music | Embedded audio source extraction implemented; compressed decoding, routing and menu pending |
-| SH1 campaigns/trails | Play compatible converted maps in campaign order with objectives and progression | Conversion and progression pending; original maps can be imported locally |
+| Audio: Crusader / SH1 | Selects supported effects/voices independently of music | Local media import and FSB5 Vorbis WAV export implemented; in-game routing and menu pending |
+| SH1 scenarios and campaigns | Play converted invasions in authored mission order with persistent progress | A limited invasion converter and campaign launcher are verified against authored fixtures. Legacy maps and general scenario rules remain open. |
 
 Appearance selectors must map idle, movement, attack, death, facing, owner colour
 and previews correctly. They must preserve Crusader unit identities, combat
@@ -28,6 +28,10 @@ settings/menu coordination and saves. Do not require an unrelated mod host or
 copy another framework's internals. Audit released APIs before adding a hook.
 
 ## Import implemented in 0.3
+
+The [standalone SH1:DE importer](SH1DE_IMPORTER.md) also prepares the same
+library independently of the framework installer. It can inventory a connected
+or staged library and export supported embedded audio banks to WAV.
 
 The guided Windows setup detects both Steam games, the BepInEx startup loader,
 BepInEx core, SE, APIShared and the game files pinned by its build receipt. It
@@ -43,8 +47,9 @@ data `Assets` and `StreamingAssets` directories, using an explicit format
 allowlist. Embedded AudioClip payloads, the TextAsset and actual font bytes are
 extracted without running the SH1 engine. Unknown files are listed as excluded; executable code,
 Unity engine assemblies and shaders are not treated as portable game content.
-FSB banks are retained as source bytes. The installer does not bundle FMOD or
-claim to decode them. WAV/Ogg/M4A payloads retain their original encodings.
+FSB banks are retained as source bytes. The optional exporter decodes
+single-stream FSB5 Vorbis banks using a separately supplied decoder archive.
+WAV/Ogg/M4A payloads retain their original encodings.
 
 All source content is namespaced. SH1 resources do not overwrite Crusader files;
 mods use verified resource IDs and load the local paths through their appropriate
@@ -64,6 +69,9 @@ opaque data also require conversion. Importing them does not register playable
 maps, invasions, campaigns, unit appearances or audio playback in Crusader.
 
 ## Gameplay conversion acceptance
+
+See the [map and scenario porting guide](SH1DE_MAP_PORTING.md) for supported
+terrain, placements, objectives, campaign startup and native acceptance results.
 
 Map conversion needs explicit source/target format readers, version detection,
 validated terrain/object/building/unit mappings and target serialization. Preserve

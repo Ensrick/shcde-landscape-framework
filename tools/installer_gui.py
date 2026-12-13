@@ -15,6 +15,7 @@ from tkinter import filedialog, ttk, messagebox
 
 import local_installer as installer
 import setup_workflow as workflow
+import sh1de_inventory
 
 
 class SetupWindow:
@@ -154,6 +155,8 @@ class SetupWindow:
         notice = ttk.LabelFrame(tab, text="Content availability", padding=10)
         notice.grid(row=11, column=0, columnspan=2, sticky="ew")
         ttk.Label(notice, text="Available import: graphics, original maps, music, media and embedded audio data.\nStill in development: playable map/campaign conversion, audio playback selection,\nand separate European/Crusader appearances for the Lord, Swordsman and Knight.\nImporting source files does not make SH1 missions playable in Crusader.", wraplength=760).pack(anchor="w")
+        self.button(notice, "View installed content", self.inventory).pack(anchor="w", pady=(8, 0))
+        ttk.Label(notice, text="Reads the connected library metadata without importing content or checking asset files.", wraplength=760).pack(anchor="w", pady=(4, 0))
 
     def build_activity(self):
         self.output = tk.Text(self.activity_tab, wrap="word", state="disabled", font=("Consolas", 10))
@@ -208,6 +211,20 @@ class SetupWindow:
         self.stage.set("Checking your games and requirements")
         def task():
             self.messages.put(("inspection", workflow.inspect(self.package, sh1 or None, shc or None)))
+        self.start(task)
+
+    def inventory(self):
+        if self.busy:
+            return
+        shc = self.values["shc"].get().strip()
+        if not shc:
+            self.tabs.select(self.setup_tab)
+            messagebox.showinfo("Choose Crusader", "Choose your Stronghold Crusader: Definitive Edition folder to view its connected content library.", parent=self.window)
+            return
+        self.tabs.select(self.activity_tab)
+        self.stage.set("Reading imported content metadata")
+        def task():
+            self.messages.put(("inventory", sh1de_inventory.inventory(shc_root=Path(shc))))
         self.start(task)
 
     def install(self):
@@ -288,6 +305,34 @@ class SetupWindow:
                 self.log("Setup stopped: " + value)
                 self.tabs.select(self.activity_tab)
                 messagebox.showerror("Setup needs attention", value[:1800], parent=self.window)
+            elif kind == "inventory":
+                if not value["ready"]:
+                    self.stage.set("No imported library connected")
+                    self.status.set(value["reason"])
+                    self.log("Content inventory: " + value["reason"])
+                    continue
+                counts = value["counts"]
+                self.log("Imported library: " + value["library"])
+                self.log(f"Import profile: {value['profile'] or 'not recorded'}")
+                self.log(f"Imported records: {counts['total']:,}")
+                for category, count in sorted(counts["by_category"].items()):
+                    self.log(f"  {category}: {count:,}")
+                self.log("Formats: " + "; ".join(f"{name}: {count:,}" for name, count in sorted(counts["by_format"].items())))
+                self.log(f"Requires conversion: {counts['requires_conversion']:,}")
+                for category, count in sorted(counts["conversion_by_category"].items()):
+                    self.log(f"  {category}: {count:,}")
+                availability = value["availability"]
+                for key, label, details in (("unavailable", "Unavailable graphics", "by_reason"), ("excluded", "Excluded source files", "by_extension")):
+                    entry = availability[key]
+                    self.log(label + ": " + (f"{entry['count']:,}" if entry["recorded"] else "not recorded in this library"))
+                    if entry["recorded"]:
+                        for name, count in sorted(entry[details].items()):
+                            self.log(f"  {name}: {count:,}")
+                if not availability["source_pack_recorded"]:
+                    self.log("Source media: no source pack is recorded in this library.")
+                self.log("Metadata-only inventory; asset integrity remains unverified. Original maps and some audio require conversion and runtime adapters.")
+                self.stage.set("Imported content inventory complete")
+                self.status.set("View the content summary in Activity. Your library, settings and game files are unchanged.")
             elif kind == "installed":
                 self.log("Framework installed: " + value["target"])
                 self.log("Imported content: " + value["library"])

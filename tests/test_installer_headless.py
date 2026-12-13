@@ -46,11 +46,115 @@ class HeadlessTests(unittest.TestCase):
                 code, result = self.invoke(root, ["check"])
             self.assertEqual(code, 1)
             self.assertIn("found 2", result["error"])
-            code, result = self.invoke(root, ["setup", "--unknown"])
-            self.assertEqual(code, 2)
-            self.assertIn("unrecognized", result["error"])
-            code, result = self.invoke(root, ["setup", "--profile", "required"])
-            self.assertEqual(code, 2)
+            # Even on argument errors the output guard checks installation roots.
+            with patch.object(installer, "discover_installs", return_value={"sh1de": [], "shcde": []}):
+                code, result = self.invoke(root, ["setup", "--unknown"])
+                self.assertEqual(code, 2)
+                self.assertIn("unrecognized", result["error"])
+                code, result = self.invoke(root, ["setup", "--profile", "required"])
+                self.assertEqual(code, 2)
+
+    def test_inventory_reads_selected_manifests_without_opening_assets_or_game(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shc = root / "crusader"
+            store = root / "store"
+            content = library(store / "revisions/fixture", root / "stronghold")
+            manifest_path = content / "library.json"
+            manifest = installer.bridge.read_json(manifest_path)
+            fingerprint = manifest["source_fingerprint"]
+            source_manifest = content / "sources/pack.json"
+            write(source_manifest, {"schema": 1, "pack_id": "sh1de:sources-v1", "source_game": "sh1de",
+                                    "source_fingerprint": fingerprint, "assets": [
+                {"id": "fixture:raw-audio", "path": "never-open.fsb", "format": "fmod-bank",
+                 "category": "audio", "requires_conversion": True},
+                {"id": "fixture:music", "path": "never-open.wav", "format": "wav",
+                 "category": "music", "requires_conversion": False},
+                {"id": "fixture:map", "path": "never-open.map", "format": "sh1-map",
+                 "category": "map", "requires_conversion": True},
+            ]})
+            manifest.update(profile="all", source_pack="sources",
+                            source_pack_manifest_sha256=installer.bridge.sha_file(source_manifest),
+                            source_summary={"excluded_files": ["Media/skip.DAT", "Assets/no-extension"]})
+            manifest["installations"]["shcde"] = {"root": str(shc), "buildid": "fixture"}
+            write(manifest_path, manifest)
+            installer.select_revision(store, content)
+            pointer = shc / "BepInEx/plugins/LandscapeFramework/content-library.json"
+            write(pointer, {"schema": 1, "selection": "current.json", "library_store": str(store)})
+            pointer_before = pointer.read_bytes()
+            (content / "pack/fixture.png").unlink()
+            with (patch.object(installer, "verify_library", side_effect=AssertionError("Expected metadata-only inventory")),
+                  patch.object(installer, "discover_installs", side_effect=AssertionError("Expected explicit location")),
+                  patch.object(installer, "game_running", side_effect=AssertionError("Inventory must not touch the game"))):
+                for flag, value, origin, pinned in (("--store", store, "store", True), ("--shc-root", shc, "installed", True),
+                                                     ("--library", content, "revision", False)):
+                    with self.subTest(flag=flag):
+                        code, output = self.invoke(root, ["inventory", flag, str(value)])
+                        self.assertEqual(code, 0, output)
+                        self.assertFalse(output["gui_modules_loaded"])
+                        report = output["result"]
+                        self.assertTrue(report["metadata_integrity_verified"])
+                        self.assertFalse(report["asset_payloads_verified"])
+                        self.assertEqual(report["selection_origin"], origin)
+                        self.assertEqual(report["library_manifest_pinned"], pinned)
+                        self.assertEqual(report["installations"], manifest["installations"])
+                        self.assertEqual(report["counts"], {
+                            "total": 4, "by_category": {"audio": 1, "graphics": 1, "map": 1, "music": 1},
+                            "by_format": {"fmod-bank": 1, "png": 1, "sh1-map": 1, "wav": 1},
+                            "requires_conversion": 2, "conversion_by_category": {"audio": 1, "map": 1}})
+                        self.assertEqual(report["availability"]["excluded"],
+                                         {"recorded": True, "count": 2, "by_extension": {"(none)": 1, ".dat": 1}})
+                        self.assertIsNone(report["availability"]["unavailable"]["count"])
+            self.assertEqual(pointer.read_bytes(), pointer_before)
+            self.assertFalse((shc / "BepInEx/config").exists())
+
+            source_manifest.write_bytes(source_manifest.read_bytes() + b"\n")
+            code, damaged = self.invoke(root, ["inventory", "--shc-root", str(shc)])
+            self.assertEqual(code, 1)
+            self.assertIn("Source media manifest changed", damaged["error"])
+
+    def test_inventory_reads_legacy_pinned_graphics_only_pointer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shc = root / "crusader"
+            content = library(root / "converted", root / "stronghold")
+            write(shc / "BepInEx/plugins/LandscapeFramework/content-library.json",
+                  {"schema": 1, "library_root": str(content),
+                   "library_manifest_sha256": installer.bridge.sha_file(content / "library.json")})
+            code, output = self.invoke(root, ["inventory", "--shc-root", str(shc)])
+            self.assertEqual(code, 0, output)
+            report = output["result"]
+            self.assertTrue(report["library_manifest_pinned"])
+            self.assertFalse(report["availability"]["source_pack_recorded"])
+            self.assertIsNone(report["availability"]["excluded"]["count"])
+            self.assertEqual(report["counts"]["total"], 1)
+
+    def test_inventory_distinguishes_missing_library_from_corrupt_manifest(self):
+        # Selection failures still need discovery for the output-root guard.
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.object(installer, "discover_installs", return_value={"sh1de": [], "shcde": []})):
+            root = Path(tmp)
+            store = root / "store"
+            code, missing = self.invoke(root, ["inventory", "--store", str(store)])
+            self.assertEqual(code, 1)
+            self.assertEqual(missing["result"]["status"], "no_library")
+            self.assertIn("No selected library", missing["result"]["reason"])
+            self.assertFalse(store.exists())
+
+            content = library(store / "revisions/fixture", root / "stronghold")
+            installer.select_revision(store, content)
+            manifest_path = content / "library.json"
+            manifest_path.write_bytes(manifest_path.read_bytes() + b"\n")
+            code, damaged = self.invoke(root, ["inventory", "--store", str(store)])
+            self.assertEqual(code, 1)
+            self.assertIn("manifest changed", damaged["error"])
+
+            installer.select_revision(store, content)
+            pack_path = content / "pack/pack.json"
+            pack_path.write_bytes(pack_path.read_bytes() + b"\n")
+            code, damaged = self.invoke(root, ["inventory", "--store", str(store)])
+            self.assertEqual(code, 1)
+            self.assertIn("Local pack manifest changed", damaged["error"])
 
     def test_unready_check_is_read_only_and_reports_every_missing_requirement(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -4,6 +4,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Security.Cryptography;
 using System.Text.Json;
 using LandscapeFramework.Game;
@@ -78,6 +80,19 @@ internal static class ObserverFaultCases
         for(int i=0;i<2;i++){using var rows=value.Rows(longIdentities?new string('y',2000):"fixture");rows?.Complete(1);}
         value.Finish();return value;
     }
+    // Keep the measured synchronous production calls in the same warmed method.
+    // AppDomain-wide totals can charge unrelated runtime threads to this window.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void RejectCappedScopes(ContentOpenDiagnostics value)
+    { for(int i=0;i<10000;i++){value.Read("overflow")?.Dispose();value.Rows("overflow")?.Dispose();} }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void RejectSpentPublications(ContentOpenDiagnosticsLog log,ContentOpenDiagnostics value)
+    { for(int i=0;i<10000;i++){log.Write(value,0);log.BeginOpen();} }
+    private static byte[]? allocationControlSink;
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void AllocateControl()
+    { for(int i=0;i<128;i++)Volatile.Write(ref allocationControlSink,new byte[32]); }
+
     internal static object Run(string ownedRoot)
     {
         results.Clear(); failed=0;
@@ -125,12 +140,19 @@ internal static class ObserverFaultCases
         for(int i=0;i<8;i++){using var read=capped.Read("fixture");read?.AfterBytes(1);read?.AfterHash();read?.AfterEncoding(false);read?.AfterParse();}
         for(int i=0;i<2;i++){using var rows=capped.Rows("fixture");rows?.Complete(1);}
         int calls=capPlatform.Calls;
-        AppDomain.MonitoringIsEnabled=true;
-        long before=AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize;
-        for(int i=0;i<10000;i++){capped.Read("overflow")?.Dispose();capped.Rows("overflow")?.Dispose();}
-        long overflowAllocated=AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize-before;
+        _=GC.GetAllocatedBytesForCurrentThread();
+        RejectCappedScopes(capped); // Warm the exact rejected branches and loop before measuring.
+        AllocateControl();
+        long controlBefore=GC.GetAllocatedBytesForCurrentThread();
+        AllocateControl();
+        long allocationControlAllocated=GC.GetAllocatedBytesForCurrentThread()-controlBefore;
+        allocationControlSink=null;
+        Check("allocation counter observes escaping control allocations",allocationControlAllocated>=128L*32);
+        long before=GC.GetAllocatedBytesForCurrentThread();
+        RejectCappedScopes(capped);
+        long overflowAllocated=GC.GetAllocatedBytesForCurrentThread()-before;
         Check("scope caps reject excess calls before clock or scope allocation",
-            capped.ReadScopeAllocations==8&&capped.RowsScopeAllocations==2&&capPlatform.Calls==calls&&overflowAllocated<=1024);
+            capped.ReadScopeAllocations==8&&capped.RowsScopeAllocations==2&&capPlatform.Calls==calls&&overflowAllocated==0);
         capped.Finish();int afterFinishCalls=capPlatform.Calls;
         capped.Read("closed")?.Dispose();capped.Rows("closed")?.Dispose();capped.Finish();
         Check("closed recorder does not allocate scopes or query the clock again",capPlatform.Calls==afterFinishCalls&&capped.ReadScopeAllocations==8&&capped.RowsScopeAllocations==2);
@@ -146,10 +168,11 @@ internal static class ObserverFaultCases
             printable.DiagnosticPublicationAttempted&&second.DiagnosticPublicationAttempted&&!third.DiagnosticPublicationAttempted);
         var otherLines=new List<string>();new ContentOpenDiagnosticsLog(otherLines.Add).Write(printable,0);
         Check("recorder-local once marker survives writer replacement without an identity set",otherLines.Count==0);
-        long budgetBefore=AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize;
-        for(int i=0;i<10000;i++){log.Write(third,0);log.BeginOpen();}
-        long budgetAllocated=AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize-budgetBefore;
-        Check("spent publication budget returns before marking formatting or creating scopes",!third.DiagnosticPublicationAttempted&&log.OpenAttempts==0&&budgetAllocated<=1024);
+        RejectSpentPublications(log,third);
+        long budgetBefore=GC.GetAllocatedBytesForCurrentThread();
+        RejectSpentPublications(log,third);
+        long budgetAllocated=GC.GetAllocatedBytesForCurrentThread()-budgetBefore;
+        Check("spent publication budget returns before marking formatting or creating scopes",!third.DiagnosticPublicationAttempted&&log.OpenAttempts==0&&budgetAllocated==0);
 
         var writeOnlyLines=new List<string>();var writeOnly=new ContentOpenDiagnosticsLog(writeOnlyLines.Add);
         for(int i=0;i<32;i++)writeOnly.Write(ContentOpenDiagnostics.CreateDefault(),0);
@@ -192,7 +215,8 @@ internal static class ObserverFaultCases
             var actual=ContentOpenDiagnostics.CreateDefault();using(var read=actual.Read("provider")){read?.Provider(sha);read?.AfterBytes(0);read?.AfterHash();read?.AfterEncoding(false);read?.AfterParse();}actual.Finish();
             Check("provider identity comes from actual hash object",actual.GetRead(0).Provider.Contains(sha.GetType().FullName!)&&actual.Identity.Parser==typeof(JsonDocument).Assembly.FullName);
         }
-        return new {passed=results.Count-failed,failed,results,overflowAllocated,budgetAllocated,
+        return new {passed=results.Count-failed,failed,results,overflowAllocated,budgetAllocated,allocationControlAllocated,
+            allocationMetric="Warmed synchronous calling thread; GC.GetAllocatedBytesForCurrentThread",
             boundary="Actual draft production classes; entitlement/platform/sink faults controlled. No Unity/Steam/game/provider speed or runtime acceptance claim."};
     }
 }

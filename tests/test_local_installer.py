@@ -70,7 +70,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_both_steam_installations_detected_but_never_claim_ownership(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             sh1, shc = game(root, "sh1de"), game(root, "shcde")
             found = installer.discover_installs([root])
             self.assertEqual(found, {"sh1de": [str(sh1)], "shcde": [str(shc)]})
@@ -89,9 +89,28 @@ class InstallerTests(unittest.TestCase):
         self.assertNotEqual(installer.resource_id(row), installer.resource_id(dict(row, container="sharedassets1.assets")))
         self.assertNotEqual(installer.resource_id(row), installer.resource_id(dict(row, name="Logo1")))
 
+    def test_linux_discovery_finds_deck_flatpak_and_secondary_library(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            steam = home / ".local/share/Steam"
+            flatpak = home / ".var/app/com.valvesoftware.Steam/.local/share/Steam"
+            external = home / "External Games"
+            sh1 = game(steam, "sh1de")
+            shc = game(external, "shcde")
+            flatpak_sh1 = game(flatpak, "sh1de")
+            destination = json.dumps(str(external), ensure_ascii=False)
+            (steam / "steamapps/libraryfolders.vdf").write_text(
+                f'"libraryfolders" {{ "1" {{ "path" {destination} }} }}', encoding="utf-8")
+            environment = dict(installer.os.environ, XDG_DATA_HOME="relative-invalid-value")
+            with patch.object(installer.sys, "platform", "linux"), patch.object(installer.Path, "home", return_value=home), \
+                    patch.object(installer.os, "environ", environment):
+                found = installer.discover_installs()
+            self.assertEqual({Path(path) for path in found["sh1de"]}, {sh1, flatpak_sh1})
+            self.assertEqual([Path(path) for path in found["shcde"]], [shc])
+
     def test_invalid_secondary_library_list_keeps_primary_detection(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             sh1 = game(root, "sh1de")
             (root / "steamapps/libraryfolders.vdf").write_text('"libraryfolders" { incomplete')
             self.assertEqual(installer.discover_installs([root])["sh1de"], [str(sh1)])
@@ -117,9 +136,22 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Ambiguous"):
             installer.library_recipe(cat, "all")
 
+    def test_required_profile_accepts_graphics_and_present_source_media(self):
+        scanned = catalog()
+        oak = installer.resource_id(scanned["objects"][1])
+        voice = installer.content.file_id("StreamingAssets/Speech/custom.wav")
+        required = {"schema": 1, "provider": installer.PROVIDER, "assets": [oak, voice]}
+        with self.assertRaisesRegex(ValueError, "Enable source media"):
+            installer.library_recipe(scanned, "required", required)
+        recipe = installer.library_recipe(scanned, "required", required, source_ids={voice})
+        ids = {item["id"] for item in recipe["assets"]}
+        self.assertIn(oak, ids)
+        self.assertNotIn(voice, ids)
+        self.assertEqual(len(ids), 6)
+
     def test_reject_library_in_either_game(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             installations = {name: {"root": str(root / name)} for name in installer.APPS}
             for name in installer.APPS:
                 with self.assertRaises(ValueError):
@@ -130,7 +162,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_fresh_install_receipt_and_removal_preserve_library_and_other_plugins(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             sh1, shc = game(root, "sh1de"), game(root, "shcde")
             content = library(root / "store/revisions/fixture", sh1)
             installer.select_revision(root / "store", content)

@@ -84,6 +84,9 @@ static class Program
         map.Select(Greek);
         map.Paint(new[] { (3, 2) });
         Check(!map.Redo(), "new paint invalidates redo");
+        CampaignChecks.Run(Check);
+        CampaignProfileFilesFixture.Run(Check);
+        CampaignStartupArgumentsFixture.Run(Check);
         Console.WriteLine($"Core contracts passed: {count} assertions.");
         EditorChecks.Run();
         SkinChecks.Run();

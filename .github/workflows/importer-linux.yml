@@ -1,0 +1,129 @@
+name: Linux importer package
+
+on:
+  pull_request:
+    paths:
+      - 'tools/**'
+      - 'tests/test_build_sh1de_importer_linux.py'
+      - 'docs/SH1DE_IMPORTER.md'
+      - 'LICENSE'
+      - 'NOTICE'
+      - '.github/workflows/importer-linux.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu-x64:
+    # Keep the glibc baseline explicit. PyInstaller does not include glibc.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.13.5'
+          architecture: x64
+          check-latest: false
+      - name: Refresh the audited Ubuntu runtime libraries
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libtcl8.6:amd64 libtk8.6:amd64
+          runtime=(
+            libbrotli1 libbsd0 libbz2-1.0 libexpat1 libffi8 libfontconfig1 libfreetype6 libgcc-s1
+            liblzma5 libmd0 libncursesw6 libpng16-16 libssl3 libstdc++6 libtcl8.6 libtinfo6 libtk8.6
+            libuuid1 libx11-6 libxau6 libxdmcp6 libxext6 libxft2 libxrender1 libxss1 zlib1g
+          )
+          ubuntu_runtime=("${runtime[@]/%/:amd64}")
+          sudo apt-get install -y --only-upgrade --no-install-recommends "${ubuntu_runtime[@]}"
+          for package in "${ubuntu_runtime[@]}"; do
+            installed=$(dpkg-query --show --showformat='${Version}' "$package")
+            candidate=$(LC_ALL=C apt-cache policy "$package" | awk '$1 == "Candidate:" { print $2 }')
+            if [[ -z "$installed" || "$installed" != "$candidate" ]]; then
+              printf '%s has installed version %s and apt candidate %s\n' "$package" "$installed" "$candidate" >&2
+              exit 1
+            fi
+            printf '%s\t%s\n' "$package" "$installed"
+          done > "$RUNNER_TEMP/importer-ubuntu-runtime.tsv"
+      - name: Install exact packaging dependencies
+        shell: bash
+        run: |
+          python -c 'import _tkinter'
+          python -m venv "$RUNNER_TEMP/importer-venv"
+          python tools/build_sh1de_importer_linux.py --print-requirements wheels > "$RUNNER_TEMP/importer-wheels.txt"
+          python tools/build_sh1de_importer_linux.py --print-requirements source > "$RUNNER_TEMP/importer-source.txt"
+          build_python="$RUNNER_TEMP/importer-venv/bin/python"
+          "$build_python" -m pip install --no-cache-dir --no-deps --only-binary=:all: -r "$RUNNER_TEMP/importer-wheels.txt"
+          # tpk_ar has no published wheel. Use the exact PyPI sdist and the
+          # setuptools version already installed from the wheel-only lock.
+          "$build_python" -m pip install --no-cache-dir --no-deps --no-index --no-build-isolation --require-hashes \
+            -r "$RUNNER_TEMP/importer-source.txt"
+      - name: Verify packaging safeguards
+        run: python -m unittest discover -s tests -p 'test_build_sh1de_importer*.py' -v
+      - name: Build and test the extracted native package
+        shell: bash
+        run: |
+          test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.35'
+          archive=$("$RUNNER_TEMP/importer-venv/bin/python" tools/build_sh1de_importer_linux.py --out local/importer-linux | tail -n 1)
+          (cd "$(dirname "$archive")" && sha256sum --strict --check "$(basename "$archive").sha256")
+          python tools/verify_sh1de_linux_sources.py "$archive" "$RUNNER_TEMP/importer-ubuntu-runtime.tsv" \
+            local/importer-linux/ubuntu-source-audit
+          smoke="$RUNNER_TEMP/importer-smoke"
+          mkdir -p "$smoke/extracted" "$smoke/home"
+          tar -xzf "$archive" -C "$smoke/extracted"
+          executable="$smoke/extracted/SH1DEContentImporter/SH1DEContentImporter"
+          test -x "$executable"
+          test -r "$smoke/extracted/SH1DEContentImporter/_internal/archspec/cpu/../json/cpu/microarchitectures.json"
+          "$executable" --headless --help
+          env -u DISPLAY -u WAYLAND_DISPLAY HOME="$smoke/home" XDG_DATA_HOME="$smoke/home/data" \
+            "$executable" --headless detect --log-file "$smoke/detect.log" --result-file "$smoke/detect.json"
+          python - "$smoke/detect.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          result = json.loads(Path(sys.argv[1]).read_text())
+          assert result["frozen"] and result["success"] and result["action"] == "detect", result
+          assert not result["gui_modules_loaded"] and not result["game_launched"], result
+          PY
+          # Exercise the frozen lazy UnityPy import through the actual scan
+          # entry. The two generated inputs contain only a synthetic marker.
+          steam="$smoke/steamapps"
+          sh1="$steam/common/Stronghold 1 Definitive Edition"
+          shc="$steam/common/Stronghold Crusader Definitive Edition"
+          make_fixture() {
+            local root=$1 appid=$2 name
+            name=$(basename "$root")
+            mkdir -p "$root/${name}_Data"
+            touch "$root/$name.exe"
+            printf 'non-game test input\n' > "$root/${name}_Data/globalgamemanagers"
+            printf 'non-game test input\n' > "$root/${name}_Data/resources.assets"
+            printf '"AppState" { "appid" "%s" "installdir" "%s" "StateFlags" "4" }\n' \
+              "$appid" "$name" > "$steam/appmanifest_$appid.acf"
+          }
+          make_fixture "$sh1" 2140020
+          make_fixture "$shc" 3024040
+          status=0
+          env -u DISPLAY -u WAYLAND_DISPLAY HOME="$smoke/home" XDG_DATA_HOME="$smoke/home/data" \
+            "$executable" --headless import --sh1-root "$sh1" --shc-root "$shc" --profile all \
+            --graphics-only --store "$smoke/store" --log-file "$smoke/catalog.log" \
+            --result-file "$smoke/catalog.json" || status=$?
+          test "$status" = 1
+          grep -F 'Reading resources.assets' "$smoke/catalog.log"
+          test ! -e "$smoke/store/current.json"
+      - name: Retain the code-only package for private qualification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sh1de-content-importer-linux-x64
+          path: |
+            local/importer-linux/SH1DEContentImporter-*-linux-x64.tar.gz*
+            local/importer-linux/ubuntu-source-audit/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
