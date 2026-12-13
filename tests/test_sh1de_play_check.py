@@ -32,6 +32,13 @@ class PlayCheckTests(unittest.TestCase):
         self.assertEqual(check.keep_of_player_one(bytes(table)), (320, 400))
         self.assertIsNone(check.keep_of_player_one(bytes(check.TARGET_STRIDE)))
 
+    def test_tries_the_nearest_places_first(self):
+        cells = list(check.rings((400, 400), range(0, 30, 10), 10))
+        self.assertEqual(cells[0], (400, 400))
+        self.assertEqual(len(cells), len(set(cells)), 25)
+        reach = [max(abs(x - 400), abs(y - 400)) for x, y in cells]
+        self.assertEqual(reach, sorted(reach))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,9 +21,11 @@ builds its own records. The converter then reads the saved map back and
 compares it with the source. The report counts what matched, what was
 replaced and what was held back.
 
-The second command plays the result without a window or orders, reports the
-calendar, the events and the outcome, saves, and plays on from the save in a
-fresh process. A castle that needs its player will fall in this check.
+The second command plays the result without a window. It places the keep and
+the granary where the map waits for them, because the calendar stands still
+until then, and gives no other orders. It reports the calendar, the events and
+the outcome, saves, and plays on from the save in a fresh process. A castle
+that needs its player will fall in this check.
 
 ### What changes on purpose
 
@@ -48,6 +50,10 @@ fresh process. A castle that needs its player will fall in this check.
 - Plants of type 15.
 - A small tower or dog cage that touches another one, and a farm that shares a
   cell with another farm. Crusader refuses the second.
+- A second, separate group of goods yards or granaries of one owner. Crusader
+  only lets them grow from the first.
+- An owner without a goods yard still gets the one that Crusader builds with
+  every keep. It can take the place of another building.
 - Ruined towers drawn by the author (buildings 87 to 89, on five maps).
 - Stronghold 1's own messages. Their text and speech are not in Crusader, so
   the message events stay silent. Other events keep working.
@@ -79,6 +85,14 @@ The measured rules live next to the code that uses them, in
 - Stronghold 1 levels the ground under a building. Crusader refuses the same
   building on the slope, so everything is placed on flat ground and raised
   afterwards, with the height written into its record.
+
+- Soldiers belong to groups, and a group holds their orders: section 1016 in
+  Stronghold 1 (520 bytes, orders at 458 and 460, stance at 496), section 2016
+  in Crusader (1672 bytes, 1510, 1512 and 1548). Crusader's editor orders every
+  new enemy soldier to march on the player's keep. Without the original orders
+  a standing garrison leaves its castle and the mission is lost.
+- Compare a map with the original only after the same first steps in both
+  games. Each of them freezes the map until the keep and granary stand.
 
 The sections below record the earlier controls, one layer at a time. The
 narrower `sh1de_convert_invasion.py` still exists for its verified profiles.
@@ -690,6 +704,33 @@ To retry from the beginning, continue the same profile from the campaign
 launcher. Crusader's Restart from a loaded save depends on its map catalog.
 
 ## Full-game campaign acceptance
+
+### Converted Stronghold 1 maps
+
+The test campaign held three unmodified conversions in this order: the
+community siege Forest Hill, mission0 and mission7. Every step ran in the
+full game without a window, each in its own process, on one profile. The
+outcomes came from the maps' own events, and nothing was forced.
+
+| Step | Result |
+| --- | --- |
+| Start the campaign | Forest Hill opened at its briefing and was won by its own garrison. The profile then held Forest Hill |
+| Continue | mission0 opened next and was lost. The profile did not change |
+| Retry | A new process opened mission0 again and lost again. The profile did not change |
+| Save at tick 4000, quit, load in a new process | The siege went on at tick 4006, was won and credited once |
+| Load the same save after that victory | Playable and won again. The profile stayed the same, byte for byte |
+
+mission7 was never reached, because mission0 cannot be won without orders.
+A victory in a mission that needs its player, and a whole original campaign
+from the first mission to the last, have not been played.
+
+The game's own Restart opened a new session of mission0 and the campaign
+adopted it. In this test that session ended early: after a defeat Crusader
+waits three seconds and then closes whichever mission is running. The test had
+restarted within that time. Continue from the campaign launcher after a
+defeat.
+
+### Earlier synthetic campaigns
 
 A bounded, windowless Crusader run opened the first converted invasion at
 the stock briefing and persisted its victory. Another process read that

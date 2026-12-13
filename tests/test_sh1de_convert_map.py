@@ -87,6 +87,42 @@ class ConvertMapTests(unittest.TestCase):
         visual = np.frombuffer(painted[convert.VISUAL + 2000], "u1")[grid.target]
         self.assertEqual((visual[farm], visual[mine]), (convert.GRASS, 0))
 
+    def test_groups_keep_the_orders_of_their_soldiers(self):
+        units, groups = bytearray(4 + 1044 * 4), bytearray(520 * 3)
+        for number, kind, owner, x, y in ((1, 24, 2, 50, 60), (2, 22, 2, 90, 90), (3, 24, 0, 10, 10)):
+            at = 4 + number * 1044
+            struct.pack_into("<H", units, at + 138, kind)
+            struct.pack_into("<H", units, at + 12, owner)
+            struct.pack_into("<2H", units, at + 192, x, y)
+        for group, members, orders in ((1, 0b1010, (0, 0, 2)), (2, 0b0100, (65535, 1, 0))):
+            struct.pack_into("<H", groups, group * 520 + 24, 2)
+            struct.pack_into("<H", groups, group * 520 + 56, members)
+            for word, value in zip(convert.GROUP_ORDERS, orders):
+                struct.pack_into("<H", groups, group * 520 + word, value)
+        known = convert.source_orders(bytes(groups), bytes(units))
+        self.assertEqual(known, [(24, 2, 50, 60, (0, 0, 2)), (24, 0, 10, 10, (0, 0, 2)), (22, 2, 90, 90, (65535, 1, 0))])
+
+        placed, formed = bytearray(1168 * 6), bytearray(1672 * 4)
+        # Two spearmen near their place, an archer, and a spearman far from any in the source.
+        for number, kind, owner, x, y in ((1, 24, 2, 252, 261), (2, 24, 1, 210, 210), (3, 22, 2, 290, 290), (4, 24, 2, 400, 400)):
+            struct.pack_into("<H", placed, number * 1168 + 142, kind)
+            struct.pack_into("<H", placed, number * 1168 + 16, owner)
+            struct.pack_into("<2H", placed, number * 1168 + 196, x, y)
+        for group, members in ((1, 0b00110), (2, 0b01000), (3, 0b10000)):
+            struct.pack_into("<H", formed, group * 1672 + 24, 2)
+            struct.pack_into("<H", formed, group * 1672 + 56, members)
+            struct.pack_into("<2H", formed, group * 1672 + 1510, 65535, 1)
+        ordered = convert.ordered_groups(known, bytes(formed), bytes(placed))
+        self.assertEqual([convert.orders_at(ordered, group * 1672, convert.TARGET_GROUP_ORDERS) for group in (1, 2, 3)],
+                         [(0, 0, 2), (65535, 1, 0), (65535, 1, 0)])
+
+    def test_ignored_clicks_are_found(self):
+        table = bytearray(812 * 3)
+        struct.pack_into("<2H", table, 0xD0, 2, 19)
+        struct.pack_into("<2H", table, 0xEE, 250, 260)
+        rows = [(19, 1, 1, 50, 60), (33, 73, 1, 70, 80), (41, 61, 1, 90, 90)]
+        self.assertEqual(convert.not_standing(rows, bytes(table)), [rows[1]])
+
     def test_goods_yards_grow_from_a_neighbour(self):
         def yard(x, y):
             return [(10, 70, 1, x + dx, y + dy) for dy in (0, 3) for dx in (0, 3)]

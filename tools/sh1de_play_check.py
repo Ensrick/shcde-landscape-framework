@@ -20,7 +20,8 @@ import shcde_map_rewrite as rewrite
 import shcde_native_replay as native
 from sh1de_output_paths import checked_output
 
-OUTCOME_RECORD, RECORD_WORDS, PLACE_GRANARY_FIRST, GRANARY_TOOL = 12, 21, 49, 80
+OUTCOME_RECORD, RECORD_WORDS, PLACE_KEEP_FIRST, PLACE_GRANARY_FIRST = 12, 21, 13, 49
+KEEP_TOOL, GRANARY_TOOL = 61, 80
 KEEPS, BUILDINGS, TARGET_STRIDE = range(40, 45), 4013, 812
 REPORTED_EVERY_TICK = (8, 15)  # standing conditions the engine repeats, not events
 WARM_UP_TICKS = 30
@@ -45,6 +46,14 @@ def keep_of_player_one(table):
         if alive == 2 and kind in KEEPS and struct.unpack_from("<H", table, start + 0xD6)[0] == 1:
             return struct.unpack_from("<2H", table, start + 0xEE)
     return None
+
+
+def rings(middle, reaches, step):
+    """Cells ``step`` apart on squares around ``middle``, nearest square first."""
+    for reach in reaches:
+        side = range(-reach, reach + 1, step)
+        for x, y in dict.fromkeys([(a, b) for a in side for b in (-reach, reach)] + [(b, a) for a in side for b in (-reach, reach)]):
+            yield middle[0] + x, middle[1] + y
 
 
 class Game:
@@ -84,19 +93,32 @@ class Game:
         month, year = struct.unpack_from("<2h", state, 1430)
         return {"date": (year, month), "submode": submode, "outcomes": outcomes, "events": events}
 
-    def place_granary(self, keep, state):
-        """Do what the player must do first on some maps. The calendar stands still until then."""
-        for reach in range(8, 60, 4):
-            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)):
-                if state["submode"] != PLACE_GRANARY_FIRST:
-                    return state
-                self.editor.set_player(1)
-                self.editor.start_action(GRANARY_TOOL)
-                self.step()
-                for mouse in (1, 2, 2, 3):
-                    self.editor.action(GRANARY_TOOL, keep[0] + dx * reach, keep[1] + dy * reach, 1, 1, 0, 0, mouse)
-                    state = self.step()
-        return state
+    def place(self, waiting_for, tool, cells, state):
+        """Click ``tool`` on ``cells`` until the map stops waiting for that building; return (cell, state)."""
+        for x, y in cells:
+            self.editor.set_player(1)
+            self.editor.start_action(tool)
+            self.step()
+            for mouse in (1, 2, 2, 3):
+                self.editor.action(tool, x, y, 1, 1, 0, 0, mouse)
+                state = self.step()
+            if state["submode"] != waiting_for:
+                return (x, y), state
+        return None, state
+
+    def place_first_buildings(self, keep, state):
+        """Place the keep and the granary that the player must place first. The calendar stands still until then."""
+        placed = []
+        if state["submode"] == PLACE_KEEP_FIRST:
+            middle = 400, 400
+            keep, state = self.place(PLACE_KEEP_FIRST, KEEP_TOOL, rings(middle, range(0, 190, 10), 10), state)
+            placed += ["keep"] if keep else []
+            for _ in range(WARM_UP_TICKS):
+                state = self.step()
+        if keep and state["submode"] == PLACE_GRANARY_FIRST:
+            cell, state = self.place(PLACE_GRANARY_FIRST, GRANARY_TOOL, rings(keep, range(8, 60, 4), 4), state)
+            placed += ["granary"] if cell else []
+        return placed, state
 
     def save(self, path):
         full = str(path).encode("utf-16-le")
@@ -109,12 +131,11 @@ def play(game_root, path, work_dir, ticks, resumed):
     (game.resume if resumed else game.start)(path)
     for _ in range(WARM_UP_TICKS):
         state = game.step()
-    report = {"resumed": resumed, "granary_first": state["submode"] == PLACE_GRANARY_FIRST}
-    if report["granary_first"] and not resumed:
+    report = {"resumed": resumed}
+    if state["submode"] in (PLACE_KEEP_FIRST, PLACE_GRANARY_FIRST) and not resumed:
         keep = keep_of_player_one(rewrite.read_section(path, BUILDINGS, max_section_bytes=64 * 1024 * 1024))
-        if keep:
-            state = game.place_granary(keep, state)
-        report["granary_placed"] = state["submode"] != PLACE_GRANARY_FIRST
+        report["placed_first"], state = game.place_first_buildings(keep, state)
+        report["still_waiting"] = state["submode"] in (PLACE_KEEP_FIRST, PLACE_GRANARY_FIRST)
     first, dates, events = state["date"], {state["date"]}, []
     done = 0
     while done < ticks and not state["outcomes"]:

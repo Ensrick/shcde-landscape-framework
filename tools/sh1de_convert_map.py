@@ -28,7 +28,7 @@ import numpy as np
 import shcde_map_rewrite as rewrite
 import shcde_native_replay as native
 import sh1de_scenario_transport as scenario
-from sh1de_map_payload import SectionReader
+from sh1de_map_payload import SectionReader, encode_dcl_runs
 from sh1de_output_paths import checked_output
 
 READ_LIMIT = 1 << 26
@@ -99,8 +99,14 @@ UNIT_REACH, RAMP_STEP, STEEPEST, RAMP_REACH = 6, 3, 16, 2  # people still walk u
 # Stronghold 1 farms refuse only the two plains.
 UNTOUCHED, GRASS = 0, 16
 FARM_SIDES = {30: 9, 31: 9, 32: 10, 33: 10}  # a farm marks only part of its field as its own
+RETRIES = 2
 FARMLAND = 0x4  # set on a farm's whole square when it is placed
 TARGET_UNITS, TARGET_UNIT_STRIDE, TARGET_UNIT_KIND = 3015, 1168, 142
+# People fight in groups, and the group holds their orders: two words that send them out or keep them at
+# their post, and the stance (0 stands its ground, 1 defends, 2 attacks). Both games use the same values.
+GROUPS, GROUP_STRIDE, GROUP_ORDERS, GROUP_MEMBER_BYTES = 1016, 520, (458, 460, 496), 188
+TARGET_GROUPS, TARGET_GROUP_STRIDE, TARGET_GROUP_ORDERS, TARGET_GROUP_MEMBER_BYTES = 2016, 1672, (1510, 1512, 1548), 1250
+ORDERS_REACH = 8  # cells a unit may stand from its place in the source
 FIRST_ROCK = {1: 2000, 3: 4000}  # marker numbers above this name a rock record, the ones below a tree
 
 need = native.need
@@ -153,9 +159,10 @@ class Source:
             self.scenario, self.scenario_report = scenario.transport(
                 {identity: read(identity) for identity in scenario.SOURCE_SECTIONS if identity in present},
                 siege=self.header["kind"] == "siege" and not self.header["multiplayer"])
-            building_table, unit_table = read(BUILDINGS), read(UNITS)
+            building_table, unit_table, group_table = read(BUILDINGS), read(UNITS), read(GROUPS)
         self.buildings = list(building_rows(building_table, 712, looks=True))
         self.units = list(unit_rows(unit_table))
+        self.orders = source_orders(group_table, unit_table)
 
 
 def building_rows(table, stride, looks=False):
@@ -179,6 +186,55 @@ def unit_rows(table):
         kind, = struct.unpack_from("<H", table, start + 138)
         if kind and not struct.unpack_from("<H", table, start + UNIT_INSIDE)[0]:
             yield (kind, struct.unpack_from("<H", table, start + 12)[0], *struct.unpack_from("<2H", table, start + 192))
+
+
+def group_rows(table, stride, member_bytes):
+    """(start of the record, unit numbers) of every living group."""
+    for start in range(0, len(table) - stride + 1, stride):
+        if struct.unpack_from("<H", table, start + 24)[0] == 2:
+            members = int.from_bytes(table[start + 56:start + 56 + member_bytes], "little")
+            yield start, [number for number in range(members.bit_length()) if members >> number & 1]
+
+
+def orders_at(table, start, words):
+    return tuple(struct.unpack_from("<H", table, start + word)[0] for word in words)
+
+
+def source_orders(groups, units):
+    """(type, owner, x, y, orders) of every Stronghold 1 unit in a group."""
+    rows = []
+    for start, members in group_rows(groups, GROUP_STRIDE, GROUP_MEMBER_BYTES):
+        orders = orders_at(groups, start, GROUP_ORDERS)
+        for number in members:
+            at = 4 + number * UNIT_STRIDE
+            if at + UNIT_STRIDE <= len(units):
+                kind, = struct.unpack_from("<H", units, at + 138)
+                rows.append((kind, struct.unpack_from("<H", units, at + 12)[0], *struct.unpack_from("<2H", units, at + 192), orders))
+    return rows
+
+
+def ordered_groups(known_orders, groups, units):
+    """Crusader's group table in which each group has the orders most of its units had in the source.
+
+    The editor forms its own groups and orders enemy soldiers to march on the player's keep.
+    """
+    table, known = bytearray(groups), defaultdict(list)
+    for kind, owner, x, y, orders in known_orders:
+        known[kind, max(owner, 1)].append((x, y, orders))
+    for start, members in group_rows(groups, TARGET_GROUP_STRIDE, TARGET_GROUP_MEMBER_BYTES):
+        votes = Counter()
+        for number in members:
+            at = number * TARGET_UNIT_STRIDE
+            kind, = struct.unpack_from("<H", units, at + TARGET_UNIT_KIND)
+            owner, = struct.unpack_from("<H", units, at + 16)
+            x, y = (value - OFFSET for value in struct.unpack_from("<2H", units, at + 196))
+            near = min(((max(abs(x - a), abs(y - b)), orders) for a, b, orders in known[kind, owner]), default=None)
+            if near and near[0] <= ORDERS_REACH:
+                votes[near[1]] += 1
+        if votes:
+            for word, value in zip(TARGET_GROUP_ORDERS, votes.most_common(1)[0][0]):
+                struct.pack_into("<H", table, start + word, value)
+    return bytes(table)
 
 
 def raised_buildings(source, flat):
@@ -260,6 +316,12 @@ def plan_buildings(source):
     first = next((index for index, row in enumerate(placements) if row[0] == GOODS_YARD), 0)
     placements[first:first + len(yards)] = yards_in_growing_order(yards)
     return placements, held, substituted
+
+
+def not_standing(placements, table):
+    """The placements, keeps aside, that Crusader's building table does not hold."""
+    standing = {(kind, x - OFFSET, y - OFFSET) for _, kind, _, x, y, _ in building_rows(b"\0" * 812 + table, 812)}
+    return [row for row in placements if row[0] not in KEEPS and (row[0], row[3], row[4]) not in standing]
 
 
 def plan_moat(cells):
@@ -552,16 +614,25 @@ def convert(game_root, source, work_dir, progress=lambda step: None):
         for kind, tool, player, x, y in rows:
             progress(f"building type {kind} at {x},{y}")
             editor.build(tool, player, x, y)
-    blank, painted = editor.save(work_dir / "blank.map"), work_dir / "painted.map"
-    rewrite.rewrite_map(blank, painted, painted_ground(source, read_target(blank, LOGIC + 2000, VISUAL + 2000)))
-    editor.load(painted)
     # Steep ground makes the editor refuse buildings, so they go on flat ground first.
     place(row for row in placements if row[0] in KEEPS)
     for owner, x, y in moved_courtyards(source, placements):
         editor.select(DELETE_TOOL, owner)
         editor.click(DELETE_TOOL, owner, x, y, (1, 2, 3))
-    place(row for row in placements if row[0] not in KEEPS)
+    # Keeps and yards turn the ground around them to dirt, so the farms' grass is painted after the keeps.
+    blank, painted = editor.save(work_dir / "keeps.map"), work_dir / "painted.map"
+    rewrite.rewrite_map(blank, painted, painted_ground(source, read_target(blank, LOGIC + 2000, VISUAL + 2000)))
+    editor.load(painted)
+    place(row for row in placements if row[0] in ON_OWN_GROUND)
+    place(row for row in placements if row[0] not in KEEPS and row[0] not in ON_OWN_GROUND)
+    # The editor now and then ignores a click for no visible reason, so ask again for what is missing.
     flat = editor.save(work_dir / "flat.map")
+    for attempt in range(1, 1 + RETRIES):
+        missing = not_standing(placements, read_target(flat, TARGET_BUILDINGS)[TARGET_BUILDINGS])
+        if not missing:
+            break
+        place(missing)
+        flat = editor.save(work_dir / f"flat-{attempt}.map")
     flat_sections = read_target(flat, LOGIC + 2000, VISUAL + 2000, HEIGHT + 2000, GROUND_HEIGHT + 2000, CLIFF + 2000,
                                 MARKER + 2000, OWNER + 2000, BUILDING_AT + 2000, ROCKS, TARGET_BUILDINGS)
     # Two rounds, because rewritten sections are stored large and the engine refuses files over about 10 MB.
@@ -577,6 +648,13 @@ def convert(game_root, source, work_dir, progress=lambda step: None):
         progress("loading the staged map")
         editor.load(staged)
         furnish(source, editor, misses, progress, work_dir / f"{name}-ground.map")
+        standing, ready = editor.save(work_dir / f"{name}-standing.map"), work_dir / f"{name}-ordered.map"
+        people = read_target(standing, TARGET_GROUPS, TARGET_UNITS)
+        # Written with runs: the group table is large, nearly empty, and would not fit the engine's file limit.
+        rewrite.rewrite_map(standing, ready, {TARGET_GROUPS: ordered_groups(source.orders, people[TARGET_GROUPS], people[TARGET_UNITS])},
+                            compressor=encode_dcl_runs)
+        progress("loading the map with orders")
+        editor.load(ready)
         return editor.save(work_dir / f"{name}.map"), misses
     converted, misses = finish("converted")
     lowered = 0
@@ -662,8 +740,12 @@ def compare(source, converted, held, substituted):
     walls = active & ((layers[LOGIC] & saved[LOGIC + 2000] & WALL) != 0)
     terrain["wall owners"] = {"source": int(walls.sum()), "matched": int((walls & (layers[OWNER] == saved[OWNER + 2000])).sum())}
     walkable = layers[PATH] != 0
-    sections = read_target(converted, TARGET_BUILDINGS, TARGET_UNITS, *source.scenario)
+    sections = read_target(converted, TARGET_BUILDINGS, TARGET_UNITS, TARGET_GROUPS, *source.scenario)
     table = sections[TARGET_UNITS]
+    orders = Counter(str(orders_at(sections[TARGET_GROUPS], start, TARGET_GROUP_ORDERS))
+                      for start, members in group_rows(sections[TARGET_GROUPS], TARGET_GROUP_STRIDE, TARGET_GROUP_MEMBER_BYTES)
+                      for number in members
+                      if struct.unpack_from("<H", table, number * TARGET_UNIT_STRIDE + TARGET_UNIT_KIND)[0] in UNIT_TOOLS)
     made = Counter(kind for start in range(TARGET_UNIT_STRIDE, len(table), TARGET_UNIT_STRIDE)
                    if (kind := struct.unpack_from("<H", table, start + TARGET_UNIT_KIND)[0]))
     units = Counter(kind for kind, _, _, _ in source.units)
@@ -679,6 +761,7 @@ def compare(source, converted, held, substituted):
                       "missing_types": dict(Counter(kind for kind, _, _ in (wanted - found).elements())),
                       "extra_types": dict(Counter(kind for kind, _, _ in (found - wanted).elements()))},
         "units": {kind: [units[kind], made[kind]] for kind in sorted(units | made)}, "cells": {**terrain, **same},
+        "orders": {"source": dict(Counter(str(row[4]) for row in source.orders if row[0] in UNIT_TOOLS)), "converted": dict(orders)},
         "walkable_cells": match(walkable, saved[PATH + 2000] != 0),
         "held": dict(held), "substituted": dict(substituted)}
 
