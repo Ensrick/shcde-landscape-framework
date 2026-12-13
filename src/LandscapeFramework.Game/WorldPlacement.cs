@@ -27,12 +27,12 @@ internal sealed class WorldPlacement
     internal const string European = "sh1de:european";
     internal const string ManagedHash = "bc8b6a395f01d48557db413600c8dd8d1fdfd3abdf97bfbbb68a3c56b04fd789";
     private sealed class Frame { internal int Group, Image; }
-    private sealed class Scope { internal string? Landscape; internal string Command = ""; internal int Kind; }
+    private sealed class Scope { internal string? Landscape; internal string Command = ""; internal int Kind; internal EditorAction? Action; }
     private const int ClickScope = 0, BrushScope = 1, VegetationScope = 2, AnimalScope = 3;
     // The last editor click, recorded where the game issues it: EditorDirector.preDLLCallActions
     // runs inside EngineInterface.run on the engine thread ("Stronghold1Engine"), not on
     // Unity's thread. Native brushes paint later in that engine tick, outside PlaceMapperItem.
-    private sealed class EditorAction { internal string Command = ""; internal string? Landscape; internal long Stamp; internal int Thread; }
+    private sealed class EditorAction { internal string Command = ""; internal string? Landscape; internal long Stamp; internal int Thread, X, Y; internal PlacementState? Scene; }
     private volatile EditorAction? lastAction;
     private static readonly long ActionLifetime = Stopwatch.Frequency * 2;
     [ThreadStatic] private static Stack<Scope>? scopes;
@@ -44,6 +44,7 @@ internal sealed class WorldPlacement
     private readonly List<IDisposable> subscriptions = new();
     private readonly Dictionary<int, PlacedObject> deleting = new();
     private PlacementState state = new();
+    private readonly object featureGate = new();
     private byte[]? invalidMetadata;
     private PlacementIl? managed;
     private AcceptedTerrainHook? native;
@@ -81,17 +82,17 @@ internal sealed class WorldPlacement
                 _ => invalidMetadata ?? state.Save(), (bytes, _) => {
                     try
                     {
-                        state = PlacementState.Load(bytes); invalidMetadata = null;
+                        var loaded = PlacementState.Load(bytes);
+                        ResetFeatureState(loaded, invalid: null);
                         metadataEpoch++;
                         log.LogInfo("Landscape identities loaded: " + state.TerrainCount + " terrain, " + state.ObjectCount + " objects.");
-                        var loaded = state;
                         unityContext.Post(_ => {
                             if (!missionActive || !ReferenceEquals(state, loaded) || loaded.TerrainCount + loaded.ObjectCount == 0) return;
                             try { RebindLoadedObjects(); Prepare(true); } catch (Exception error) { Warn(error); }
                         }, null);
                     }
-                    catch (Exception error) { invalidMetadata = (byte[])bytes.Clone(); state = new PlacementState(); Warn(error); }
-                }, () => { state = new PlacementState(); invalidMetadata = null; deleting.Clear(); dirty.Clear(); editor = false; missionActive = false; sceneEpoch++; }))
+                    catch (Exception error) { ResetFeatureState(new PlacementState(), (byte[])bytes.Clone()); Warn(error); }
+                }, () => { editor = false; missionActive = false; ResetFeatureState(new PlacementState(), invalid: null); deleting.Clear(); dirty.Clear(); sceneEpoch++; }))
                 throw new InvalidOperationException("Placement save handler is already registered.");
             subscriptions.Add(VegetationR3EventHooks.OnVegetationCreate.Observable.Subscribe(e => {
               try {
@@ -138,7 +139,7 @@ internal sealed class WorldPlacement
                 }
               } catch (Exception error) { Warn(error); }
             }));
-            subscriptions.Add(MapEditorR3EventHooks.OnSetTileType.Observable.Subscribe(e => Brush(e.Phase, "set-" + (int)e.TileType)));
+            subscriptions.Add(MapEditorR3EventHooks.OnSetTileType.Observable.Subscribe(e => Brush(e.Phase, "set-" + (int)e.TileType, e)));
             subscriptions.Add(MapEditorR3EventHooks.OnSetTileTypeToNone.Observable.Subscribe(e => Brush(e.Phase, "none")));
             subscriptions.Add(MapEditorR3EventHooks.OnVegetationPlace.Observable.Subscribe(e => Vegetation(e.Phase, (int)e.Mappers)));
             // 0.3.8: animals keep the landscape chosen when placed, for life.
@@ -172,7 +173,7 @@ internal sealed class WorldPlacement
             if (!editor || inGame || constructingOnly || mouseState == 0) return true;
             scope.Command = ((Enums.eMappers)mapper).ToString();
             bool allow = Decide(scope.Command, out scope.Landscape, out string result);
-            lastAction = new EditorAction { Command = scope.Command, Landscape = scope.Landscape, Stamp = Stopwatch.GetTimestamp(), Thread = Thread.CurrentThread.ManagedThreadId };
+            lastAction = new EditorAction { Command = scope.Command, Landscape = scope.Landscape, Stamp = Stopwatch.GetTimestamp(), Thread = Thread.CurrentThread.ManagedThreadId, X = x, Y = y, Scene = state };
             if (allow && scope.Landscape != null && EuropeanTools.IsFeature(scope.Command))
             {
                 watchBig = scope.Command.StartsWith("MAPPER_BIGROCK", StringComparison.Ordinal);
@@ -193,13 +194,14 @@ internal sealed class WorldPlacement
         if (choice == Identity.NativeLandscape) { if (Ready) landscape = choice; result = "crusader"; return true; }
         if (choice != European) { result = "native-unknown-choice"; return true; }
         var loaded = art;
+        // Terrain and named rocks are published together. Waiting here keeps a
+        // European stroke from drawing Crusader art until a later refresh.
+        if (loaded == null && (command == "MAPPER_ROCKY" || command == "MAPPER_BOULDERS" || (loading != null && EuropeanCandidates.Contains(command))))
+        { result = loading != null ? "blocked-loading" : "blocked-no-art"; return false; }
         if (Ready && loaded != null && loaded.Commands.Contains(command)) { landscape = European; result = "european"; return true; }
         // 0.3.8: rocks, animals and every vegetation tool record European even where
         // no European art exists yet; the art follows from installed content.
         if (Ready && EuropeanTools.IsTracked(command)) { landscape = European; result = "european-tracked"; return true; }
-        // A European tool used before its art finishes loading waits rather
-        // than painting Crusader cells the author did not ask for.
-        if (loaded == null && loading != null && EuropeanCandidates.Contains(command)) { result = "blocked-loading"; return false; }
         // Structures, height/eraser/back and tools without European art run
         // natively with no identity, instead of being blocked.
         result = Ready ? "native" : "native-hooks-not-ready";
@@ -207,7 +209,7 @@ internal sealed class WorldPlacement
     }
     // Native brush and vegetation calls run on the engine thread after the click
     // that requested them. Their SE events bracket exactly the native writes.
-    private void Brush(EventHookPhase phase, string kind)
+    private void Brush(EventHookPhase phase, string kind, BrushSetTileTypeEventArgs? edit = null)
     {
         try
         {
@@ -217,7 +219,7 @@ internal sealed class WorldPlacement
                 var action = lastAction;
                 long ticks = action == null ? -1 : Stopwatch.GetTimestamp() - action.Stamp;
                 if (editor && action != null && action.Thread == Thread.CurrentThread.ManagedThreadId && ticks >= 0 && ticks < ActionLifetime)
-                { scope.Command = action.Command; scope.Landscape = action.Landscape; }
+                { scope.Command = action.Command; scope.Landscape = action.Landscape; scope.Action = action; }
                 (scopes ??= new Stack<Scope>()).Push(scope);
                 Interlocked.Increment(ref brushes);
                 string key = scope.Command + "|" + scope.Landscape + "|" + kind;
@@ -230,11 +232,54 @@ internal sealed class WorldPlacement
             }
             else
             {
-                if (scopes != null && scopes.Count > 0 && scopes.Peek().Kind == BrushScope) scopes.Pop();
+                if (scopes != null && scopes.Count > 0 && scopes.Peek().Kind == BrushScope)
+                {
+                    var scope = scopes.Pop();
+                    if (edit != null) RepaintRockStyle(scope, edit);
+                }
                 Flush();
             }
         }
         catch (Exception error) { Warn(error); }
+    }
+    // Native Rocky/Boulders can accept the brush and keep all geometry bytes
+    // identical. A style stroke still applies to the matching live feature.
+    // The exact post call, packed GFX group, and property together exclude
+    // empty soil and a rejected or unrelated brush.
+    private void RepaintRockStyle(Scope scope, BrushSetTileTypeEventArgs edit)
+    {
+        var action = scope.Action;
+        string? landscape = scope.Landscape;
+        if (!editor || !Ready || action == null || !ReferenceEquals(action, lastAction) || landscape == null
+            || edit.ReturnValue != 1 || (int)edit.TileType != 0 || edit.CenterTileY != action.Y
+            || edit.BrushSize != 1) return;
+        int group;
+        TilePropertyFlag marker;
+        if (scope.Command == "MAPPER_ROCKY") { group = 56; marker = TilePropertyFlag.ImpassableEdge; }
+        else if (scope.Command == "MAPPER_BOULDERS") { group = 12; marker = TilePropertyFlag.HasStone; }
+        else return;
+        if (edit.TileProperty != marker) return;
+        var tiles = GameTileManagerAPI.Instance;
+        if (!tiles.IsTileInsideMapBounds(action.X, action.Y) || tiles.GetTileId(action.X, action.Y) != edit.CenterTileId) return;
+
+        // ReturnValue is for the whole brush. Only a one-cell stroke proves
+        // the accepted footprint when the engine leaves its geometry unchanged.
+        int tile = edit.CenterTileId;
+        var graphics = tiles.GetGfxLayer();
+        var structures = tiles.GetStructureLayer();
+        if (tile < 0 || tile >= graphics.Length || tile >= structures.Length || structures[tile] != 0 ||
+            (graphics[tile] >> 16) != group || !tiles.HasTilePropertyFlag(tile, marker)) return;
+
+        lock (featureGate)
+        {
+            if (!ReferenceEquals(action.Scene, state) || state.Ground(action.X, action.Y) == landscape) return;
+            int cell = action.X | (action.Y << 16);
+            featureCandidates.TryRemove(cell, out _);
+            changedCells.TryRemove(cell, out _);
+            state.AcceptGround(action.X, action.Y, landscape);
+            Interlocked.Increment(ref featureCells);
+            dirty.Add(cell);
+        }
     }
     private void Vegetation(EventHookPhase phase, int mapper)
     {
@@ -264,6 +309,7 @@ internal sealed class WorldPlacement
     internal int ObjectRecords => state.ObjectCount;
     internal bool ArtReady => art != null;
     internal Sprite? FrameSprite(int group, int frame) => art?.For(group, frame);
+    internal Sprite? FrameSprite(Sprite native) => art?.For(native);
     // Diagnostics: the last European ground frame drawn per cell (Unity thread only).
     private readonly Dictionary<int, string> routedFrames = new();
     internal string FrameAt(int x, int y) => routedFrames.TryGetValue(x | (y << 16), out var frame) ? frame : "none";
@@ -389,16 +435,26 @@ internal sealed class WorldPlacement
         frame.Group = group; frame.Image = image;
         if (changed && !featureCandidates.IsEmpty) TagFeature(tile.gameMapX, tile.gameMapY, group);
     }
-    private void TagFeature(int x, int y, int group)
+    private void TagFeature(int x, int y, int group, FeatureWatch? layerChange = null)
     {
-        int key = x | (y << 16);
-        if (!featureCandidates.TryGetValue(key, out var candidate)) return;
-        if (Stopwatch.GetTimestamp() > candidate.Until) { featureCandidates.TryRemove(key, out _); return; }
-        if (!candidate.AnyFrame && group != 12 && group != 56) return;
-        featureCandidates.TryRemove(key, out _);
         if (x < 0 || y < 0 || x >= PlacementState.Extent || y >= PlacementState.Extent) return;
-        state.AcceptGround(x, y, candidate.Landscape);
-        featureCells++;
+        int key = x | (y << 16);
+        if (!featureCandidates.TryGetValue(key, out var candidate) ||
+            (layerChange != null && !ReferenceEquals(layerChange, candidate))) return;
+        // Commit and retire the candidate together. A delayed Unity redraw
+        // must not restore a palette the engine has since painted over.
+        lock (featureGate)
+        {
+            if (!featureCandidates.TryGetValue(key, out var current) || !ReferenceEquals(current, candidate) ||
+                !ReferenceEquals(candidate.Scene, state)) return;
+            if (changedCells.TryGetValue(key, out var change) && ReferenceEquals(change, candidate))
+                changedCells.TryRemove(key, out _);
+            if (Stopwatch.GetTimestamp() > candidate.Until) { featureCandidates.TryRemove(key, out _); return; }
+            if (!candidate.AnyFrame && group != 12 && group != 56) return;
+            featureCandidates.TryRemove(key, out _);
+            state.AcceptGround(x, y, candidate.Landscape);
+            Interlocked.Increment(ref featureCells);
+        }
     }
     internal void RouteTile(Vector3Int location, ref TileData output)
     {
@@ -431,8 +487,8 @@ internal sealed class WorldPlacement
                 }
             }
             // A cell the layer diff found changed, whose rock frame was set before the diff ran.
-            if (location.z == 0 && frame != null && !featureCandidates.IsEmpty && state.Ground(cellX, cellY) != European && changedCells.ContainsKey(cellX | (cellY << 16)))
-            { changedCells.TryRemove(cellX | (cellY << 16), out _); TagFeature(cellX, cellY, frame.Group); }
+            if (location.z == 0 && frame != null && !featureCandidates.IsEmpty && changedCells.TryGetValue(cellX | (cellY << 16), out var layerChange))
+                TagFeature(cellX, cellY, frame.Group, layerChange);
             if (state.Ground(cellX, cellY) != European) return;
             if (location.z == 0 && frame != null) imported = art.For(frame.Group, frame.Image) ?? art.For(output.sprite);
             else if (location.z == 1) imported = art.For(tile.lastChevronFile, tile.lastChevronImage) ?? art.For(output.sprite);
@@ -777,12 +833,23 @@ internal sealed class WorldPlacement
     }
 
     // ---- 0.3.8: feature tools (rocks, boulders, iron, marsh, oil) ------------------
-    private sealed class FeatureWatch { internal int X0, Y0, X1, Y1, Ticks; internal bool AnyFrame; internal string Landscape = ""; internal int[] Values = null!; }
+    private sealed class FeatureWatch { internal int X0, Y0, X1, Y1, Ticks; internal PlacementState? Scene; internal bool AnyFrame; internal string Landscape = ""; internal long Until; internal int[] Values = null!; }
     // Engine thread finds changed cells; Unity thread tags only those that now draw a rock or
     // stone frame (groups 12, 56), so a rock never brings a patch of ground with it. Marsh
     // and oil are ground, so their changed cells are tagged whatever they draw.
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, (string Landscape, bool AnyFrame, long Until)> featureCandidates = new();
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, byte> changedCells = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, FeatureWatch> featureCandidates = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, FeatureWatch> changedCells = new();
+    private void ResetFeatureState(PlacementState replacement, byte[]? invalid)
+    {
+        lock (featureGate)
+        {
+            state = replacement;
+            invalidMetadata = invalid;
+            featureCandidates.Clear();
+            changedCells.Clear();
+            lastAction = null;
+        }
+    }
     private readonly List<FeatureWatch> watches = new(); // engine thread only
     private bool watchBig, watchGround;
     private delegate void PreDllOrig(EditorDirector self, ref int x, ref int y);
@@ -800,16 +867,24 @@ internal sealed class WorldPlacement
         // three tiles around the click). Edge blending outside it keeps its own landscape.
         int radius = Math.Max(0, size - 1) + (watchBig ? 2 : 1);
         var watch = new FeatureWatch { X0 = Math.Max(0, x - radius), Y0 = Math.Max(0, y - radius),
-            X1 = Math.Min(PlacementState.Extent - 1, x + radius), Y1 = Math.Min(PlacementState.Extent - 1, y + radius), Ticks = 4, Landscape = landscape, AnyFrame = !watchBig && watchGround };
+            X1 = Math.Min(PlacementState.Extent - 1, x + radius), Y1 = Math.Min(PlacementState.Extent - 1, y + radius), Ticks = 4, Scene = state, Landscape = landscape, AnyFrame = !watchBig && watchGround };
         watch.Values = new int[(watch.X1 - watch.X0 + 1) * (watch.Y1 - watch.Y0 + 1) * 4];
         // Arm every brush cell: big rocks are rock objects whose tile layers need not change,
         // so a cell is also tagged when its drawn frame changes to a rock frame (RememberFrame).
-        long until = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
-        if (changedCells.Count > 4096) changedCells.Clear();
-        if (featureCandidates.Count > 16384) featureCandidates.Clear();
-        for (int cy = watch.Y0; cy <= watch.Y1; cy++)
-            for (int cx = watch.X0; cx <= watch.X1; cx++)
-                featureCandidates[cx | (cy << 16)] = (landscape, watch.AnyFrame, until);
+        watch.Until = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
+        lock (featureGate)
+        {
+            if (!ReferenceEquals(watch.Scene, state)) return;
+            if (changedCells.Count > 4096) changedCells.Clear();
+            if (featureCandidates.Count > 16384) featureCandidates.Clear();
+            for (int cy = watch.Y0; cy <= watch.Y1; cy++)
+                for (int cx = watch.X0; cx <= watch.X1; cx++)
+                {
+                    int cell = cx | (cy << 16);
+                    featureCandidates[cell] = watch;
+                    changedCells.TryRemove(cell, out _);
+                }
+        }
         Sample(watch, compare: false);
         watches.Add(watch);
     }
@@ -818,6 +893,7 @@ internal sealed class WorldPlacement
         for (int i = watches.Count - 1; i >= 0; i--)
         {
             var watch = watches[i];
+            if (!ReferenceEquals(watch.Scene, state)) { watches.RemoveAt(i); continue; }
             Sample(watch, compare: true);
             if (--watch.Ticks <= 0) watches.RemoveAt(i);
         }
@@ -836,10 +912,15 @@ internal sealed class WorldPlacement
                 int a = valid ? gfx[id] : 0, b = valid ? logic[id] : 0, c = valid ? macro[id] : 0, d = valid ? height[id] : 0;
                 if (compare && valid && (watch.Values[index] != a || watch.Values[index + 1] != b || watch.Values[index + 2] != c || watch.Values[index + 3] != d))
                 {
-                    if (state.Ground(x, y) != watch.Landscape)
+                    lock (featureGate)
                     {
-                        changedCells[x | (y << 16)] = 0;
-                        dirty.Add(x | (y << 16));
+                        int cell = x | (y << 16);
+                        if (ReferenceEquals(watch.Scene, state) && featureCandidates.TryGetValue(cell, out var candidate) &&
+                            ReferenceEquals(watch, candidate) && state.Ground(x, y) != watch.Landscape)
+                        {
+                            changedCells[cell] = watch;
+                            dirty.Add(cell);
+                        }
                     }
                 }
                 watch.Values[index] = a; watch.Values[index + 1] = b; watch.Values[index + 2] = c; watch.Values[index + 3] = d;

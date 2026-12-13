@@ -9,7 +9,7 @@ internal sealed class WorldFrameData
 {
     internal string Name = "";
     internal int Group, Frame;
-    /// <summary>Named-family rows (Group = NamedRow) carry their family; the PhaseEnd row marks the end of the world rows.</summary>
+    /// <summary>Named-family rows carry their family. PhaseEnd marks when the editor terrain art can be published.</summary>
     internal string Family = "";
     internal const int NamedRow = -1, PhaseEnd = -2;
     internal ImportedResource Resource = null!;
@@ -52,20 +52,28 @@ internal sealed class WorldArtData
             Bytes += loaded.Bytes.Length;
             yield return new WorldFrameData { Name = name, Group = group, Frame = frame, Resource = resource, Bytes = loaded.Bytes };
         }
-        yield return new WorldFrameData { Group = WorldFrameData.PhaseEnd };
-        // Second phase (0.3.8): SH1 frames drawn in place of same-named Crusader frames.
+        // Rocky terrain needs its same-named art before the first European stroke.
         if (named != null)
-            foreach (var (id, name) in named)
-            {
-                string? family = NamedFamilies.Family(name);
-                if (family == null) continue;
-                reading = name;
-                var loaded = read(id); var resource = loaded.Resource;
-                if (resource.SourceType != "Sprite" || resource.SourceName != name || resource.Width > 2048 || resource.Height > 2048 || resource.Width < 1 || resource.Height < 1)
-                    throw new FormatException("Named source binding mismatch or excessive image dimensions: " + name);
-                Bytes += loaded.Bytes.Length;
-                yield return new WorldFrameData { Name = name, Group = WorldFrameData.NamedRow, Family = family, Resource = resource, Bytes = loaded.Bytes };
-            }
+            foreach (var row in ReadNamedFrames(named, read, rockyTerrain: true)) yield return row;
+        yield return new WorldFrameData { Group = WorldFrameData.PhaseEnd };
+        if (named != null)
+            foreach (var row in ReadNamedFrames(named, read, rockyTerrain: false)) yield return row;
         reading = "";
+    }
+
+    private IEnumerable<WorldFrameData> ReadNamedFrames(IReadOnlyList<(string Id, string Name)> named,
+        Func<string, (ImportedResource Resource, byte[] Bytes)> read, bool rockyTerrain)
+    {
+        foreach (var (id, name) in named)
+        {
+            string? family = NamedFamilies.Family(name);
+            if (family == null || (family == "tile_rocks8") != rockyTerrain) continue;
+            reading = name;
+            var loaded = read(id); var resource = loaded.Resource;
+            if (resource.SourceType != "Sprite" || resource.SourceName != name || resource.Width > 2048 || resource.Height > 2048 || resource.Width < 1 || resource.Height < 1)
+                throw new FormatException("Named source binding mismatch or excessive image dimensions: " + name);
+            Bytes += loaded.Bytes.Length;
+            yield return new WorldFrameData { Name = name, Group = WorldFrameData.NamedRow, Family = family, Resource = resource, Bytes = loaded.Bytes };
+        }
     }
 }
