@@ -63,6 +63,39 @@ that needs its player will fall in this check.
 
 `report.json` lists every one of these cases by type and number.
 
+### Results for the 173 installed maps
+
+Each map was converted, read back, and played for up to 16,000 ticks (20
+months) in both games with the same first steps and no further orders.
+
+| Check | Result |
+| --- | --- |
+| Converted, loaded and started | 173 of 173 |
+| Buildings in place | 11,966 of 12,166. 120 maps are complete |
+| Height, water, ground and wall cells | 98.4 to 100 percent, by layer |
+| Trees and plants | 90 percent. In a sample, five of six missing ones stood on a steep step, which Crusader turns into bare rock |
+| Scenario sections after Crusader's own save | Unchanged on all maps |
+| Maps on which scripted events fired | 67 |
+| Saved and continued in a fresh process | 144 of 144 that were still running |
+| Keep or granary placed first where the map waits for it | 102 of 102 |
+
+The 67 sieges cannot be compared, because the player changes sides. Of the
+other 106 maps, 99 ended the same way in both games: 94 were still open and 5
+were lost, within 1,400 ticks of each other. The seven others:
+
+- mission9, mission16, Mission61, Mission64, Mission71 and Pasture fell only in
+  Stronghold 1. On the two that were followed closely (mission9, Mission61) the
+  same troops started and the same attackers came in the same months, but
+  Crusader's units fight differently.
+- Rumania fell only in Crusader. Its seven wooden gates are open there.
+
+On mission10, mission12, mission52, mission53 and Revenge the calendar stands
+still in both games. Four are assaults in which the player has no keep. On
+mission10 it stops in April 1150.
+
+No map was played to a victory that needs a player. Four sieges were won by
+their own garrison. Nobody has judged the maps by eye in the running game.
+
 
 ### Formats that differ
 
@@ -707,22 +740,25 @@ launcher. Crusader's Restart from a loaded save depends on its map catalog.
 
 ### Converted Stronghold 1 maps
 
-The test campaign held three unmodified conversions in this order: the
-community siege Forest Hill, mission0 and mission7. Every step ran in the
-full game without a window, each in its own process, on one profile. The
-outcomes came from the maps' own events, and nothing was forced.
+The test campaign held four unmodified conversions in this order: the
+community siege Forest Hill, the same map again under a second ID, mission0
+and mission7. Every step ran in the full game without a window, each in its
+own process, on one profile. The outcomes came from the maps' own events, and
+nothing was forced.
 
 | Step | Result |
 | --- | --- |
-| Start the campaign | Forest Hill opened at its briefing and was won by its own garrison. The profile then held Forest Hill |
+| Start the campaign | The first mission opened at its briefing and was won by its own garrison. The profile then held it |
+| Continue | The second mission opened next, was won, and was added to the profile |
 | Continue | mission0 opened next and was lost. The profile did not change |
 | Retry | A new process opened mission0 again and lost again. The profile did not change |
-| Save at tick 4000, quit, load in a new process | The siege went on at tick 4006, was won and credited once |
+| Save at tick 4000, quit, load in a new process | The first siege went on from the save, was won and credited once |
 | Load the same save after that victory | Playable and won again. The profile stayed the same, byte for byte |
 
 mission7 was never reached, because mission0 cannot be won without orders.
-A victory in a mission that needs its player, and a whole original campaign
-from the first mission to the last, have not been played.
+All 22 original military missions were accepted as one campaign in their
+original order, but a victory in a mission that needs its player, and a whole
+campaign from the first mission to the last, have not been played.
 
 The game's own Restart opened a new session of mission0 and the campaign
 adopted it. In this test that session ended early: after a defeat Crusader
