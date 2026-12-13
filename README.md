@@ -78,9 +78,10 @@ See [the local script validation record](docs/UNATTENDED_SETUP_2026-10-15.md).
 
 **Expanded target:** playable SH1 maps, invasions and campaigns in Crusader,
 separate music/audio choices, and independent European/Crusader appearances for
-the Lord, Swordsman and Knight. These gameplay adapters and the in-game options
-menu are **not implemented**. Imported original maps and FSB audio remain marked
-as needing conversion. See [SH1 compatibility scope](docs/SH1_COMPATIBILITY.md).
+the Lord, Swordsman and Knight. Maps, scenarios and campaign order have working
+conversion tools, see the [porting guide](docs/SH1DE_MAP_PORTING.md). The audio
+and appearance choices and the in-game options menu are **not implemented**.
+FSB audio remains marked as needing conversion. See [SH1 compatibility scope](docs/SH1_COMPATIBILITY.md).
 Publisher permission for cross-game reuse remains unverified.
 
 ## Repositories and distribution

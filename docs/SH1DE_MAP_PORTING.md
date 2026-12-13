@@ -4,6 +4,87 @@ The content importer retains original maps as local source files. A playable
 conversion needs a Crusader-format file that preserves the map's geometry,
 initial state and applicable mission rules.
 
+## Convert a whole map
+
+`sh1de_convert_map.py` converts one map of any size and version: invasion,
+siege, economic or free build. It needs Windows x64, Python with NumPy and
+the installed Crusader folder. Both games and the source map are only read.
+
+```text
+python tools/sh1de_convert_map.py --game-root "C:/path/to/Crusader" --source old.map --work-dir new-folder
+python tools/sh1de_play_check.py --game-root "C:/path/to/Crusader" --map new-folder/converted.map --work-dir new-folder/check
+```
+
+The first command writes `converted.map` and `report.json`. Crusader's own
+editor commands place every building, tree, herd and unit, so the engine
+builds its own records. The converter then reads the saved map back and
+compares it with the source. The report counts what matched, what was
+replaced and what was held back.
+
+The second command plays the result without a window or orders, reports the
+calendar, the events and the outcome, saves, and plays on from the save in a
+fresh process. A castle that needs its player will fall in this check.
+
+### What changes on purpose
+
+| Stronghold 1 | In Crusader |
+| --- | --- |
+| Keep 5 | Keep 3, the same building |
+| Keeps 3 and 4 | Keep 2, with doors and campfire at the same cells. Keep 4 stood on 9 by 9 cells, keep 2 stands on 7 by 7 |
+| Wooden barracks | Mercenary post. A map that allows only the wooden barracks gets the stone barracks |
+| Siege maps | Invasions in which the player defends the castle. The besieging troops arrive as an army |
+| Economic maps | Invasions without an attacker, with the same goals |
+| Plain ground, texture 0 | Grass. Crusader would show sand, where its farms cannot stand |
+| Ground under farms | Grass on the farm's whole square, as Crusader demands |
+| Map edge too high for an army | A ramp along the original walking route. Crusader turns a steep edge into rock and the army would never arrive |
+| Units on a cliff edge | The nearest clear cell on the same level, for the same reason |
+
+### What is not carried over
+
+- Wooden gates (building 47) have no Crusader building. The wall stays open there.
+- Peasants, workers and townspeople saved with the map, and their cows,
+  dogs and chickens. Crusader sends its own people to the buildings.
+- Bears. Crusader has none.
+- Plants of type 15.
+- A small tower or dog cage that touches another one, and a farm that shares a
+  cell with another farm. Crusader refuses the second.
+- Ruined towers drawn by the author (buildings 87 to 89, on five maps).
+- Stronghold 1's own messages. Their text and speech are not in Crusader, so
+  the message events stay silent. Other events keep working.
+- Armies on maps without any signpost. Crusader then has no place for them to
+  arrive. This concerns The Gauntlet, Drei Gleichen and Island Warfare.
+- Scripted camera moves, story films and the briefing texts of the campaign.
+
+`report.json` lists every one of these cases by type and number.
+
+
+### Formats that differ
+
+The measured rules live next to the code that uses them, in
+`sh1de_scenario_transport.py` and `sh1de_convert_map.py`. These cost the most time:
+
+- Target cell = source cell + 200 on both axes, at every map size.
+- Invasion records have 33 troop slots in place of 17. Siege engines are
+  ordered catapult, trebuchet, siege tower, battering ram, shield, tunneler.
+- The two oldest maps (mission0 and mission1) keep the on/off numbers of their
+  event conditions in front of the limits. Left alone, the event fires on the
+  first day. The conversion equals Stronghold 1's own upgrade byte for byte.
+- A gate's direction is the building field at 0x102. Layer 1021 is only a
+  connectivity number that both engines compute again.
+- Moat and wall ownership are separate layers. The moat tool always digs 3 by 3.
+- Mines, pitch rigs and quarries need their ore flags under them, and farms
+  need grass on their whole square, before the editor accepts them.
+- A goods yard must share a side with an earlier yard of its owner, so yards
+  are placed in growing order.
+- Stronghold 1 levels the ground under a building. Crusader refuses the same
+  building on the slope, so everything is placed on flat ground and raised
+  afterwards, with the height written into its record.
+
+The sections below record the earlier controls, one layer at a time. The
+narrower `sh1de_convert_invasion.py` still exists for its verified profiles.
+
+## Earlier work
+
 Existing map tools provide independent references for the terrain layers.
 The SHC DE Map Editor recommends a native save after castle or height
 edits and documents gaps in derived terrain artwork. MapToPlay exports
@@ -36,21 +117,10 @@ The local header census recognized 173 installed maps. It found 2 version
 73 version 201 maps. The playable conversion controls use version 202 maps
 saved by the Stronghold editor.
 
-Among the installed maps, 70 use the current pipeline's active size of 400
-tiles. Nine of those have the standalone invasion role. Their starting
-dates all differ from the qualified January 1066 start. Supporting these
-maps requires a legacy layout path, additional starting dates and
-individual checks of the events and placements. The census reads headers
-and scenario scalars, so its counts describe admission before event or
-terrain conversion.
-
 An independent managed route census matched 81 installed maps to nine stock
 campaign and siege sequences. Mission85 is the fifth added-economic mission
-and carries an invasion header. The target campaign launcher accepts ordered
-manifests of verified standalone invasions. Four of the 81 maps meet the
-numeric profile's version, size and role checks. Mission85 passes its
-surface checks. The other three have additional surface values that need
-native controls. Every stock sequence still has unconverted maps.
+and carries an invasion header. The campaign launcher accepts ordered
+manifests of converted invasions.
 
 ## Check source files
 
@@ -650,18 +720,7 @@ made a normal resave of that older session, verified that the new save dropped
 the obsolete progress reference, and reached the same victory with the profile
 and original save intact.
 
-## Verify each conversion layer
-
-1. Extend terrain support to more map sizes, physical terrain properties,
-   resources and placements. Compare authored source and target controls at
-   the same coordinates before and after a Crusader editor save and reopen.
-2. Extend scenario support to other starting goods, availability, ownership,
-   invasions and timed events. Check event state on both sides of a one-shot
-   action. Report unsupported records with their native IDs.
-3. Verify two converted missions with explicit campaign order and progression.
-   Check launch, failure, retry, completion, unlock and resume. Crusader's
-   native Trail Maker covers skirmish trails. Scripted campaign progression
-   needs a verified runtime path. [Firefly's Trail Maker](https://fireflyworlds.com/2026/02/03/create-your-own-lord-the-winter-update-now-live/)
+## Distribution
 
 Distribute code, format mappings and original test fixtures. Build converted
 copies locally from the player's source maps. Keep the original map and emit
