@@ -216,6 +216,33 @@ terrain and marker layers across corresponding native phases. The
 seven-step test took 109.5 seconds and peaked at 257 MiB of job commit.
 The separate marsh-and-keep evidence below uses its own controlled recipe.
 
+### Replay legacy marsh terrain
+
+Use `tools/sh1de_legacy_marsh.py stage --inputs marsh-inputs.json` on the
+verified legacy Ford base, before any keep, troops or scenario settings.
+Staging writes only the physical terrain layer. Then run six `close`
+workers, each in its own process with a fresh output: the `noop`, `stock`
+and `typed` arms in the `first` phase, and the same arms again in the
+`fresh` phase from their first result. Finish with `verify`, passing all
+six receipts.
+
+The `stock` arm paints each cell with the editor's own marsh control. The
+`typed` arm settles the staged cells. On mission85 both arms agreed on all
+9,654 marsh cells, and a fresh reopen of the typed map kept its terrain
+and auxiliary layers. The eight steps took 409 seconds. `verify` hands off
+the first typed map.
+
+Section 1053 is a 4-byte native value that this check treats as a clock
+counter. It stayed 0 in every first-phase map and became 158 in every
+fresh one, including the arm that changed nothing. What it represents
+has not been identified. A fresh map may change it only if all three arms
+hold the same value; any other protected change stops the command. The
+report records it in `fresh_clock_counter_changed`.
+
+3,147 source cells stay held where terrain or markers conflict. Placing
+the keep after this stage, troops, rendering and gameplay are not
+verified by this command.
+
 ### Stage the legacy starting date, inventory and active events
 
 Use the explicit `sh1de-201-active-scenario300` profile after the terrain and
