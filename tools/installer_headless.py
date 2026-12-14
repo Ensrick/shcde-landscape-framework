@@ -16,6 +16,7 @@ import traceback
 
 import local_installer as installer
 import setup_workflow as workflow
+import sh1de_inventory
 
 
 class Parser(argparse.ArgumentParser):
@@ -25,19 +26,25 @@ class Parser(argparse.ArgumentParser):
 
 def parser():
     result = Parser(description=__doc__)
-    result.add_argument("action", choices=("setup", "check", "verify", "remove", "update"), nargs="?", default="setup")
+    result.add_argument("action", choices=("setup", "check", "verify", "remove", "update", "inventory", "export-audio"), nargs="?", default="setup")
     result.add_argument("--framework-package", type=Path)
     result.add_argument("--sh1-root", type=Path)
     result.add_argument("--shc-root", type=Path)
     content = result.add_mutually_exclusive_group()
     content.add_argument("--store", type=Path)
-    content.add_argument("--library", type=Path, help="Reuse a selected, previously converted revision; all files are verified")
+    content.add_argument("--library", type=Path, help="Use a converted revision; inventory reads metadata only")
     result.add_argument("--profile", choices=("all", "european", "required"), default="all")
     result.add_argument("--requirements", type=Path)
     result.add_argument("--catalog", type=Path)
     result.add_argument("--graphics-only", action="store_true")
     result.add_argument("--editor", choices=("keep", "enable", "disable"), default="keep")
     result.add_argument("--apishared-archive", type=Path, help="Opt in to installing the separate official APIShared 0.9.2 ZIP")
+    audio = result.add_argument_group("export-audio options")
+    audio.add_argument("--asset-id", help="Exact source asset ID of one imported FSB5 Vorbis bank")
+    audio.add_argument("--all-banks", action="store_true", help="Export or verify each imported bank sequentially")
+    audio.add_argument("--vgmstream-archive", type=Path, help="Official vgmstream r2168 Windows x64 ZIP, acquired separately")
+    audio.add_argument("--out", type=Path, help="New local .wav file outside the game installations and content store")
+    audio.add_argument("--out-dir", type=Path, help="Existing local directory for resumable per-bank exports")
     result.add_argument("--log-file", type=Path)
     result.add_argument("--result-file", type=Path)
     return result
@@ -93,6 +100,16 @@ def installed_state(shc, sh1, full=True):
 
 
 def operate(args, package):
+    if args.action == "export-audio":
+        import sh1de_audio_export
+        if args.all_banks:
+            return sh1de_audio_export.export_all_banks(archive=args.vgmstream_archive, out_dir=args.out_dir,
+                                                       shc_root=args.shc_root, store=args.store, library=args.library)
+        return sh1de_audio_export.export_audio(asset_id=args.asset_id, archive=args.vgmstream_archive, out=args.out,
+                                               shc_root=args.shc_root, store=args.store, library=args.library)
+    if args.action == "inventory":
+        installer.bridge.require(not args.apishared_archive, "--apishared-archive only applies to setup")
+        return sh1de_inventory.inventory(shc_root=args.shc_root, store=args.store, library=args.library)
     paths = roots(args)
     shc, sh1 = paths["shcde"], paths.get("sh1de")
     if args.action == "remove":
@@ -160,18 +177,31 @@ def write_result(path, result):
         os.replace(staging, path)
 
 
+def in_batch_entry(path, directory):
+    if directory is None or not path.is_relative_to(directory) or path == directory:
+        return False
+    entry = path.relative_to(directory).parts[0].lower()
+    return len(entry) == 64 and all(character in "0123456789abcdef" for character in entry)
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     # Recover output locations even when the remaining arguments are invalid.
     output = Parser(add_help=False)
     output.add_argument("--log-file", type=Path)
     output.add_argument("--result-file", type=Path)
+    output.add_argument("--out", type=Path)
+    output.add_argument("--out-dir", type=Path)
+    output.add_argument("--vgmstream-archive", type=Path)
     locations, _ = output.parse_known_args(argv)
     directory = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "LandscapeFramework/Logs"
     stem = "headless-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     log_path = (locations.log_file or directory / (stem + ".log")).resolve()
     result_path = (locations.result_file or log_path.with_suffix(".json")).resolve()
-    if log_path == result_path:
+    audio_paths = {path.resolve() for path in (locations.out, locations.vgmstream_archive) if path is not None}
+    batch = locations.out_dir.resolve() if locations.out_dir else None
+    if (log_path == result_path or audio_paths.intersection((log_path, result_path))
+            or any(path == batch or in_batch_entry(path, batch) for path in (log_path, result_path))):
         return 2
     result = {"schema": 1, "success": False, "action": None, "exit_code": 1,
               "log_file": str(log_path), "result_file": str(result_path), "game_launched": False}
@@ -184,6 +214,16 @@ def main(argv=None):
                     args = parser().parse_args(argv)
                     if args.action == "setup" and not args.library and args.profile == "required" and not args.requirements:
                         raise ValueError("--profile required needs --requirements")
+                    audio = (args.asset_id, args.vgmstream_archive, args.out, args.all_banks, args.out_dir)
+                    if args.action == "export-audio":
+                        single = args.asset_id and args.out and not (args.all_banks or args.out_dir)
+                        batch = args.all_banks and args.out_dir and not (args.asset_id or args.out)
+                        if not (args.vgmstream_archive and (single or batch)):
+                            raise ValueError("export-audio needs --vgmstream-archive and either --asset-id with --out or --all-banks with --out-dir")
+                        if args.apishared_archive or args.sh1_root:
+                            raise ValueError("export-audio selects an imported library and does not take --apishared-archive or --sh1-root")
+                    elif any(audio):
+                        raise ValueError("Audio export options only apply to export-audio")
                 except ValueError as error:
                     result["exit_code"] = 2
                     raise error

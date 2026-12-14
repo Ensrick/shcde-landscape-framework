@@ -47,6 +47,43 @@ Flags include `--editor keep|enable|disable`, `--sh1-root`, `--shc-root`, `--sto
 `--graphics-only`, `--log-file` and `--result-file`. With no arguments it opens
 the existing GUI. Headless dispatch does not import Tk or GUI modules.
 
+Current installer source also supports `--headless inventory` and the
+**View installed content** action. Inventory reads the selected library's
+manifests and reports the available formats and conversion requirements.
+Use `--shc-root` for the library connected to an installed game, `--store`
+for a local store's current revision, or `--library` for a specific revision.
+The report uses metadata only. The separate `verify` action reads and hashes
+the asset files.
+
+### Export embedded audio
+
+The source installer can export one imported single-stream FSB5 Vorbis bank to
+PCM16 WAV. Select the source asset `id` from `sources/pack.json`, then give the
+installer the official Windows x64 `vgmstream-win64.zip` from release `r2168`.
+The exporter verifies the archive and the selected bank against their SHA-256
+digests. It keeps the exported WAV in the directory you choose outside both
+games and the library. [Official vgmstream archive](https://github.com/vgmstream/vgmstream/releases/expanded_assets/r2168)
+
+```powershell
+local/python/Scripts/python.exe tools/landscape_installer.py --headless export-audio `
+  --store 'C:/path/to/content-store' --asset-id 'sh1de:resource-v1/audioclip/RESOURCE-ID' `
+  --vgmstream-archive 'C:/path/to/vgmstream-win64.zip' --out 'C:/exports/sound.wav'
+```
+
+The export preserves sample rate and channels and checks the decoded frame count.
+Its receipt gives the source ID, hashes and WAV format. `se_wav_format_compatible`
+indicates compatibility with Script Extender's 44.1 kHz PCM16 WAV reader. A mod
+still needs to load the file and attach it to an in-game sound. This command is
+available in source builds with the exporter.
+
+To export every eligible bank from the selected library in one run, pass
+`--all-banks --out-dir` in place of `--asset-id --out`. Use an existing folder
+outside the games and content library. The exporter prepares the decoder once,
+then converts and verifies one bank at a time. Each bank gets an `audio.wav` and
+a `receipt.json` in a directory named by the SHA-256 of its stable asset ID.
+Run the same command again to verify and reuse completed exports. The report
+lists any banks that failed, and each successful export remains available.
+
 Each run writes an activity log and atomic JSON result under
 `%LOCALAPPDATA%/LandscapeFramework/Logs`, or the supplied `-LogFile`/`-ResultFile`.
 The result records success, exit code, paths, installed source commit, resource
@@ -223,6 +260,17 @@ editor import and `--graphics-only` omits new source imports. Existing source
 resources are retained for earlier consumers. `--editor keep|enable|disable`
 controls explicit editor activation. These use the GUI's same workflow.
 
+To prepare a library for mod development without installing framework code, use
+the packaged import-only command with the two Steam game folders and a separate
+content store. The builder changes `current.json` in the specified store on
+success. Choose a fresh store if the library connected to your game should stay
+selected. Reuse an existing `all` library when it already contains the resources
+you need.
+
+```text
+LandscapeFrameworkInstaller.exe --cli build --sh1-root "C:/path/to/SH1DE" --shc-root "C:/path/to/SHCDE" --store "C:/path/to/staged-library" --profile all --include-sources
+```
+
 ## Developer build and validation
 
 Use isolated Python 3.13 on Windows (observed 3.13.5), installing
@@ -239,9 +287,9 @@ runtime, import libraries/notices and only this framework's DLLs. Steam, game
 DLLs, shared mod dependencies and game graphics are excluded. No elevated launch
 is requested; protected game folders need separately granted write permission.
 Receipts record source/dependency/file hashes. Publication is not implemented.
-The frozen application excludes the unused FMOD decoding backend. Source audio
-extraction does not call it; FSB payloads are retained with a conversion-required
-flag. No decoder is downloaded or game audio executed during import.
+The frozen application excludes the FMOD decoding backend. Source audio import
+retains FSB payloads with a conversion-required flag. The optional single-bank
+WAV export reads a separately supplied decoder archive.
 
 For read-only-source validation without game installation:
 

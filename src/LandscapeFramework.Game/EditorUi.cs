@@ -37,16 +37,18 @@ internal sealed class EditorUi : INoesisElementBindingAware
         this.log = log; this.world = world;
         if (world != null) world.PreparationChanged += PreparationChanged;
     }
-    private void PreparationChanged()
+    private void PreparationChanged(string landscape)
     {
-        if (!editor || session.SelectedId != WorldPlacement.European) return;
-        // Ground and trees publish before the named families finish loading.
-        if (world!.ArtReady || !world.Loading) SafeRefresh();
+        if (!editor || session.SelectedPalette is not EditorPaletteDefinition palette) return;
+        var pack = packs[palette.Id];
+        if ((pack.Terrain != null ? palette.Id : pack.RequiresSh1De ? WorldPlacement.European : null) != landscape) return;
+        SafeRefresh();
     }
     internal void Add(EditorPack pack)
     {
         if (root != null) throw new InvalidOperationException("Register editor packs before HUD creation; live pack registration is not supported.");
         session.Register(pack.Palette); packs.Add(pack.Palette.Id, pack);
+        if (pack.Terrain != null) world?.RegisterTerrain(pack.Terrain);
     }
     internal string SelectedId => session.SelectedId;
     /// <summary>Whole-editor SH1 icon skin for a palette, derived from the installed HUD files at HUD load.</summary>
@@ -57,6 +59,18 @@ internal sealed class EditorUi : INoesisElementBindingAware
     internal bool Editor => editor;
     /// <summary>Self-test: select a landscape through the real dropdown handler.</summary>
     internal bool SelectForTest(int index) { if (selector == null || index < 0 || index >= selector.Items.Count) return false; selector.SelectedIndex = index; return true; }
+    internal bool HasRegisteredPack(string id) => packs.ContainsKey(id);
+    internal bool SelectForTest(string id)
+    {
+        if (id == Identity.NativeLandscape) return SelectForTest(0);
+        int index = 1;
+        foreach (var palette in session.Palettes)
+        {
+            if (palette.Id == id) return SelectForTest(index);
+            index++;
+        }
+        return false;
+    }
     /// <summary>Self-test: element, command and whether each button now shows the expected SH1 icon.</summary>
     internal List<string> DescribeSkin()
     {
@@ -145,13 +159,28 @@ internal sealed class EditorUi : INoesisElementBindingAware
         log.LogInfo("LF_UI stage=select-begin landscape=" + id);
         try
         {
-            // Change cursor/session state only, never already placed content.
-            EditorDirector.instance?.CancelPlacement();
+            // Ground brushes use the selected landscape on the next stroke.
+            // CancelPlacement clears the native action while leaving the
+            // brush button checked, so it must not run for an active brush.
+            if (!HasActiveTerrainBrush()) EditorDirector.instance?.CancelPlacement();
             session.Select(id);
             SafeRefresh();
         }
         catch (Exception error) { RestoreNative(error); }
         finally { log.LogInfo("LF_UI stage=select-end landscape=" + session.SelectedId + " elapsed_ms=" + clock.ElapsedMilliseconds); }
+    }
+    private static bool HasActiveTerrainBrush()
+    {
+        var controls = MainControls.instance;
+        if (controls == null || controls.CurrentAction != 3) return false;
+        var mapper = (Enums.eMappers)controls.CurrentSubAction;
+        string command = mapper.ToString();
+        // The remaining texture, height and water commands use native art,
+        // but share the same native terrain action as the imported brushes.
+        return TerrainPack.IsGroundBrush(command) || EuropeanTools.IsIdentityNeutral(command) || EuropeanTools.IsFeature(command)
+            || mapper is Enums.eMappers.MAPPER_MAX or Enums.eMappers.MAPPER_STONES or Enums.eMappers.MAPPER_PEBBLES
+                or Enums.eMappers.MAPPER_SEA or Enums.eMappers.MAPPER_RIVER or Enums.eMappers.MAPPER_FORD
+                or Enums.eMappers.MAPPER_FOAM or Enums.eMappers.MAPPER_RIPPLE;
     }
     private void SafeRefresh()
     {
@@ -189,13 +218,14 @@ internal sealed class EditorUi : INoesisElementBindingAware
         {
             string? reason = SteamContentAccess.Denial();
             if (reason != null) throw new InvalidOperationException(reason);
-            // Never disable editor menus while art loads: structures and every
-            // tool without European art keep working natively (0.3.6).
-            if (world != null && !world.Prepare())
-            {
-                status.Text = world.PreparationStatus;
-                return;
-            }
+        }
+        // Keep editor menus usable during preparation. Only a brush declared
+        // by a pending terrain pack waits for its art.
+        string? terrain = pack.Terrain != null ? palette.Id : pack.RequiresSh1De ? WorldPlacement.European : null;
+        if (world != null && terrain != null && !world.Prepare(terrain))
+        {
+            status.Text = world.TerrainPreparationStatus(terrain);
+            return;
         }
         var presentationClock = Stopwatch.StartNew();
         log.LogInfo("LF_UI stage=palette-gui-begin landscape=" + palette.Id);

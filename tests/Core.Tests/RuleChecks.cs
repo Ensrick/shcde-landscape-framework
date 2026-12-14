@@ -61,6 +61,26 @@ static class RuleChecks
         copy.RemoveUnit(12, 9001); copy.RemoveWall(11, 20);
         Check(copy.UnitLandscape(12, 9001) == null && copy.WallAt(11, 20) == null, "removals apply");
 
+        // Repainting every ground cell must not suppress art for saved European objects.
+        const string registered = "fixture:moorland";
+        Action<PlacementState>[] placeEuropean = {
+            map => map.AcceptObject(7, 8, 5, 77, Euro),
+            map => map.AcceptUnit(12, 9001, 44, Euro),
+            map => map.AcceptBuilding(3, 501, 111, Euro),
+            map => map.AcceptWall(11, 20, Euro),
+        };
+        foreach (var place in placeEuropean)
+        {
+            var objectOnly = new PlacementState();
+            place(objectOnly);
+            var restored = PlacementState.Load(objectOnly.Save());
+            Check(restored.HasRecords && restored.HasNonTerrainLandscape(Euro), "a saved object alone requires European art");
+            objectOnly.AcceptGround(3, 4, registered);
+            restored = PlacementState.Load(objectOnly.Save());
+            Check(restored.SnapshotTerrainLandscapes().SequenceEqual(new[] { registered }) && restored.HasNonTerrainLandscape(Euro),
+                "a saved object still requires European art when all ground uses a registered pack");
+        }
+
         // A version 1 file (0.3.7 and earlier) still loads.
         using (var stream = new MemoryStream())
         using (var writer = new BinaryWriter(stream, Encoding.UTF8, true))

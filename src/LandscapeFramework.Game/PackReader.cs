@@ -18,8 +18,78 @@ public sealed class EditorPack
     public EditorPaletteDefinition Palette { get; }
     public IReadOnlyDictionary<string, GuiCrop> Crops { get; }
     public bool RequiresSh1De { get; }
-    internal EditorPack(EditorPaletteDefinition palette, Dictionary<string, GuiCrop> crops, bool requiresSh1De)
-    { Palette = palette; Crops = new ReadOnlyDictionary<string, GuiCrop>(crops); RequiresSh1De = requiresSh1De; }
+    internal TerrainPack? Terrain { get; }
+    internal EditorPack(EditorPaletteDefinition palette, Dictionary<string, GuiCrop> crops, bool requiresSh1De, TerrainPack? terrain)
+    {
+        Palette = palette; Crops = new ReadOnlyDictionary<string, GuiCrop>(crops);
+        RequiresSh1De = requiresSh1De; Terrain = terrain;
+    }
+}
+
+// Pack-local immutable bindings. The game owns the native brush and acceptance;
+// a binding only selects art for a particular native ground frame.
+internal sealed class TerrainPack
+{
+    internal readonly EditorPaletteDefinition Palette;
+    internal readonly bool RequiresSh1De;
+    internal readonly string ResourceRoot;
+    internal readonly long TextureBytes;
+    internal readonly IReadOnlyList<(int Group, int Frame, string Name, ImportedResource Asset)> Frames;
+    private readonly HashSet<string> commands;
+    internal bool Supports(string command) => commands.Contains(command);
+    internal static bool IsGroundBrush(string command) => command == "MAPPER_GRASS" || command == "MAPPER_DIRT"
+        || command == "MAPPER_LAND" || EuropeanTools.IsCoveredGround(command);
+
+    internal TerrainPack(EditorPaletteDefinition palette, bool requiresSh1De, string resourceRoot, JsonElement assets,
+        JsonElement definition, string gameHash)
+    {
+        Palette = palette; RequiresSh1De = requiresSh1De; ResourceRoot = resourceRoot;
+        if (definition.GetProperty("schema").GetInt32() != 1 || PackReader.Text(definition, "landscape") != palette.Id
+            || PackReader.Text(definition, "native_assembly_sha256") != gameHash)
+            throw new FormatException("World bindings do not match the editor pack and game assembly.");
+        commands = new HashSet<string>(StringComparer.Ordinal);
+        var paletteCommands = new HashSet<string>(palette.Objects.Select(item => item.NativeCommand), StringComparer.Ordinal);
+        foreach (var entry in definition.GetProperty("commands").EnumerateArray())
+        {
+            string command = entry.GetString() ?? "";
+            if (!IsGroundBrush(command) || !paletteCommands.Contains(command) || !commands.Add(command))
+                throw new FormatException("World command must be a unique ground brush in the editor palette: " + command);
+        }
+        if (commands.Count == 0) throw new FormatException("At least one mapped ground brush is required.");
+        var sprites = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var asset in assets.EnumerateArray())
+            if (PackReader.Text(asset, "source_type") == "Sprite") sprites.Add(PackReader.Text(asset, "id"), asset);
+        var bindings = definition.GetProperty("resources");
+        if (bindings.GetArrayLength() < 1 || bindings.GetArrayLength() > 10000)
+            throw new FormatException("Invalid registered terrain frame count.");
+        var frames = new List<(int, int, string, ImportedResource)>();
+        var knownAssets = new Dictionary<string, ImportedResource>(StringComparer.Ordinal);
+        var slots = new HashSet<(int, int)>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var binding in bindings.EnumerateArray())
+        {
+            int group = binding.GetProperty("native_group").GetInt32(), frame = binding.GetProperty("native_frame").GetInt32();
+            string name = PackReader.Text(binding, "native_name"), id = Identity.Check(PackReader.Text(binding, "id"));
+            if ((group != 2 && group != 3 && group != 9 && group != 12 && group != 55 && group != 60)
+                || frame < 0 || frame > 10000 || string.IsNullOrWhiteSpace(name) || name.Any(char.IsControl)
+                || !slots.Add((group, frame)) || !names.Add(name))
+                throw new FormatException("Invalid or duplicate native terrain frame binding.");
+            if (!knownAssets.TryGetValue(id, out var resource))
+            {
+                if (!sprites.TryGetValue(id, out var asset)) throw new FormatException("World sprite is not in this pack: " + id);
+                resource = new ImportedResource(asset, resourceRoot);
+                if (resource.Width < 1 || resource.Width > 2048 || resource.Height < 1 || resource.Height > 2048
+                    || !(resource.PivotX >= 0 && resource.PivotX <= 1 && resource.PivotY >= 0 && resource.PivotY <= 1))
+                    throw new FormatException("Invalid terrain sprite size or pivot: " + id);
+                TextureBytes += (long)resource.Width * resource.Height * 4;
+                if (TextureBytes > 128L * 1024 * 1024)
+                    throw new FormatException("Registered terrain textures exceed 128 MiB of decoded RGBA art.");
+                knownAssets.Add(id, resource);
+            }
+            frames.Add((group, frame, name, resource));
+        }
+        Frames = frames.AsReadOnly();
+    }
 }
 
 public sealed class GuiCrop
@@ -74,8 +144,26 @@ public static class PackReader
         if (new FileInfo(path).Length > 8 * 1024 * 1024) throw new FormatException("Pack metadata exceeds 8 MiB.");
         return JsonDocument.Parse(File.ReadAllText(path), new JsonDocumentOptions { MaxDepth = 32 });
     }
-    private static string Text(JsonElement element, string key) => element.GetProperty(key).GetString()
+    internal static string Text(JsonElement element, string key) => element.GetProperty(key).GetString()
         ?? throw new FormatException("Missing text: " + key);
+
+    internal static byte[] ReadVerified(string path, string expectedHash, int limit, string description)
+    {
+        using var file = File.OpenRead(path);
+        if (file.Length > limit) throw new FormatException(description + " exceeds the permitted size.");
+        byte[] bytes = new byte[checked((int)file.Length)];
+        for (int offset = 0; offset < bytes.Length;)
+        {
+            int count = file.Read(bytes, offset, bytes.Length - offset);
+            if (count == 0) throw new EndOfStreamException(description + " changed while reading.");
+            offset += count;
+        }
+        if (file.ReadByte() != -1) throw new FormatException(description + " changed while reading.");
+        using var sha = SHA256.Create();
+        if (BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant() != expectedHash)
+            throw new FormatException(description + " has changed.");
+        return bytes;
+    }
 
     public static EditorPack Read(string root, string nativeAssemblyHash)
     {
@@ -111,7 +199,17 @@ public static class PackReader
                 Text(entry, "native_command"), Text(entry, "label"), keys));
         }
         bool requiresSh1De = manifest.RootElement.TryGetProperty("source_game", out var sourceGame) && sourceGame.GetString() == "sh1de";
-        return new EditorPack(new EditorPaletteDefinition(Text(definition, "id"), Text(definition, "label"), objects), crops, requiresSh1De);
+        var palette = new EditorPaletteDefinition(Text(definition, "id"), Text(definition, "label"), objects);
+        TerrainPack? terrain = null;
+        if (definition.TryGetProperty("world_definition_sha256", out var worldHash))
+        {
+            if (palette.Id == "sh1de:european") throw new FormatException("European terrain is supplied by the local SH1:DE library.");
+            byte[] bytes = ReadVerified(Inside(root, "world.json"), worldHash.GetString() ?? "", 8 * 1024 * 1024, "World definition");
+            int start = bytes.Length >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf ? 3 : 0;
+            using var world = JsonDocument.Parse(new ReadOnlyMemory<byte>(bytes, start, bytes.Length - start), new JsonDocumentOptions { MaxDepth = 32 });
+            terrain = new TerrainPack(palette, requiresSh1De, importedRoot, manifest.RootElement.GetProperty("assets"), world.RootElement, nativeAssemblyHash);
+        }
+        return new EditorPack(palette, crops, requiresSh1De, terrain);
     }
 
     private static Dictionary<string, GuiCrop> ReadCrops(IEnumerable<string> dictionaries,
