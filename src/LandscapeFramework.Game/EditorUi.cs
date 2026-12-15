@@ -145,13 +145,29 @@ internal sealed class EditorUi : INoesisElementBindingAware
         log.LogInfo("LF_UI stage=select-begin landscape=" + id);
         try
         {
-            // Change cursor/session state only, never already placed content.
-            EditorDirector.instance?.CancelPlacement();
+            // Ground brushes use the selected landscape on the next stroke.
+            // CancelPlacement clears the native action while leaving the
+            // brush button checked, so it must not run for an active brush.
+            if (!HasActiveTerrainBrush()) EditorDirector.instance?.CancelPlacement();
             session.Select(id);
             SafeRefresh();
         }
         catch (Exception error) { RestoreNative(error); }
         finally { log.LogInfo("LF_UI stage=select-end landscape=" + session.SelectedId + " elapsed_ms=" + clock.ElapsedMilliseconds); }
+    }
+    private static bool HasActiveTerrainBrush()
+    {
+        var controls = MainControls.instance;
+        if (controls == null || controls.CurrentAction != 3) return false;
+        var mapper = (Enums.eMappers)controls.CurrentSubAction;
+        string command = mapper.ToString();
+        // The remaining texture, height and water commands use native art,
+        // but share the same native terrain action as the imported brushes.
+        return mapper is Enums.eMappers.MAPPER_LAND or Enums.eMappers.MAPPER_DIRT or Enums.eMappers.MAPPER_GRASS
+            || EuropeanTools.IsCoveredGround(command) || EuropeanTools.IsIdentityNeutral(command) || EuropeanTools.IsFeature(command)
+            || mapper is Enums.eMappers.MAPPER_MAX or Enums.eMappers.MAPPER_STONES or Enums.eMappers.MAPPER_PEBBLES
+                or Enums.eMappers.MAPPER_SEA or Enums.eMappers.MAPPER_RIVER or Enums.eMappers.MAPPER_FORD
+                or Enums.eMappers.MAPPER_FOAM or Enums.eMappers.MAPPER_RIPPLE;
     }
     private void SafeRefresh()
     {
