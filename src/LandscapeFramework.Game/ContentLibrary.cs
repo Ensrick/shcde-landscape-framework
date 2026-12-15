@@ -17,6 +17,7 @@ public sealed class ImportedResource
     public string SourceType { get; }
     public string SourceName { get; }
     public string Format { get; }
+    /// <summary>The catalog's declared category, including legacy labels on older libraries.</summary>
     public string Category { get; }
     /// <summary>Original SH1 maps, FSB banks and opaque data need a verified
     /// adapter/decoder before use. Resolving a path does not convert gameplay.</summary>
@@ -27,6 +28,8 @@ public sealed class ImportedResource
     public float PivotY { get; }
     public float PixelsPerUnit { get; }
     internal string RelativePath { get; }
+    internal bool IsLegacyLooseAudio => Category == "data" && SourceType == "SourceFile"
+        && !RequiresConversion && (Format is "wav" or "ogg" or "mp3");
     internal ImportedResource(JsonElement row, string root)
     {
         Id = Identity.Check(Text(row, "id")); RelativePath = Text(row, "path"); FilePath = PackReader.RelativePath(root, RelativePath);
@@ -288,7 +291,13 @@ internal sealed class ContentLibrary
         CheckAccess();
         var result = new List<string>();
         foreach (var pair in assets)
-            if (category == null || pair.Value.Category == category) result.Add(pair.Key);
+        {
+            // The initial source importer listed loose speech under data. Keep
+            // its original category and data query results while offering it to
+            // audio consumers of libraries already on disk.
+            if (category == null || pair.Value.Category == category || (category == "audio" && pair.Value.IsLegacyLooseAudio))
+                result.Add(pair.Key);
+        }
         result.Sort(StringComparer.Ordinal);
         return result.AsReadOnly();
     }

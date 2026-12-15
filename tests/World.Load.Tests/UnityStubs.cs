@@ -11,6 +11,9 @@ public sealed class spriteLoader
     public static spriteLoader instance = new();
     public bool spritesLoaded = true;
     private readonly Dictionary<string, UnityEngine.Sprite> sprites = new();
+    private readonly Dictionary<(int, int), UnityEngine.Sprite> frames = new();
+    public void SetGMSprite(int group, int frame, string name) => frames[(group, frame)] = GetSprite(name);
+    public UnityEngine.Sprite GetGMSprite(Enums.GM group, int frame) => frames[((int)group, frame)];
     public UnityEngine.Sprite GetSprite(string name)
     {
         UnityEngine.Object.CheckThread();
@@ -18,6 +21,8 @@ public sealed class spriteLoader
         return sprite;
     }
 }
+public static class Enums { public enum GM { } }
+
 namespace UnityEngine
 {
     public class Object
@@ -47,14 +52,19 @@ namespace UnityEngine
         public Texture2D texture = new(1, 1, TextureFormat.RGBA32, false);
         public float pixelsPerUnit = 100;
         public Vector2 Pivot;
+        public Rect rect;
         public static Sprite Create(Texture2D texture, Rect rect, Vector2 pivot, float scale, uint extrude, SpriteMeshType mesh)
         {
             // Do not leak the stand-in default texture.
             var result = new Sprite(); Object.Destroy(result.texture);
-            result.texture = texture; result.Pivot = pivot; result.pixelsPerUnit = scale; return result;
+            result.texture = texture; result.Pivot = pivot; result.pixelsPerUnit = scale; result.rect = rect; return result;
         }
     }
-    public struct Rect { public Rect(int x, int y, int width, int height) { } }
+    public struct Rect
+    {
+        public readonly float width, height;
+        public Rect(int x, int y, int width, int height) { this.width = width; this.height = height; }
+    }
     public struct Vector2 { public float x, y; public Vector2(float x, float y) { this.x = x; this.y = y; } }
     public static class ImageConversion
     {
