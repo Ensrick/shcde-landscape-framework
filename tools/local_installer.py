@@ -507,11 +507,18 @@ def remove_framework(shc_root):
     target = plain_child(shc_root.resolve(), "BepInEx/plugins/LandscapeFramework")
     bridge.require(not target.is_symlink() and target.resolve().is_relative_to(shc_root.resolve()), "Unsafe installed framework path")
     verify_installed(target)
-    allowed = FRAMEWORK_FILES | {"content-library.json"}
-    # Each exact known file was checked; no recursive deletion of user content.
-    for filename in allowed | {"install-receipt.json"}:
-        (target / filename).unlink()
-    target.rmdir()
+    backup_relative = "LandscapeFrameworkBackups/" + uuid.uuid4().hex
+    backup = plain_child(shc_root.resolve(), backup_relative)
+    backup.parent.mkdir(exist_ok=True)
+    # Preparing the backup must not bypass source/hash or linked-path checks.
+    target = plain_child(shc_root.resolve(), "BepInEx/plugins/LandscapeFramework")
+    backup = plain_child(shc_root.resolve(), backup_relative)
+    bridge.require(not backup.exists(), "Recovery backup path already exists")
+    bridge.require(not game_running(), "Close both games before removing the framework")
+    verify_installed(target)
+    # Retire all verified files together, preserving the receipt for rollback.
+    # A failed rename leaves the active directory intact for a later retry.
+    target.rename(backup)
 
 
 def main():

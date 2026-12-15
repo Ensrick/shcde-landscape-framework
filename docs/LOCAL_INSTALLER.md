@@ -203,10 +203,15 @@ local/python/Scripts/python.exe tools/local_installer.py remove --shc-root 'C:/p
 ```
 
 The packaged executable supports the same CLI with `--cli` prefixed. Removal
-requires unchanged recorded files and no extras; otherwise it refuses deletion
-so user changes can be reviewed. Only exact recorded files and this directory
-are removed; libraries/settings/backups/other mods remain. Linked target paths
-and running games are rejected. To manually restore a verified backup, close both
+requires unchanged recorded files and no extras; otherwise it refuses removal
+so user changes can be reviewed. It atomically moves the entire verified framework
+directory, including its receipt, to
+`<SHCDE>/LandscapeFrameworkBackups/<unique-id>` outside BepInEx. The active plugin
+directory is removed, while the recovery backup is retained for owner review and
+rollback; removal does not reclaim that backup's disk space. If the move fails,
+the original directory remains intact so removal can be retried. Libraries,
+settings, existing backups, shared dependencies and other mods remain unchanged.
+Linked target/backup paths and running games are rejected. To manually restore a verified backup, close both
 games and preserve the current plugin directory before moving the chosen backup
 back to its original plugin path. Never place backups under `BepInEx/plugins`.
 The windowed executable writes CLI diagnostics to
