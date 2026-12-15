@@ -50,9 +50,34 @@ internal static class Program
             Check(broken.Consumed == 1 && broken.Failure is IOException, "Producer failure was hidden");
         }
     }
+    // Exercise launch gating and the listener readback. Only the external
+    // playback meter can check the actual game process on a Windows host.
+    private static void BatchAudio()
+    {
+        var log = new BepInEx.Logging.ManualLogSource();
+        string[] quiet = { "game", "-batchmode", "-nosound" };
+        float original = UnityEngine.AudioListener.volume;
+        bool Allowed(string[] args) => BatchTestAudio.TryPrepare(args, log, "probe");
+        Check(!Allowed(quiet) && UnityEngine.Application.ExitCode == null, "Interactive game accepted a batch request or quit");
+        UnityEngine.Application.isBatchMode = true;
+        Check(!Allowed(new[] { "game", "-batchmode", "-nosound-extra" }) && UnityEngine.Application.ExitCode == 2,
+            "Standalone batch without the exact switch failed to stop");
+        UnityEngine.Application.ExitCode = null;
+        Check(UnityEngine.AudioListener.volume == original && log.Last == null, "Refused launch changed audio or reported success");
+        UnityEngine.AudioListener.IgnoreWrites = true;
+        Check(!Allowed(new[] { "game", "-batchmode", "-nosound", "-byz-selftest", "run" }) &&
+            UnityEngine.Application.ExitCode == null && log.Last == null && log.Errors == 3,
+            "Listener readback failure was accepted or interrupted the runner");
+        UnityEngine.AudioListener.IgnoreWrites = false;
+        Check(Allowed(quiet) && UnityEngine.AudioListener.volume == 0 && log.Last != null &&
+            UnityEngine.Application.ExitCode == null, "Batch listener was not silenced and logged");
+        UnityEngine.AudioListener.volume = original;
+        UnityEngine.Application.isBatchMode = false;
+    }
     public static int Main(string[] args)
     {
         UnityEngine.Object.ThreadId = Thread.CurrentThread.ManagedThreadId;
+        BatchAudio();
         Queues();
         if (args.Length == 4 && args[0] == "--library" && args[2] == "--report") ActualLibrary(args[1], args[3]);
         else if (args.Length != 0) throw new ArgumentException("Use --library POINTER --report FRESH.json");

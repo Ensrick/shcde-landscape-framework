@@ -18,7 +18,7 @@ namespace LandscapeFramework.Game;
 
 /// <summary>
 /// Explicit in-game self-test, inert unless the game starts with
-/// "-batchmode --landscape-verify-editor &lt;absolute empty folder&gt;" (tools/verify_editor_ingame.ps1).
+/// "-batchmode -nosound --landscape-verify-editor &lt;absolute empty folder&gt;" through the self-test runner.
 /// It opens a disposable editor map (never saved), selects landscapes through the
 /// real dropdown handler and tools through the real tool buttons, and issues clicks
 /// on the engine thread at the point the game issues them
@@ -58,8 +58,9 @@ internal sealed class EditorSelfTest
         string[] args = Environment.GetCommandLineArgs();
         int index = Array.IndexOf(args, Flag);
         if (index < 0) return;
-        if (!Application.isBatchMode || index + 1 >= args.Length || !Path.IsPathRooted(args[index + 1]))
-        { Refuse(log, Flag + " requires -batchmode and an absolute output folder"); return; }
+        if (!BatchTestAudio.TryPrepare(args, log, "LF_TEST")) return;
+        if (index + 1 >= args.Length || !Path.IsPathRooted(args[index + 1]))
+        { Refuse(log, Flag + " requires an absolute output folder"); return; }
         string output = Path.GetFullPath(args[index + 1]);
         Directory.CreateDirectory(output);
         if (Directory.EnumerateFileSystemEntries(output).Any()) { Refuse(log, "output folder must be empty"); return; }

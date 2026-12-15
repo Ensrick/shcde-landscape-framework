@@ -43,10 +43,11 @@ something the click does not place. Nothing derived from either HUD is stored in
 the repository.
 
 **Windowless self-test (0.3.7).** The installed build runs with
-`-batchmode --landscape-verify-editor <folder>` through the Byzantine self-test
+`-batchmode -nosound --landscape-verify-editor <folder>` through the Byzantine self-test
 runner: `shcde-byzantine-mod/tools/selftest/run_headless.ps1 -Scenario L1`
 (private desktop, install lock, WORK_LOG claim, memory floors, restore; its
-CONVENTIONS.md section 10). `tools/verify_editor_ingame.ps1`, which launched the
+CONVENTIONS.md section 10). Follow the [quiet test checks](../CONTRIBUTING.md#quiet-game-tests).
+`tools/verify_editor_ingame.ps1`, which launched the
 game itself, is retired and only refuses. `EditorSelfTest` opens a disposable
 editor map, uses the real dropdown handler and tool buttons, issues clicks at the
 engine's own click point, checks recorded identities and draw routing, places a

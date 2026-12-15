@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import struct
 import sys
+import tempfile
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -27,6 +28,8 @@ import numpy as np
 
 import shcde_map_rewrite as rewrite
 import shcde_native_replay as native
+import sh1de_crew_transport as crews
+import sh1de_herd_transport as wildlife
 import sh1de_scenario_transport as scenario
 from sh1de_map_payload import SectionReader, encode_dcl_runs
 from sh1de_output_paths import checked_output
@@ -40,7 +43,7 @@ MARKER, BUILDING_AT, UNIT_AT, OWNER, PATH = 1004, 1012, 1010, 1043, 1030  # owne
 LAYERS = {LOGIC: "<u4", VISUAL: "u1", HEIGHT: "u1", GROUND_HEIGHT: "u1", CLIFF: "u1", MARKER: "<u2",
           BUILDING_AT: "<u2", UNIT_AT: "<u2", OWNER: "u1", PATH: "u1"}
 BUILDINGS, TREES, UNITS, ROCKS, SIZE = 1013, 1014, 1015, 1038, 1050
-TARGET_BUILDINGS = 4013
+TARGET_BUILDINGS, BUILDING_STRIDE = 4013, 812
 
 SEA, PITCH_DITCH, BORDER, ROCKY, WALL, TREE, LAND, WOOD = 1, 8, 0x30, 0x80, 0x100, 0x3000, 0x8000, 0x10000
 BOULDERS, PEBBLES, IRON, RIVER, FORD, MARSH, MOAT = 0x20000, 0x40000, 0x80000, 0x100000, 0x200000, 0x20000000, 0x40000000
@@ -66,6 +69,9 @@ VARIANT_TOOLS = {
     100: dict(zip((0, 4, 8, 12, 16), range(313, 318))),
     101: dict(zip((0, 4, 33, 37, 77), range(318, 323))),
     104: dict(zip((0, 25, 50, 86, 122, 186, 250, 331), (325, 326, 327, 328, 265, 266, 267, 268)))}
+# Pond tools save a different look number in Crusader. These are the eight
+# saved-to-source pairs verified after reloading the native editor's map.
+POND_LOOKS = {321: 0, 346: 25, 371: 50, 407: 86, 443: 122, 507: 186, 571: 250, 652: 331}
 TURN_FIELD, TURN_TOOLS = 0x102, {45: {81: 146, 80: 147}, 46: {81: 144, 80: 145}}  # gates store the way they face
 # Crusader has three keeps: its first two are Stronghold 1's, its third is Stronghold 1's fifth.
 # The stone keep (7x7) and the fortress (9x9) become keep 2 (7x7), whose courtyard then fits.
@@ -88,7 +94,7 @@ HERD_TOOLS = {44: (220, 10), 45: (221, 4), 46: (222, 12)}
 BEAR, HERD_REACH = 47, 6
 MOAT_TOOL, DITCH_TOOL = 45, 99
 TREE_STRIDE, TREE_KIND, ROCK_STRIDE, ROCK_CELL, ROCK_XY = 156, 70, 32, 4, 18
-UNIT_STRIDE, UNIT_INSIDE = 1044, 852
+UNIT_STRIDE, UNIT_INSIDE, UNIT_PLAYER = 1044, 852, 146
 BUILDING_HEIGHT = 0xEC
 # Crusader's signpost section: the map-edge points its armies arrive at, as (x, y, cell, 0).
 SIGNPOST, SIGNPOSTS, ARRIVAL_COUNT, ARRIVALS, ARRIVAL_SLOTS = 52, 1023, 10524 - 0x2CC, 10524 + 0x140, 50
@@ -144,9 +150,12 @@ class Grid:
 class Source:
     """Everything the converter uses from one Stronghold 1 map."""
 
-    def __init__(self, path):
+    def __init__(self, path, *, siege_side=None):
         self.path = Path(path)
         self.header = scenario.read_header(self.path)
+        siege = self.header["kind"] == "siege" and not self.header["multiplayer"]
+        need(siege_side is None or (siege and siege_side in ("attack", "defend")),
+             "Choose a siege side only for a single-player siege.")
         with SectionReader(self.path, max_output_bytes=1 << 24) as reader:
             present = {entry.section_id for entry in reader.sections}
 
@@ -158,11 +167,28 @@ class Source:
             self.trees, self.rocks = read(TREES), read(ROCKS)
             self.scenario, self.scenario_report = scenario.transport(
                 {identity: read(identity) for identity in scenario.SOURCE_SECTIONS if identity in present},
-                siege=self.header["kind"] == "siege" and not self.header["multiplayer"])
+                siege=siege, attack=siege_side == "attack")
+            self.markers, placed = b"", 0
+            if scenario.MAP_MARKERS in present:
+                self.markers, placed = scenario.transport_markers(read(scenario.MAP_MARKERS), self.grid, OFFSET)
+            self.scenario_report["map_markers"] = placed
             building_table, unit_table, group_table = read(BUILDINGS), read(UNITS), read(GROUPS)
         self.buildings = list(building_rows(building_table, 712, looks=True))
         self.units = list(unit_rows(unit_table))
+        # unit_rows skips indoor workers and crews. They also disqualify early planting.
+        self.has_actors = bool(self.units) or has_actor_records(unit_table, UNIT_STRIDE, 138, header=4)
         self.orders = source_orders(group_table, unit_table)
+        self.assault = SiegeAssault(self) if siege_side == "attack" else None
+        self.indoor_engineers = sum(1 for at in range(4 + UNIT_STRIDE, len(unit_table) - UNIT_STRIDE + 1, UNIT_STRIDE)
+                                    if struct.unpack_from("<H", unit_table, at + 138)[0] == 30
+                                    and struct.unpack_from("<H", unit_table, at + UNIT_INSIDE)[0])
+        self.crews = ()
+        self.tower_candidates = crews.source_crews(unit_table, towers=True) if siege and self.indoor_engineers else ()
+        if (self.indoor_engineers == 4 and not self.assault
+                and not any(kind == 30 for kind, *_ in self.units)):
+            eligible = crews.source_crews(unit_table)
+            if len(eligible) == 1:
+                self.crews = eligible
 
 
 def building_rows(table, stride, looks=False):
@@ -176,16 +202,21 @@ def building_rows(table, stride, looks=False):
             yield (start // stride, kind, owner, *struct.unpack_from("<2H", table, start + 0xEE), look)
 
 
+def has_actor_records(table, stride, field, header=0):
+    return any(struct.unpack_from("<H", table, start + field)[0]
+               for start in range(header + stride, len(table) - stride + 1, stride))
+
+
 def unit_rows(table):
     """(type, owner, x, y) of every unit out in the open, including several on one tile.
 
-    Crews inside siege engines and people inside their workplace are skipped:
-    Crusader makes its own when the engine or building works.
+    Workers inside a building are left to its native simulation.
+    Assigned engineers need a separate pass to restore their parent links.
     """
     for start in range(4 + UNIT_STRIDE, len(table) - UNIT_STRIDE + 1, UNIT_STRIDE):
         kind, = struct.unpack_from("<H", table, start + 138)
         if kind and not struct.unpack_from("<H", table, start + UNIT_INSIDE)[0]:
-            yield (kind, struct.unpack_from("<H", table, start + 12)[0], *struct.unpack_from("<2H", table, start + 192))
+            yield (kind, table[start + UNIT_PLAYER], *struct.unpack_from("<2H", table, start + 192))
 
 
 def group_rows(table, stride, member_bytes):
@@ -209,7 +240,7 @@ def source_orders(groups, units):
             at = 4 + number * UNIT_STRIDE
             if at + UNIT_STRIDE <= len(units):
                 kind, = struct.unpack_from("<H", units, at + 138)
-                rows.append((kind, struct.unpack_from("<H", units, at + 12)[0], *struct.unpack_from("<2H", units, at + 192), orders))
+                rows.append((kind, units[at + UNIT_PLAYER], *struct.unpack_from("<2H", units, at + 192), orders))
     return rows
 
 
@@ -226,7 +257,7 @@ def ordered_groups(known_orders, groups, units):
         for number in members:
             at = number * TARGET_UNIT_STRIDE
             kind, = struct.unpack_from("<H", units, at + TARGET_UNIT_KIND)
-            owner, = struct.unpack_from("<H", units, at + 16)
+            owner = units[at + scenario.TARGET_UNIT_PLAYER]
             x, y = (value - OFFSET for value in struct.unpack_from("<2H", units, at + 196))
             near = min(((max(abs(x - a), abs(y - b)), orders) for a, b, orders in known[kind, owner]), default=None)
             if near and near[0] <= ORDERS_REACH:
@@ -254,9 +285,131 @@ def raised_buildings(source, flat):
     return bytes(table)
 
 
+def compare_buildings(buildings, table):
+    """Return the legacy site counts and independent comparisons of the saved field codes.
+
+    A site is a mapped type and origin. Duplicate rows compete for the same saved records
+    within each comparison. Read owner codes literally, even when the editor changed them
+    to zero. Only gate and variant codes with known tools can count as matches. A different
+    code alone does not prove a visual difference.
+    """
+    expected, actual = defaultdict(list), defaultdict(list)
+    for _, kind, owner, x, y, look in buildings:
+        dx, dy = SHIFTED.get(kind, (0, 0))
+        expected[SAME_KEEP.get(kind, kind), x + dx, y + dy].append((owner, look))
+    for _, kind, owner, x, y, look in building_rows(b"\0" * 812 + table, 812, looks=True):
+        if kind == 104:
+            look = POND_LOOKS.get(look)
+        actual[kind, x - OFFSET, y - OFFSET].append((owner, look))
+
+    wanted = Counter({site: len(rows) for site, rows in expected.items()})
+    found = Counter({site: len(rows) for site, rows in actual.items()})
+    sites = {"source": wanted.total(), "matched": (wanted & found).total(),
+             "missing_types": dict(Counter(kind for kind, _, _ in (wanted - found).elements())),
+             "extra_types": dict(Counter(kind for kind, _, _ in (found - wanted).elements()))}
+
+    def known(records, codes):
+        if codes is None:
+            return Counter(owner for owner, _ in records)
+        return Counter(look for _, look in records if look in codes)
+
+    def field(tools=None):
+        source = matched = missing = 0
+        different, unknown_source, unknown_saved = Counter(), Counter(), Counter()
+        for site, rows in expected.items():
+            kind = site[0]
+            if tools is not None and kind not in tools:
+                continue
+
+            saved = actual.get(site, ())
+            codes = tools[kind] if tools is not None else None
+            before, after = known(rows, codes), known(saved, codes)
+            # Exclude unknown source codes first. Prefer exact matches, then
+            # comparable saved codes, before classifying a code as unrecognized.
+            count = before.total()
+            present = min(count, len(saved))
+            comparable = min(count, after.total())
+            same = (before & after).total()
+            source += len(rows)
+            matched += same
+            missing += count - present
+            different[kind] += comparable - same
+            unknown_source[kind] += len(rows) - count
+            unknown_saved[kind] += present - comparable
+        return {"source": source, "matched": matched, "missing_site": missing,
+                "different_by_type": dict(+different), "unknown_source_by_type": dict(+unknown_source),
+                "unknown_saved_by_type": dict(+unknown_saved)}
+
+    return sites, {"owner": field(), "gate_facing": field(TURN_TOOLS), "variant": field(VARIANT_TOOLS)}
+
+
 def record_kind(trees, index):
     start = index * TREE_STRIDE
     return struct.unpack_from("<H", trees, start + TREE_KIND)[0] if start + TREE_STRIDE <= len(trees) else 0
+
+
+def plant_cells(active, markers, trees, rock_limit):
+    """Map active plant cells to the kind in section 1014. Record IDs are local to each map."""
+    cells = np.flatnonzero(active & (markers > 0) & (markers <= rock_limit))
+    return {cell: record_kind(trees, int(markers[cell])) for cell in cells}
+
+
+def cliff_trees(source):
+    """Trees on isolated slopes in actor-free maps. Editor clicks advance the simulation."""
+    grid, layers = source.grid, source.layers
+    # Only ruins, signposts and gallows were present in the actor-free controls.
+    if (source.has_actors or source.orders or source.header["kind"] == "siege" or any(source.markers)
+            or layers[UNIT_AT].any() or any(kind not in (39, SIGNPOST, 62) for _, kind, *_ in source.buildings)):
+        return {}
+    blocked = BORDER | WALL | MOAT | SEA | RIVER | PITCH_DITCH | FORD | FARMLAND
+    slopes, markers = layers[CLIFF], layers[MARKER]
+    selected = {}
+    for cell, kind in plant_cells(grid.active, markers, source.trees, FIRST_ROCK[1]).items():
+        if kind not in (1, 2, 3, 4) or layers[PATH][cell] or not slopes[cell]:
+            continue
+        x, y = grid.xy[cell]
+        neighbors = [grid.cell(x + dx, y + dy) for dx, dy in SIDES]
+        if any(i < 0 or not grid.active[i] or layers[LOGIC][i] & blocked or layers[BUILDING_AT][i]
+               or (i != cell and markers[i]) for i in (cell, *neighbors)):
+            continue
+        # A tree between two steep banks can cut the only route along a narrow ledge.
+        if slopes[cell] <= STEEPEST and any(min(slopes[neighbors[i]], slopes[neighbors[i + 4]]) > STEEPEST
+                                            for i in (0, 2)):
+            continue
+        selected[cell] = kind
+    return selected
+
+
+def compare_plants(source, saved, trees):
+    """Compare types at the same cells, including plants the editor created with a building.
+
+    Missing categories describe the saved cell or the lack of a placement tool.
+    A rocky cell alone cannot prove why a particular editor click failed.
+    """
+    active, markers = source.grid.active, saved[MARKER + 2000]
+    before = plant_cells(active, source.layers[MARKER], source.trees, FIRST_ROCK[1])
+    after = plant_cells(active, markers, trees, FIRST_ROCK[3])
+    wanted, found = Counter(before.values()), Counter(after.values())
+    matched, missing = Counter(), defaultdict(Counter)
+    for cell, kind in before.items():
+        if not kind:
+            reason = "invalid source record"
+        elif after.get(cell) == kind:
+            matched[kind] += 1
+            continue
+        elif cell in after:
+            reason = "different plant type" if after[cell] else "invalid target record"
+        elif markers[cell] > FIRST_ROCK[3]:
+            reason = "large rock marker"
+        elif kind not in TREE_TOOLS:
+            reason = "no editor tool"
+        elif saved[LOGIC + 2000][cell] & ROCKY:
+            reason = "rocky cell"
+        else:
+            reason = "no plant marker"
+        missing[kind][reason] += 1
+    return {kind: {"source": wanted[kind], "matched": matched[kind], "extra": found[kind] - matched[kind],
+                   "missing": dict(missing[kind])} for kind in sorted(wanted | found)}
 
 
 def plan_herds(units):
@@ -276,6 +429,134 @@ def plan_herds(units):
             middle = [sum(values) / len(group) for values in zip(*group)]
             clicks.append((kind, *min(group, key=lambda cell: (cell[0] - middle[0]) ** 2 + (cell[1] - middle[1]) ** 2)))
     return clicks
+
+
+def omitted_pack(units, clicks):
+    """Find one unrepresented predator pack, ignoring isolated stragglers.
+
+    The normal click budget rounds to whole packs. Only consider an
+    additional click where at least two authored animals were together
+    and no planned pack already covers either of them.
+    """
+    def near(a, b):
+        return max(abs(a[0] - b[0]), abs(a[1] - b[1])) <= HERD_REACH
+
+    planned = [(x, y) for k, x, y in clicks if k == 45]
+    missing = sorted((x, y) for k, _, x, y in units
+                     if k == 45 and not any(near((x, y), p) for p in planned))
+    if len(missing) >= 2:
+        site = max(missing, key=lambda xy: sum(near(xy, p) for p in missing))
+        if sum(near(site, p) for p in missing) >= 2:
+            return site
+    return None
+
+
+def try_extra_pack(source, editor, edge, site, progress):
+    """Use the native result to decide whether one extra pack improves fidelity."""
+    index = source.grid.cell(*site)
+    if index < 0 or not source.grid.active[index]:
+        return edge
+    cell = source.grid.target[index]
+    # Check the saved ground *after* the first herds have populated it.
+    tags = LOGIC, BUILDING_AT, UNIT_AT, MARKER, PATH
+    saved = read_target(edge, TARGET_UNITS, *(tag + 2000 for tag in tags))
+    logic, building, actor, marker, path = (
+        np.frombuffer(saved[tag + 2000], LAYERS[tag])[cell] for tag in tags)
+    if logic not in (0, LAND) or building or actor or marker or not path:
+        return edge
+
+    def population(table):
+        return sum(struct.unpack_from("<2H", table, at + TARGET_UNIT_KIND - 2) == (2, 45)
+                   for at in range(TARGET_UNIT_STRIDE, len(table), TARGET_UNIT_STRIDE))
+
+    expected = sum(k == 45 for k, *_ in source.units)
+    deficit = expected - population(saved[TARGET_UNITS])
+    # A native click usually gives three or four. Do not disturb a map
+    # where an extra four could only tie the existing population error.
+    if deficit < 3:
+        return edge
+    tool = HERD_TOOLS[45][0]
+    editor.select(tool, 1)
+    editor.click(tool, 1, *site, (1, 2, 3))
+    trial = editor.save(edge.with_name(edge.stem + "-pack.map"))
+    actual = population(read_target(trial, TARGET_UNITS)[TARGET_UNITS])
+    if abs(expected - actual) < deficit:
+        progress(f"additional predator pack at {site}, {actual} of {expected} animals")
+        return trial
+    editor.load(edge)
+    return edge
+
+
+def adjust_herds(source, ground, clicks):
+    """Move rocky centres only to vacant, reachable land near the original height.
+
+    Reachability starts in the authored path graph, as a native rock has no
+    outgoing edges. Require at least one reciprocal native path from each new
+    centre. Leave unresolved clicks unchanged and identify them for reporting.
+    """
+    grid, old = source.grid, source.layers
+
+    def layer(tag):
+        return np.frombuffer(ground[tag + 2000], LAYERS[tag])[grid.target]
+
+    logic, height, path, building, occupied, marker, cliff = map(
+        layer, (LOGIC, HEIGHT, PATH, BUILDING_AT, UNIT_AT, MARKER, CLIFF))
+
+    def native_exit(x, y, cell):
+        for side, (dx, dy) in enumerate(SIDES):
+            other = grid.cell(x + dx, y + dy)
+            if (other >= 0 and grid.active[other] and logic[other] in (0, LAND)
+                    and path[cell] & (1 << side) and path[other] & (1 << ((side + 4) % 8))
+                    and not building[other] and not marker[other]):
+                return True
+        return False
+
+    reserved = {(x, y) for _, _, x, y in source.units} | {(x, y) for _, x, y in clicks}
+    # Transported scenario markers carry the translated map coordinates.
+    for a, b, ref, _ in scenario.MARKER_ROW.iter_unpack(source.markers):
+        if ref:
+            reserved.add((a - OFFSET, b - OFFSET))
+    fixed, moves, blocked = [], [], []
+    for kind, x, y in clicks:
+        cell = grid.cell(x, y)
+        if cell < 0 or not grid.active[cell] or not logic[cell] & ROCKY:
+            fixed.append((kind, x, y))
+            continue
+        level = int(old[HEIGHT][cell])
+        choices, seen, queue = [], {cell}, [(x, y, cell, 0)]
+        for a, b, i, steps in queue:
+            if steps == HERD_REACH:
+                continue
+            for side, (dx, dy) in enumerate(SIDES):
+                u, v = a + dx, b + dy
+                j = grid.cell(u, v)
+                distance = (u - x)**2 + (v - y)**2
+                if (j < 0 or not grid.active[j] or j in seen or distance > HERD_REACH**2
+                        or not old[PATH][i] & (1 << side) or not old[PATH][j] & (1 << ((side + 4) % 8))
+                        or old[LOGIC][j] not in (0, LAND) or old[BUILDING_AT][j] or old[MARKER][j]
+                        or building[j] or marker[j] or logic[j] not in (0, LAND, ROCKY, ROCKY | LAND)):
+                    continue
+                seen.add(j)
+                if abs(int(old[HEIGHT][j]) - level) > STEEPEST:
+                    continue
+                # Cross the original accessible strip converted to rock, never
+                # a new wall, building, tree, watercourse or obstacle.
+                queue.append((u, v, j, steps + 1))
+                diff = abs(int(height[j]) - level)
+                if (logic[j] & ROCKY or not path[j] or occupied[j] or old[UNIT_AT][j]
+                        or diff > STEEPEST or (u, v) in reserved or not native_exit(u, v, j)):
+                    continue
+                choices.append((distance, diff, steps + 1, int(cliff[j]), -int(path[j]).bit_count(),
+                                -int(old[PATH][j]).bit_count(), u, v))
+        if not choices:
+            fixed.append((kind, x, y))
+            blocked.append((kind, x, y))
+            continue
+        u, v = min(choices)[-2:]
+        reserved.add((u, v))
+        fixed.append((kind, u, v))
+        moves.append({"kind": kind, "from": (x, y), "to": (u, v)})
+    return fixed, moves, blocked
 
 
 def yards_in_growing_order(placements):
@@ -325,19 +606,38 @@ def not_standing(placements, table):
 
 
 def plan_moat(cells):
-    """Centres for a tool that always digs a three by three square, with as little spill as possible."""
+    """Plan three-by-three digs while retaining the original edge coverage and click order."""
     def square(x, y):
         return [(x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)]
-    wanted, dug, centres = set(cells), set(), []
+
+    wanted, covered, full = set(cells), Counter(), []
     for cell in cells:
-        if wanted.issuperset(square(*cell)):
-            centres.append(cell)
-            dug.update(square(*cell))
+        area = square(*cell)
+        if wanted.issuperset(area):
+            full.append(cell)
+            covered.update(area)
+
+    # Only drop a click if every tile still has another dig. Work backwards
+    # to prefer earlier clicks, then replay survivors in their original order.
+    centres = []
+    for centre in reversed(full):
+        area = square(*centre)
+        if all(covered[tile] > 1 for tile in area):
+            covered.subtract(area)
+        else:
+            centres.append(centre)
+    centres.reverse()
+
+    def score(centre):
+        # Nine tiles per dig: maximize overlap first, then newly covered tiles.
+        inside = wanted.intersection(square(*centre))
+        return len(inside), sum(tile not in covered for tile in inside)
+
     for cell in cells:
-        if cell not in dug:
-            best = min(square(*cell), key=lambda centre: (len(set(square(*centre)) - wanted), -len(set(square(*centre)) & (wanted - dug))))
+        if cell not in covered:
+            best = max(square(*cell), key=score)
             centres.append(best)
-            dug.update(square(*best))
+            covered.update(square(*best))
     return centres
 
 
@@ -351,6 +651,64 @@ def standing_place(grid, rock, height, x, y):
             if (cell := grid.cell(x + dx, y + dy)) >= 0 and not rock[cell]]
     near = [row for row in near if row[1] <= STEEPEST] or near
     return min(near)[2:] if near else (x, y)
+
+
+class Battlements:
+    """Prefer the same tower or wall walk. Allow one vertical step on adjoining parapets."""
+
+    PLATFORM = 0x10000000
+    FIXED = (41, 61)
+
+    def __init__(self, source, ground):
+        def layer(tag):
+            return np.frombuffer(ground[tag + 2000], LAYERS[tag])[source.grid.target]
+
+        self.grid, self.source = source.grid, source.layers
+        self.logic, self.path, self.height = map(layer, (LOGIC, PATH, HEIGHT))
+        self.building, self.owner, self.occupied = map(layer, (BUILDING_AT, OWNER, UNIT_AT))
+        self.reserved = {(x, y) for k, _, x, y in source.units if k in UNIT_TOOLS or k == LORD}
+        self.fixed = {(x, y) for k, _, x, y in source.units if k in self.FIXED}
+        self.moves = []
+
+    def position(self, kind, player, x, y):
+        """Small tower corners and some wall tops become solid in Crusader."""
+        cell = self.grid.cell(x, y)
+        if cell < 0 or kind in self.FIXED:
+            return x, y
+        original, native = self.source[LOGIC][cell], self.logic[cell]
+        tower = bool(original & self.PLATFORM and self.building[cell])
+        if tower:
+            # Tower equipment needs the centre tile even if an archer shared it in SH1.
+            if self.path[cell] and (x, y) not in self.fixed:
+                return x, y
+        elif not (original & WALL and (not self.path[cell] or native & ROCKY)):
+            return x, y
+
+        level = int(self.source[HEIGHT][cell])
+        # Raised crenellations and wooden walls can stand one step above the adjoining walk.
+        tolerance = STEEPEST if tower or original & (0x400000 | WOOD) else 0
+        choices = []
+        for dx in range(-2, 3):
+            for dy in range(-2, 3):
+                a, b = x + dx, y + dy
+                i = self.grid.cell(a, b)
+                if (i < 0 or not self.grid.active[i] or not self.path[i] or self.occupied[i]
+                        or (a, b) in self.reserved):
+                    continue
+                diff = abs(int(self.height[i]) - level)
+                same_platform = tower and self.building[i] == self.building[cell] and self.logic[i] & self.PLATFORM
+                if not same_platform and (
+                        not self.logic[i] & WALL or self.logic[i] & ROCKY or diff > tolerance
+                        or self.owner[i] != (player - 1 if tower else self.source[OWNER][cell])
+                        or (tower and max(abs(dx), abs(dy)) > 1)):
+                    continue
+                choices.append((not same_platform, dx * dx + dy * dy, diff, a, b))
+        if not choices:
+            return x, y
+        _, _, _, a, b = min(choices)
+        self.reserved.add((a, b))
+        self.moves.append({"kind": kind, "player": player, "from": (x, y), "to": (a, b)})
+        return a, b
 
 
 def signposts(source):
@@ -368,6 +726,115 @@ def moved_courtyards(source, placements):
             if (owner, x + dx, y + dy) not in yards:
                 cells.append((owner, x + dx + 1, y + dy + 1))
     return cells
+
+
+class SiegeAssault:
+    """Convert a single defended castle into an opposing stronghold, with a real player army."""
+
+    def __init__(self, source):
+        self.roster = source.scenario_report["attack_roster"]
+        self.deployed = []
+        self.relocated = []
+        posts = signposts(source)
+        keeps = [(owner, x, y) for _, kind, owner, x, y, _ in source.buildings if kind in KEEPS]
+        need(len(posts) == 1 and len(keeps) == 1 and keeps[0][0] == 1,
+             "Assault conversion needs exactly one signpost and a single player-one castle.")
+        need([o for k, o, _, _ in source.units if k == LORD] == [1], "Expected a single defending lord.")
+        need(not any(o == 2 for _, _, o, *_ in source.buildings)
+             and not any(o == 2 and k in UNIT_TOOLS for k, o, *_ in source.units),
+             "Cannot assign this castle to an already occupied second player.")
+        self.origin = posts[0][0], posts[0][1] + 2
+        source.buildings = [(i, k, 2 if o == 1 and k != SIGNPOST else o, x, y, look)
+                            for i, k, o, x, y, look in source.buildings]
+        # Wall cells store zero-based owner IDs. Leave other ground, including neutral cells, alone.
+        wall = (source.layers[LOGIC] & WALL) != 0
+        owners = source.layers[OWNER].copy()
+        need(not np.any(wall & (owners == 1)), "Player two already owns walls.")
+        owners[wall & (owners == 0)] = 1
+        source.layers[OWNER] = owners
+        # The normal editor fallback for owner zero would turn these into extra player troops.
+        self.neutral = Counter(k for k, o, *_ in source.units if not o and k in UNIT_TOOLS)
+        source.units = [(k, 2 if o == 1 else o, x, y) for k, o, x, y in source.units if o or k not in UNIT_TOOLS]
+        source.orders = [(k, 2 if o == 1 else o, x, y, order) for k, o, x, y, order in source.orders if o]
+
+    def plan(self, grid, saved):
+        """Grow one compact formation on open, mutually reachable cells in the actual native save."""
+        def layer(tag):
+            return np.frombuffer(saved[tag + 2000], LAYERS[tag])[grid.target]
+
+        path = layer(PATH)
+        clear = grid.active & np.isin(layer(LOGIC), (0, LAND)) & (path != 0)
+        for tag in (BUILDING_AT, UNIT_AT, MARKER):
+            clear &= layer(tag) == 0
+        start = grid.cell(*self.origin)
+        need(start >= 0 and clear[start], "The siege deployment tile below the signpost is blocked.")
+        count = sum(self.roster.values())
+        # The editor can reject individual clicks on otherwise connected slopes.
+        # Reserve the next ring of valid cells for observed omissions only.
+        limit = count + max(8, count // 10)
+        cells, seen = [self.origin], {self.origin}
+        for x, y in cells:
+            if len(cells) == limit:
+                break
+            bits = int(path[grid.cell(x, y)])
+            for side, (dx, dy) in enumerate(SIDES):
+                point = x + dx, y + dy
+                if point in seen or not bits & (1 << side):
+                    continue
+                i = grid.cell(*point)
+                if i >= 0 and clear[i] and int(path[i]) & (1 << ((side + 4) % 8)):
+                    seen.add(point)
+                    cells.append(point)
+                    if len(cells) == limit:
+                        break
+        need(len(cells) >= count, f"Only {len(cells)} of {count} attackers fit near the signpost.")
+        # Group like units together. Preserve the authored slot order within the formation.
+        kinds = (k for k, n in self.roster.items() for _ in range(n))
+        self.deployed = [(k, x, y) for k, (x, y) in zip(kinds, sorted(cells[:count]))]
+        self.spare = cells[count:]
+
+    @staticmethod
+    def read_army(troops):
+        lords, player = [], Counter()
+        for start in range(TARGET_UNIT_STRIDE, len(troops), TARGET_UNIT_STRIDE):
+            k, = struct.unpack_from("<H", troops, start + TARGET_UNIT_KIND)
+            owner = troops[start + scenario.TARGET_UNIT_PLAYER]
+            if k == LORD:
+                lords.append(owner)
+            if owner == 1 and k in UNIT_TOOLS:
+                need(struct.unpack_from("<H", troops, start + 140)[0] == 2,
+                     "Pending or inactive unit in the player's deployment.")
+                x, y = struct.unpack_from("<2H", troops, start + 196)
+                player[k, x - OFFSET, y - OFFSET] += 1
+        return lords, player
+
+    def omissions(self, troops):
+        """Choose the closest available spare for each refusal. Never add to an unexpected army."""
+        _, player = self.read_army(troops)
+        need(not (player - Counter(self.deployed)), "Unexpected or moved unit in the player's deployment.")
+        replacements = []
+        for i, (kind, x, y) in enumerate(self.deployed):
+            if player[kind, x, y]:
+                continue
+            need(self.spare, "No reachable deployment cells remain for rejected units.")
+            point = min(self.spare, key=lambda p: (p[0] - x) ** 2 + (p[1] - y) ** 2)
+            self.spare.remove(point)
+            self.relocated.append({"kind": kind, "from": (x, y), "to": point})
+            self.deployed[i] = (kind, *point)
+            replacements.append(self.deployed[i])
+        return replacements
+
+    def verify(self, saved):
+        """Never return a successful conversion for a partial deployment or a friendly castle."""
+        keeps = [o for _, k, o, *_ in building_rows(bytes(BUILDING_STRIDE) + saved[TARGET_BUILDINGS], BUILDING_STRIDE)
+                 if k in KEEPS]
+        lords, player = self.read_army(saved[TARGET_UNITS])
+        need(keeps == [2] and lords == [2], "The defending castle or lord did not survive conversion.")
+        expected = Counter(self.deployed)
+        need(player == expected, f"Saved assault differs by {sum((expected - player).values())} missing and "
+             f"{sum((player - expected).values())} extra or moved units.")
+        return {"origin": self.origin, "troops_verified": sum(player.values()), "defender": 2, "moves": self.relocated,
+                "unplaced_neutral_units": dict(self.neutral)}
 
 
 def arrival_route(source, start):
@@ -440,8 +907,11 @@ def crusader_ground(source):
     ground = source.layers[VISUAL]
     ground = np.where(ground == UNTOUCHED, GRASS, ground)
     for _, kind, _, x, y, _ in source.buildings:
-        side = FARM_SIDES.get(kind, 0)
-        ground[((source.grid.xy >= (x, y)) & (source.grid.xy < (x + side, y + side))).all(axis=1)] = GRASS
+        side = FARM_SIDES.get(kind)
+        if side:
+            # The square can cross the diamond edge, where the index contains -1.
+            cells = source.grid.index[x:x + side, y:y + side]
+            ground[cells[cells >= 0]] = GRASS
     return ground
 
 
@@ -466,7 +936,7 @@ def painted_ground(source, blank):
     return {LOGIC + 2000: logic.tobytes(), VISUAL + 2000: visual.tobytes()}
 
 
-def land_layers(source, flat, held):
+def land_layers(source, flat, held, early=None):
     """Crusader's cell layers: source terrain around the structures already standing on the flat map."""
     grid, layers = source.grid, source.layers
     logic, target = layers[LOGIC], {identity: np.frombuffer(bytearray(flat[identity]), LAYERS[identity - 2000]) for identity in
@@ -518,6 +988,14 @@ def land_layers(source, flat, held):
         struct.pack_into("<I", record, ROCK_CELL, int(to[origin]))
         rocks[start:start + ROCK_STRIDE] = record
         target[MARKER + 2000][to[cell]] = FIRST_ROCK[3] + number
+    if early:
+        # The raised native save owns section 1014. Its tree IDs and footprint
+        # flags must travel together when the original terrain is restored.
+        ids = np.frombuffer(early[MARKER + 2000], "<u2")[to]
+        add = (ids > 0) & (ids <= FIRST_ROCK[3])
+        need(not target[MARKER + 2000][to[add]].any(), "Early tree would replace an existing marker.")
+        put(MARKER, add, ids)
+        target[LOGIC + 2000][to] |= np.frombuffer(early[LOGIC + 2000], "<u4")[to] & TREE
     return {**{identity: values.tobytes() for identity, values in target.items()}, ROCKS: bytes(rocks)}
 
 
@@ -545,12 +1023,18 @@ class Editor(native.NativeEditor):
         self.set_mode(14, 10)
         self.ticks.settle()
 
-    def load(self, path):
+    def load(self, path, *, refused=ValueError):
+        """Only an explicit native refusal may discard an optional trial.
+
+        Buffer damage, a wrong map size and initialization errors remain fatal.
+        """
         reply, name = native._GuardedBuffer(c_int32, 128), str(path).encode("utf-16-le")
         self.pre_init(160, 0, 0, 0, reply.pointer)
         status = int(self.load_map(name, len(name), reply.pointer, 1))
         reply.check()
-        need(status > 0 and reply.pointer[1] == self.active_size, "Crusader refused the staged map.")
+        if status <= 0:
+            raise refused("Crusader refused the staged map.")
+        need(reply.pointer[1] == self.active_size, "Crusader loaded an unexpected map size.")
         self.ready()
 
     def save(self, path):
@@ -559,6 +1043,14 @@ class Editor(native.NativeEditor):
         status = int(self.save_map(name, len(name), half, half, -1, -1, 0, 0, 1))
         need(status > 0 and path.is_file(), "Crusader could not save the map.")
         return path
+
+    def finish_deployment(self):
+        """Activate every pending unit together without a battle during editor placement."""
+        self.ticks.camera["paused"] = 0
+        try:
+            self.ticks.settle()
+        finally:
+            self.ticks.camera["paused"] = 1
 
     def select(self, tool, player):
         self.set_player(player)
@@ -603,9 +1095,552 @@ def read_target(path, *identities):
     return {identity: rewrite.read_section(path, identity, max_section_bytes=READ_LIMIT) for identity in identities}
 
 
-def convert(game_root, source, work_dir, progress=lambda step: None):
+def neutral_free_build(source):
+    """Only the free build layout covered by the river and animal controls."""
+    return (source.header["kind"] == "free build" and not source.header["multiplayer"]
+            and not any(source.markers)
+            and all(kind in (39, SIGNPOST, 62) for _, kind, *_ in source.buildings)
+            and all(kind in (44, 46) and owner == 0 for kind, owner, *_ in source.units))
+
+
+class RiverPass:
+    """Restore blocked river ground after the editor has created vegetation.
+
+    Placing a plant needs dry ground. Keeping its dry footprint over a river
+    can leave a walkable bridge, even with the river bit set. The native
+    marker and plant record stay linked when the ground is restored.
+    """
+
+    class Mismatch(ValueError):
+        pass
+
+    def __init__(self, source):
+        self.source = source
+        self.grid = source.grid
+        self.layers = tuple(k + 2000 for k in LAYERS)
+
+    @staticmethod
+    def require(ok, reason):
+        if not ok:
+            raise RiverPass.Mismatch(reason)
+
+    def source_cells(self):
+        src = self.source.layers
+        # In both controls a 0x1000 footprint was a waterside plant and
+        # 0x3000 was a tree. Exclude mixed terrain, fords and crossings.
+        return np.flatnonzero(self.grid.active & np.isin(src[LOGIC], (RIVER | 0x1000, RIVER | TREE))
+                              & (src[PATH] == 0) & (src[BUILDING_AT] == 0) & (src[UNIT_AT] == 0)
+                              & (src[MARKER] > 0) & (src[MARKER] <= FIRST_ROCK[1]))
+
+    @staticmethod
+    def linked(trees, plant, xy, cell):
+        # Same record layout in both games. Validate both the coordinates
+        # and the diamond index before trusting a marker as a plant.
+        if not record_kind(trees, plant):
+            return False
+        return struct.unpack_from("<2H2xI", trees, plant * TREE_STRIDE + 98) == (*xy, cell)
+
+    def sites(self, cells, saved):
+        src = self.source.layers
+        layers = {k: np.frombuffer(saved[k + 2000], LAYERS[k]) for k in (LOGIC, BUILDING_AT, UNIT_AT, MARKER)}
+        result = []
+        for cell in cells:
+            i = self.grid.target[cell]
+            if layers[UNIT_AT][i] or layers[BUILDING_AT][i]:
+                continue
+            plant = int(layers[MARKER][i])
+            terrain = int(layers[LOGIC][i])
+            marker = int(src[MARKER][cell])
+            if not self.linked(self.source.trees, marker, self.grid.xy[cell], cell):
+                continue
+            kind = record_kind(self.source.trees, marker)
+            if not plant:
+                if kind not in (1, 2, 3) or src[LOGIC][cell] != RIVER | TREE or terrain not in (0, LAND):
+                    continue
+            else:
+                if (kind != 10 or src[LOGIC][cell] != RIVER | 0x1000 or plant > FIRST_ROCK[3]
+                        or terrain not in (TREE, TREE | LAND) or record_kind(saved[TREES], plant) != kind):
+                    continue
+                if not self.linked(saved[TREES], plant, self.grid.xy[cell] + OFFSET, i):
+                    continue
+            result.append(cell)
+        return np.asarray(result, dtype=np.intp)
+
+    def bank_edges(self, cells):
+        """Yield a neighboring tile and the bit that leads back into the river."""
+        for x, y in self.grid.xy[cells]:
+            for side, (dx, dy) in enumerate(SIDES):
+                i = self.grid.cell(x + dx, y + dy)
+                if i >= 0 and self.grid.active[i]:
+                    yield self.grid.target[i], 1 << ((side + 4) % 8)
+
+    def verify_paths(self, cells, before, after):
+        old, new = (np.frombuffer(data[PATH + 2000], "u1") for data in (before, after))
+        sites = self.grid.target[cells]
+        # Only movement into or out of a restored cell can disappear. A
+        # neighbor must retain an exit and every source route it still had.
+        expected = old.copy()
+        expected[sites] = 0
+        for neighbor, inbound in self.bank_edges(cells):
+            expected[neighbor] &= 255 ^ inbound
+        active = self.grid.target[self.grid.active]
+        self.require(np.array_equal(new, expected)
+                     and not ((old[active] ^ new[active]) & self.source.layers[PATH][self.grid.active]).any(),
+                     "Movement directions do not match the restored river.")
+        closed = np.flatnonzero((old != 0) & (new == 0))
+        self.require(np.isin(closed, sites).all(), "Another tile lost its last route.")
+
+        # Section 3021 assigns native connected regions. IDs can be
+        # renumbered. Surviving regions must still correspond one to one.
+        a, b = (np.frombuffer(data[3021], "<u2") for data in (before, after))
+        self.require(not b[sites].any(), "River still belongs to a walkable region.")
+        self.require(np.isin(np.flatnonzero((a == 0) != (b == 0)), sites).all(), "Unrelated region changed.")
+        shared = (a != 0) & (b != 0)
+        pairs = np.unique((a[shared].astype(np.uint32) << 16) | b[shared])
+        self.require(len(pairs) == len(np.unique(pairs >> 16)) == len(np.unique(pairs & 65535)),
+                     "A surviving region split or merged.")
+        return len(closed)
+
+    def verify_round_trip(self, original, loaded):
+        """Reject losses common to both trials, including displaced creatures.
+
+        A paused editor save can change non-placement fields in four
+        tables. Compare their placements and the other sections verbatim.
+        """
+        stable = set(original) - {TARGET_BUILDINGS, TARGET_UNITS, TREES, SIGNPOSTS}
+        self.require(all(original[k] == loaded[k] for k in stable), "Editor reload changed a fixed section.")
+
+        def placements(data):
+            buildings = bytes(BUILDING_STRIDE) + data[TARGET_BUILDINGS]
+            posts = data[SIGNPOSTS]
+            count, = struct.unpack_from("<i", posts, ARRIVAL_COUNT)
+            self.require(0 <= count <= ARRIVAL_SLOTS, "Invalid signpost arrival count.")
+            units = data[TARGET_UNITS]
+            actors = crews.crusader_actors(units)
+            # Both saves can lose the same link to an unchanged controller.
+            # Compare the unit side with the original before accepting either.
+            animals = {slot: (wildlife.group_link(units, slot * TARGET_UNIT_STRIDE),
+                              wildlife.target_health(units, slot * TARGET_UNIT_STRIDE))
+                       for slot, actor in actors.items() if actor[0] in wildlife.ANIMAL_ROLES.values()}
+            return (list(building_rows(buildings, BUILDING_STRIDE, looks=True)), actors, animals,
+                    posts[ARRIVALS:ARRIVALS + 16 * count])
+
+        self.require(placements(original) == placements(loaded), "Editor reload changed a placement or arrival.")
+        a, b = (np.frombuffer(data[TREES], "u1").reshape(-1, TREE_STRIDE) for data in (original, loaded))
+        self.require(np.array_equal(a[:, :20], b[:, :20]) and np.array_equal(a[:, 24:], b[:, 24:]),
+                     "Editor reload changed a plant.")
+
+    def verify(self, cells, before, after):
+        same = set(before) - {LOGIC + 2000, PATH + 2000, TREES, 3021, 3007}
+        self.require(all(before[k] == after[k] for k in same), "Placement, geometry or scenario changed.")
+        # Paired saves differed at bytes 20 and 21 of plant records.
+        # Require all other bytes, including kind and location, to match.
+        def plants(data):
+            rows = np.frombuffer(data[TREES], "u1").reshape(-1, TREE_STRIDE)
+            return np.delete(rows, (20, 21), axis=1)
+        self.require(np.array_equal(plants(before), plants(after)), "Plant identity or location changed.")
+        old, new = (np.frombuffer(data[LOGIC + 2000], "<u4") for data in (before, after))
+        expected = old.copy()
+        sites = self.grid.target[cells]
+        expected[sites] = RIVER | (old[sites] & LAND)
+        # Crusader marks adjacent shoreline as land, including marsh and
+        # vegetation. Accept only this one bit and only on an immediate bank.
+        bank = np.zeros(len(old), dtype=bool)
+        for neighbor, _ in self.bank_edges(cells):
+            bank[neighbor] = True
+        allowed = bank & np.isin(expected, (0, 0x2000, TREE, MARSH)) & (new == (expected | LAND))
+        expected[allowed] |= LAND
+        self.require(np.array_equal(new, expected), "Unexpected terrain change outside restored river or bank.")
+        # Only one secondary flag changed in the two editor controls.
+        a, b = (np.frombuffer(data[3007], "<u2") for data in (before, after))
+        changed = np.flatnonzero(a != b)
+        self.require(np.isin(changed, sites).all() and not a[changed].any() and (b[changed] == 16).all(),
+                     "Unexpected secondary terrain flags.")
+        return self.verify_paths(cells, before, after)
+
+    def run(self, editor, converted, progress):
+        cells = self.source_cells()
+        if not len(cells):
+            return None
+        initial = read_target(converted, LOGIC + 2000, MARKER + 2000, BUILDING_AT + 2000, UNIT_AT + 2000, TREES)
+        cells = self.sites(cells, initial)
+        if not len(cells):
+            return None
+        progress("checking river cells under vegetation")
+        report = {"candidates": len(cells), "restored": 0}
+        logic = np.frombuffer(initial[LOGIC + 2000], "<u4").copy()
+        logic[self.grid.target[cells]] = RIVER
+        tags = (*self.layers, 3021, 3007, TARGET_BUILDINGS, TARGET_UNITS, TARGET_GROUPS, TREES, ROCKS,
+                SIGNPOSTS, *self.source.scenario, scenario.MAP_MARKERS)
+        # Compare against the same paused editor round trip without edits.
+        # All actor and order records must survive the comparison verbatim.
+        paused = editor.ticks.camera["paused"]
+        try:
+            with tempfile.TemporaryDirectory(dir=converted.parent) as folder:
+                folder = Path(folder)
+                staged = folder / "river.map"
+                rewrite.rewrite_map(converted, staged, {LOGIC + 2000: logic.tobytes()})
+                editor.ticks.camera["paused"] = 1
+                editor.load(converted)
+                control = editor.save(folder / "control.map")
+                editor.load(staged, refused=self.Mismatch)
+                trial = editor.save(folder / "trial.map")
+                baseline = read_target(control, *tags)
+                self.verify_round_trip(read_target(converted, *tags), baseline)
+                candidate = read_target(trial, *tags)
+                closed = self.verify(cells, baseline, candidate)
+                del baseline
+                editor.load(trial, refused=self.Mismatch)
+                reopened = editor.save(folder / "reopened.map")
+                self.verify_round_trip(candidate, read_target(reopened, *tags))
+                trial.replace(converted)
+                report.update(restored=len(cells), closed=closed)
+        except self.Mismatch as error:
+            report["held"] = str(error)
+        finally:
+            editor.ticks.camera["paused"] = paused
+        return report
+
+
+class WildlifePass:
+    """Optional native replay for single-player maps populated only by animals.
+
+    The first save stays intact. Require default animal orders and check an editor
+    reload against that baseline before replacing it. Never replay a garrison,
+    a relocated herd or a marker-based trigger during this pass.
+    """
+
+    def __init__(self, source, editor, ground, converted, work):
+        self.source = source
+        self.editor = editor
+        self.ground = ground
+        self.converted = converted
+        self.work = work
+        self.layers = tuple(k + 2000 for k in LAYERS if k != UNIT_AT)
+        self.free_build = neutral_free_build(source)
+        if self.free_build:
+            self.layers += (3021, 3007, ROCKS, TREES, SIGNPOSTS)
+        self.reference = self.ground_data(read_target(converted, *self.layers, TARGET_BUILDINGS))
+
+    def ground_data(self, data):
+        # The target table starts with building 1, but building_rows skips
+        # the reserved first slot in the source format.
+        data[TARGET_BUILDINGS] = list(building_rows(bytes(BUILDING_STRIDE) + data[TARGET_BUILDINGS],
+                                                    BUILDING_STRIDE, True))
+        if self.free_build:
+            posts = data[SIGNPOSTS]
+            count, = struct.unpack_from("<i", posts, ARRIVAL_COUNT)
+            wildlife.check(0 <= count <= ARRIVAL_SLOTS, "Invalid herd map signposts.")
+            data[SIGNPOSTS] = posts[ARRIVALS:ARRIVALS + 16 * count]
+            # Only compare identity and location during an unpaused replay.
+            # Plant record bytes outside these fields can change over time.
+            plants = np.frombuffer(data[TREES], "u1").reshape(-1, TREE_STRIDE)
+            data[TREES] = plants[:, [TREE_KIND, TREE_KIND + 1, 98, 99, 100, 101, 104, 105, 106, 107]].tobytes()
+        return data
+
+    def snapshot(self, path):
+        data = read_target(path, TARGET_UNITS, TARGET_GROUPS, UNIT_AT + 2000)
+        herds = wildlife.read(data[TARGET_UNITS], data[TARGET_GROUPS])
+        cells = data[UNIT_AT + 2000]
+        wildlife.check(len(cells) == 641600, "Unexpected animal index size.")
+        occupied = defaultdict(set)
+        for herd in herds:
+            for animal in herd.members:
+                wildlife.check(self.tile(animal.point) == animal.cell, "Incorrect animal cell.")
+                occupied[animal.cell].add(animal.number)
+        index = np.frombuffer(cells, "<u2")
+        wildlife.check(np.count_nonzero(index) == len(occupied)
+                       and all(index[i] in actors for i, actors in occupied.items()),
+                       "Inconsistent wildlife occupancy.")
+        return herds, cells
+
+    def tile(self, point):
+        i = self.source.grid.cell(*point)
+        wildlife.check(i >= 0 and self.source.grid.active[i], "Herd outside the active map.")
+        return int(self.source.grid.target[i])
+
+    def clear(self, index, *, erase):
+        def value(tag):
+            return np.frombuffer(self.reference[tag + 2000], LAYERS[tag])[index]
+        # Native placement accepted the 0x2000 ground flag. Restrict the
+        # general delete tool to bare land. The cliff layer stores a slope,
+        # including small nonzero values on walkable ground.
+        return (value(LOGIC) in ((0, LAND) if erase else (0, LAND, 0x2000, LAND | 0x2000))
+                and not value(MARKER) and not value(BUILDING_AT) and value(PATH) and value(CLIFF) <= STEEPEST)
+
+    def place(self, clicks, attempt):
+        self.editor.ticks.camera["paused"] = 0
+        self.editor.load(self.ground, refused=wildlife.Unsupported)
+        for kind, site in clicks:
+            wildlife.check(self.clear(self.tile(site), erase=False), "Obstructed herd site.")
+            tool = HERD_TOOLS[kind][0]
+            self.editor.select(tool, 1)
+            self.editor.click(tool, 1, *site, (1, 2, 3))
+        # The last rabbit group may still occupy a single tile after 15
+        # ticks. At 45 ticks followers dispersed in the native controls.
+        # Require the leaders to stay at their original sites in either case.
+        for _ in range(45 if self.free_build else 15):
+            self.editor.ticks.settle()
+        path = self.editor.save(self.work / f"placed-{attempt}.map")
+        herds, cells = self.snapshot(path)
+        wildlife.check(tuple((h.kind, h.site) for h in herds) == clicks, "Unmatched native herd placement.")
+        return path, herds, cells
+
+    def trim(self, path, plan, herds, cells):
+        def permitted(point, animals):
+            index = self.tile(point)
+            return (self.clear(index, erase=True) and all(a.cell == index for a in animals)
+                    and struct.unpack_from("<H", cells, index * 2)[0] in {a.number for a in animals})
+
+        if not plan.trim(herds, permitted):
+            return path, herds, cells
+
+        def settle(tiles, name):
+            # The erase happens on the next unpaused tick, when other
+            # animals can also move. Compare with the same tick, no erases.
+            self.editor.ticks.camera["paused"] = 1
+            self.editor.load(path, refused=wildlife.Unsupported)
+            self.editor.select(349, 1)
+            for site in tiles:
+                self.editor.click(349, 1, *site, (1, 2, 2, 3))
+            self.editor.finish_deployment()
+            return self.editor.save(self.work / f"{path.stem}-{name}")
+
+        control, previous = self.snapshot(settle((), "control.map"))
+        self.check_movement(herds, control)
+        # Do not aim at a tile that gains or loses even one occupant
+        # between issuing the command and the tick applying it.
+        settled = defaultdict(set)
+        for herd in control:
+            for animal in herd.members:
+                settled[animal.point].add(animal)
+        selected = plan.trim(herds, lambda point, stack: permitted(point, stack) and settled[point] == set(stack))
+        if not selected:
+            return path, herds, cells
+        trial = settle(selected, "trimmed.map")
+        result, current = self.snapshot(trial)
+        wildlife.verify_trim(control, result, selected, previous, current)
+        return trial, result, current
+
+    @staticmethod
+    def check_movement(before, after):
+        """Non-leaders can move. Group identity, centres and membership cannot."""
+        def roster(herds):
+            return [(h.kind, h.number, h.identity, h.leader, h.site,
+                     [(a.number, a.identity) for a in h.members]) for h in herds]
+        wildlife.check(roster(before) == roster(after), "Herd leader or membership changed during movement.")
+
+    def run(self):
+        with SectionReader(self.source.path, max_output_bytes=1 << 24) as reader:
+            original = wildlife.read(reader.read(UNITS).data, reader.read(GROUPS).data, source=True)
+        baseline, _ = self.snapshot(self.converted)
+        if self.free_build:
+            for herd in original:
+                for animal in herd.members:
+                    i = self.source.grid.cell(*animal.point)
+                    wildlife.check(i >= 0 and self.source.grid.active[i] and animal.cell == i,
+                                   "Source animal cell does not match its coordinates.")
+        def allowed(point):
+            return self.clear(self.tile(point), erase=False)
+        plan = wildlife.Plan(original, baseline, free_build_site=allowed if self.free_build else None)
+        report = self.replay(plan, baseline)
+        accepted, expected = report["accepted"], report["expected"]
+        # A whole stack can be too large to erase. Only try once more when
+        # the accepted map already has enough members in every area. This
+        # also handles an overpopulated original with no successful replay.
+        if accepted != expected and all(a >= e for a, e in zip(accepted, expected)):
+            try:
+                self.disperse(plan, report)
+            except wildlife.Unsupported as error:
+                report.setdefault("rejected", []).append({"reason": str(error)})
+        if self.free_build:
+            # A site total can be exact even with two native controllers.
+            # Report the actual split, including the unchanged baseline.
+            saved, _ = self.snapshot(self.converted)
+            report["native_groups"] = [{"kind": h.kind, "at": h.site, "members": len(h.members),
+                                        "source_leader": original[plan.sites[h.kind, h.site]].leader} for h in saved]
+        return report
+
+    def disperse(self, plan, report):
+        before, _ = self.snapshot(self.converted)
+        self.editor.ticks.camera["paused"] = 0
+        self.editor.load(self.converted)  # ready() includes the first tick
+        for _ in range(14):
+            self.editor.ticks.settle()
+        path = self.editor.save(self.work / "dispersed.map")
+        herds, cells = self.snapshot(path)
+        self.check_movement(before, herds)
+        candidate, final, cells = self.trim(path, plan, herds, cells)
+        if candidate == path:
+            return
+        counts = plan.counts(final)
+        report["trials"].append(counts)
+        if counts != report["accepted"] and all(
+                e <= n <= a for e, n, a in zip(report["expected"], counts, report["accepted"])):
+            self.accept((candidate, final, cells, counts), report)
+
+    def replay(self, plan, baseline):
+        expected = tuple(len(h.members) for h in plan.original)
+        sites = [{"kind": h.kind, "leader": h.leader, "at": h.site} for h in plan.original]
+        report = {"sites": sites, "expected": expected, "before": plan.baseline, "accepted": plan.baseline}
+        if plan.baseline == expected:
+            return report
+        # Sizes depend on when the first predator is placed. Include both
+        # middle positions for an odd number of grazing clicks. At most four
+        # orders, with one recalibration per order on the same ground.
+        initial = plan.clicks(baseline)
+        grazers = sum(kind == 44 for kind, _ in initial)
+        starts = (grazers,) if grazers == len(initial) else dict.fromkeys(
+            (grazers, 0, grazers // 2, (grazers + 1) // 2))
+        trials = report["trials"] = []
+        candidates = []
+
+        def record(path, herds, cells):
+            counts = plan.counts(herds)
+            trials.append(counts)
+            if plan.improves(counts):
+                error = sum(abs(a - b) for a, b in zip(counts, expected))
+                candidates.append((error, (path, herds, cells, counts)))
+            return counts == expected
+
+        # Keep the untrimmed and uncalibrated candidates too. Removing an
+        # excess at one site can worsen the total if another site is short.
+        for first in starts:
+            sequence = initial
+            try:
+                for attempt in range(2):
+                    order = sequence[:first] + sequence[grazers:] + sequence[first:grazers]
+                    path, placed, cells = self.place(order, f"{first}-{attempt}")
+                    if record(path, placed, cells):
+                        break
+                    new = plan.clicks(placed)
+                    if new == sequence or attempt:
+                        trimmed = self.trim(path, plan, placed, cells)
+                        if trimmed[0] != path:
+                            record(*trimmed)
+                        break
+                    sequence = new
+            except wildlife.Unsupported as error:
+                report.setdefault("rejected", []).append({"order": first, "reason": str(error)})
+
+            # An exact count can still fail reload. Only stop early after
+            # validation. Defer other reloads until all orders are measured.
+            if candidates and candidates[-1][0] == 0:
+                if self.accept(candidates.pop()[1], report):
+                    return report
+        for _, candidate in sorted(candidates, key=lambda item: item[0]):
+            if self.accept(candidate, report):
+                break
+        return report
+
+    def accept(self, candidate, report):
+        path, final, cells, counts = candidate
+        try:
+            verified = self.verify(path, final, cells)
+        except wildlife.Unsupported as error:
+            report.setdefault("rejected", []).append({"counts": counts, "reason": str(error)})
+            return False
+        verified.replace(self.converted)
+        report["accepted"] = counts
+        return True
+
+    def verify(self, path, final, cells):
+        self.editor.ticks.camera["paused"] = 1
+        self.editor.load(path, refused=wildlife.Unsupported)
+        verified = self.editor.save(self.work / f"{path.stem}-verified.map")
+        wildlife.check(self.snapshot(verified) == (final, cells), "Herd changed on editor reload.")
+        saved = read_target(verified, *self.layers, TARGET_BUILDINGS, *self.source.scenario, scenario.MAP_MARKERS)
+        saved = self.ground_data(saved)
+        wildlife.check(all(saved[t] == data for t, data in self.reference.items()), "Native herd replay changed the map.")
+        wildlife.check(all(saved[t] == data for t, data in self.source.scenario.items())
+                       and not any(saved[scenario.MAP_MARKERS][:scenario.MARKER_BYTES]),
+                       "Native herd replay changed the scenario.")
+        return verified
+
+
+def verify_crew_map(source, towers, saved):
+    """Keep the original file until the crew save also passes map-level checks."""
+    for crew, identity in towers.items():
+        if not identity or crews.tower_identity(crew, saved, source.grid) != identity:
+            raise crews.CrewMismatch("The crew's platform or tower changed during save.")
+    if any(saved[tag] != expected for tag, expected in source.scenario.items()):
+        raise crews.CrewMismatch("Crew save changed the scenario.")
+    if saved[scenario.MAP_MARKERS][:scenario.MARKER_BYTES] != (source.markers or bytes(scenario.MARKER_BYTES)):
+        raise crews.CrewMismatch("Crew save changed the map markers.")
+
+
+def restore_mixed_towers(editor, source, converted, work_dir, plans):
+    """Place an independently controlled actor without transferring its tower.
+
+    Crusader accepts this combination on load but refuses the direct click.
+    Give the editor a temporary copy for allocation. Preserve the native
+    allocator state and return the tower before checking the result. Only
+    replace the conversion if every original actor and site still matches.
+    """
+    layers = tuple(tag + 2000 for tag in LAYERS if tag != UNIT_AT)
+    tags = (*crews.SECTIONS, TARGET_BUILDINGS, *layers)
+    before = read_target(converted, *tags)
+    temporary = crews.tower_owners(plans, before, source.grid, restoring=False)
+    staged = work_dir / "tower-placement.map"
+    rewrite.rewrite_map(converted, staged, {TARGET_BUILDINGS: temporary}, compressor=encode_dcl_runs)
+    editor.ticks.camera["paused"] = 1
+    editor.load(staged)
+    for plan in plans:
+        place_unit(editor, plan.kind, plan.player, *plan.engine)
+    editor.finish_deployment()
+    placed = editor.save(work_dir / "tower-placed.map")
+    current = read_target(placed, TARGET_BUILDINGS, crews.PLATFORMS)
+    original = crews.tower_owners(plans, current, source.grid, restoring=True)
+    restored = work_dir / "tower-restored.map"
+    rewrite.rewrite_map(placed, restored, {TARGET_BUILDINGS: original}, compressor=encode_dcl_runs)
+    editor.load(restored)
+    final = editor.save(work_dir / "tower-verified.map")
+    saved = read_target(final, *tags, *source.scenario, scenario.MAP_MARKERS)
+    crews.verify_mixed_towers(plans, before, saved, source.grid)
+    verify_crew_map(source, {}, saved)
+    if any(saved[tag] != before[tag] for tag in layers):
+        raise crews.CrewMismatch("Mixed tower placement changed terrain or ownership.")
+    if list(building_rows(before[TARGET_BUILDINGS], BUILDING_STRIDE, True)) != list(
+            building_rows(saved[TARGET_BUILDINGS], BUILDING_STRIDE, True)):
+        raise crews.CrewMismatch("Mixed tower placement changed another building.")
+    final.replace(converted)
+
+
+def restore_crews(editor, source, converted, work_dir):
+    """Ask the editor for new actor IDs. Link them only after checking their actual saved positions."""
+    tags = crews.SECTIONS
+    towers = {}
+    if source.tower_candidates:
+        before = read_target(converted, *tags, crews.PLATFORMS, crews.BUILDINGS, crews.PATHS)
+        source.crews = crews.tower_seats(source.tower_candidates, before, source.grid, 2 if source.assault else 1)
+        if not source.crews:
+            return converted
+        towers = {plan: crews.tower_identity(plan, before, source.grid) for plan in source.crews}
+    else:
+        before = read_target(converted, *tags)
+    editor.ticks.camera["paused"] = 1
+    editor.load(converted)
+    for crew in source.crews:
+        for x, y in crew.origins:
+            place_unit(editor, crews.ENGINEER, crew.player, x, y)
+    editor.finish_deployment()
+    placed = editor.save(work_dir / "crew-placed.map")
+    updates, receipt = crews.attach(source.crews, before, read_target(placed, *tags), source.grid)
+    bound = work_dir / "crew-linked.map"
+    rewrite.rewrite_map(placed, bound, updates, compressor=encode_dcl_runs)
+    del before, updates
+    editor.load(bound)
+    final = editor.save(work_dir / "crew-verified.map")
+    checks = (crews.PLATFORMS, crews.BUILDINGS) if towers else ()
+    saved = read_target(final, *tags, *checks, *source.scenario, scenario.MAP_MARKERS)
+    crews.verify(receipt, saved)
+    verify_crew_map(source, towers, saved)
+    return final.replace(converted)
+
+
+def convert(game_root, source, work_dir, progress=lambda step: None, *, siege_side=None):
     """Write work_dir/converted.map and return the report."""
-    source, work_dir = Source(source), Path(work_dir)
+    source, work_dir = Source(source, siege_side=siege_side), Path(work_dir)
     placements, held, substituted = plan_buildings(source)
     editor = Editor(game_root, work_dir, source.size)
     editor.create(source.header["kind"], source.header["multiplayer"])
@@ -640,36 +1675,150 @@ def convert(game_root, source, work_dir, progress=lambda step: None):
     rewrite.rewrite_map(flat, raised, {TARGET_BUILDINGS: raised_buildings(source, flat_sections)})
     progress("loading the map with raised buildings")
     editor.load(raised)
+    selected = cliff_trees(source)
+    if selected:
+        check = read_target(flat, TARGET_UNITS, UNIT_AT + 2000)
+        if (has_actor_records(check[TARGET_UNITS], TARGET_UNIT_STRIDE, TARGET_UNIT_KIND)
+                or any(check[UNIT_AT + 2000]) or any(flat_sections[MARKER + 2000])):
+            selected = {}
+    if selected:
+        place_plants(source.grid, editor, progress, selected)
     raised = editor.save(work_dir / "raised-native.map")
+    early, placed = None, {}
+    if selected:
+        early = read_target(raised, LOGIC + 2000, MARKER + 2000, TREES)
+        ids = np.frombuffer(early[MARKER + 2000], "<u2")[source.grid.target]
+        placed = plant_cells(source.grid.active, ids, early[TREES], FIRST_ROCK[3])
+        need(placed.items() <= selected.items(), "Unexpected tree in early placement.")
 
     def finish(name):
         misses, staged = held.copy(), work_dir / f"{name}-staged.map"
-        rewrite.rewrite_map(raised, staged, {**source.scenario, **land_layers(source, flat_sections, misses)})
+        rewrite.rewrite_map(raised, staged, {**source.scenario, **land_layers(source, flat_sections, misses, early)})
         progress("loading the staged map")
         editor.load(staged)
-        furnish(source, editor, misses, progress, work_dir / f"{name}-ground.map")
+        moves, herd_moves, blocked = furnish(source, editor, misses, progress, work_dir / f"{name}-ground.map", placed)
+        if source.assault:
+            progress("placing the player's assault force")
+            # Each editor click consumes a simulation tick. Once both armies
+            # are present, unpaused ticks can kill defenders before the map opens.
+            editor.ticks.camera["paused"] = 1
+            ground = editor.save(work_dir / "deployment.map")
+            source.assault.plan(source.grid, read_target(ground, 3003, 3004, 3010, 3012, 3030))
+            for kind, x, y in source.assault.deployed:
+                place_unit(editor, kind, 1, x, y)
+            editor.finish_deployment()
         standing, ready = editor.save(work_dir / f"{name}-standing.map"), work_dir / f"{name}-ordered.map"
         people = read_target(standing, TARGET_GROUPS, TARGET_UNITS)
-        # Written with runs: the group table is large, nearly empty, and would not fit the engine's file limit.
-        rewrite.rewrite_map(standing, ready, {TARGET_GROUPS: ordered_groups(source.orders, people[TARGET_GROUPS], people[TARGET_UNITS])},
-                            compressor=encode_dcl_runs)
+        if source.assault:
+            for attempt in range(RETRIES):
+                omissions = source.assault.omissions(people[TARGET_UNITS])
+                if not omissions:
+                    break
+                for kind, x, y in omissions:
+                    place_unit(editor, kind, 1, x, y)
+                editor.finish_deployment()
+                standing = editor.save(work_dir / f"deployment-retry-{attempt}.map")
+                people = read_target(standing, TARGET_GROUPS, TARGET_UNITS)
+        # Both sections are large and mostly empty. Write them with runs to stay under the native file limit.
+        updates = {TARGET_GROUPS: ordered_groups(source.orders, people[TARGET_GROUPS], people[TARGET_UNITS])}
+        if any(source.markers):
+            section = read_target(standing, scenario.MAP_MARKERS)[scenario.MAP_MARKERS]
+            updates[scenario.MAP_MARKERS] = scenario.with_markers(section, source.markers)
+        rewrite.rewrite_map(standing, ready, updates, compressor=encode_dcl_runs)
         progress("loading the map with orders")
         editor.load(ready)
-        return editor.save(work_dir / f"{name}.map"), misses
-    converted, misses = finish("converted")
+        return editor.save(work_dir / f"{name}.map"), misses, moves, herd_moves, blocked
+    converted, misses, moves, herd_moves, blocked = finish("assault" if source.assault else "converted")
     lowered = 0
-    if signposts(source) and not open_arrivals(read_target(converted, SIGNPOSTS, LOGIC + 2000)):
+    if not source.assault and signposts(source) and not open_arrivals(read_target(converted, SIGNPOSTS, LOGIC + 2000)):
         lowered = lower_arrivals(source)
         if lowered:
             converted.rename(work_dir / "without-ramp.map")
-            converted, misses = finish("ramped")
+            converted, misses, moves, herd_moves, blocked = finish("ramped")
             converted = converted.rename(work_dir / "converted.map")
+    herd_report = None
+    invasion_herds = (source.header["kind"] == "invasion" and not source.header["multiplayer"]
+                      and not any(source.markers) and all(kind in (44, 45) and owner == 0
+                                                        for kind, owner, *_ in source.units))
+    free_build = neutral_free_build(source)
+    rabbit_herds = free_build and any(kind == 46 for kind, *_ in source.units)
+    if source.units and not herd_moves and not blocked and (invasion_herds or rabbit_herds):
+        progress("checking native herd groups")
+        ground = work_dir / ("ramped-ground-herds.map" if lowered else "converted-ground-herds.map")
+        try:
+            with tempfile.TemporaryDirectory(dir=work_dir) as temporary:
+                herd_report = WildlifePass(source, editor, ground, converted, Path(temporary)).run()
+        except wildlife.Unsupported as error:
+            herd_report = {"held": str(error)}
+    restored_towers = ()
+    if source.header["kind"] == "invasion" and not source.header["multiplayer"]:
+        plans = crews.mixed_towers(source.buildings, source.units)
+        if plans:
+            progress("restoring independently controlled tower units")
+            try:
+                restore_mixed_towers(editor, source, converted, work_dir, plans)
+                restored_towers = plans
+            except crews.CrewMismatch as error:
+                misses[f"mixed tower placements held: {error}"] += len(plans)
+    if source.crews or source.tower_candidates:
+        progress("restoring assigned engineers")
+        try:
+            converted = restore_crews(editor, source, converted, work_dir)
+        except crews.CrewMismatch as error:
+            if not source.tower_candidates:
+                raise
+            # The optional tower pass has not replaced the verified baseline.
+            # A merge with an existing group must never alter its orders.
+            source.crews = ()
+            misses[f"tower crews held: {error}"] += len(source.tower_candidates)
+    if any(source.markers):
+        saved = read_target(converted, scenario.MAP_MARKERS)[scenario.MAP_MARKERS]
+        need(saved[:scenario.MARKER_BYTES] == source.markers, "Crusader changed the map markers during save.")
+    river_report = RiverPass(source).run(editor, converted, progress) if free_build else None
     report = compare(source, converted, misses, substituted)
+    if river_report:
+        report["river_under_plants"] = river_report
+    report["battlement_moves"] = moves
+    if restored_towers:
+        report["mixed_towers"] = [plan._asdict() for plan in restored_towers]
+    report["herd_moves"] = herd_moves
+    report["blocked_herds"] = blocked
+    if herd_report:
+        report["herd_groups"] = herd_report
+    report["assigned_engineers"] = {"source": source.indoor_engineers,
+                                    "restored": sum(len(crew.origins) for crew in source.crews)}
+    if source.tower_candidates:
+        actual = {crew.engine: crew.origins for crew in source.crews}
+        report["tower_crews"] = [{"engine": crew.engine, "kind": crew.kind, "original": crew.origins,
+                                  "placed": actual.get(crew.engine)} for crew in source.tower_candidates]
+    if selected:
+        need(not any(saved for _, saved in report["units"].values()) and not report["cells"]["units"]["extra"],
+             "Actors appeared during early tree placement.")
+    if source.assault:
+        need(not report["scenario_sections_changed_by_save"], "Native save changed the assault rules.")
+        report["assault"] = source.assault.verify(read_target(converted, TARGET_BUILDINGS, TARGET_UNITS))
+        need(not any(row["zero_health"] or row["injured"] for row in report["military"] if row["player"] == 1),
+             "Player troops took damage before the assault began.")
+        converted.rename(work_dir / "converted.map")
     report["cells_lowered_for_arrivals"] = lowered
     return report
 
 
-def furnish(source, editor, held, progress, ground_file):
+def place_plants(grid, editor, progress, by_cell):
+    plants = defaultdict(list)
+    for cell, kind in by_cell.items():
+        plants[kind].append(cell)
+    for kind, cells in sorted(plants.items()):
+        if kind not in TREE_TOOLS:
+            # Orchards create type 15 automatically. Only the final save can tell us what is missing.
+            continue
+        progress(f"plant type {kind}")
+        editor.select(TREE_TOOLS[kind], 1)
+        for x, y in grid.xy[cells].tolist():
+            editor.click(TREE_TOOLS[kind], 1, x, y, (1,))
+
+
+def furnish(source, editor, held, progress, ground_file, placed=()):
     """Add what needs the finished ground: ditches, plants, animals and people."""
     grid, layers = source.grid, source.layers
     logic, markers = layers[LOGIC], layers[MARKER]
@@ -682,38 +1831,76 @@ def furnish(source, editor, held, progress, ground_file):
             for x, y in plan_moat(cells) if tool == MOAT_TOOL else cells:
                 editor.click(tool, 1, x, y, (1, 2, 3))
 
-    plants = defaultdict(list)
-    for cell in np.flatnonzero(grid.active & (markers > 0) & (markers <= FIRST_ROCK[1])):
-        plants[record_kind(source.trees, int(markers[cell]))].append(cell)
-    for kind, cells in sorted(plants.items()):
-        if kind not in TREE_TOOLS:
-            held[f"plant type {kind}"] += len(cells)
-            continue
-        progress(f"plant type {kind}")
-        editor.select(TREE_TOOLS[kind], 1)
-        for x, y in grid.xy[cells].tolist():
-            editor.click(TREE_TOOLS[kind], 1, x, y, (1,))
-    for kind, x, y in plan_herds(source.units):
+    remaining = plant_cells(grid.active, markers, source.trees, FIRST_ROCK[1])
+    for cell in placed:
+        remaining.pop(cell)
+    place_plants(grid, editor, progress, remaining)
+    herds, herd_moves, blocked = plan_herds(source.units), [], []
+    extra = omitted_pack(source.units, herds)
+    if herds:
+        # Cliff edges can become rock during loading, after terrain transport.
+        # Use the native result before any herd can occupy another one's site.
+        before = editor.save(ground_file.with_name(ground_file.stem + "-herds.map"))
+        tags = (LOGIC, HEIGHT, PATH, BUILDING_AT, UNIT_AT, MARKER, CLIFF)
+        ground = read_target(before, *(tag + 2000 for tag in tags))
+        herds, herd_moves, blocked = adjust_herds(source, ground, herds)
+    for kind, x, y in herds:
         progress(f"herd of type {kind} at {x},{y}")
         editor.select(HERD_TOOLS[kind][0], 1)
         editor.click(HERD_TOOLS[kind][0], 1, x, y, (1, 2, 3))
     # Crusader turns the edge of a steep step into rock, where nobody can be placed.
     edge = editor.save(ground_file)
-    rock = (np.frombuffer(read_target(edge, LOGIC + 2000)[LOGIC + 2000], "<u4")[grid.target] & (ROCKY | WALL)) == ROCKY
+    if extra and not source.assault and not source.header["multiplayer"]:
+        edge = try_extra_pack(source, editor, edge, extra, progress)
+    if not source.units:
+        return [], herd_moves, blocked
+    positions = Battlements(source, read_target(edge, 3003, 3005, 3010, 3012, 3030, 3043))
+    rock = (positions.logic & (ROCKY | WALL)) == ROCKY
     for kind, owner, x, y in source.units:
         if kind not in UNIT_TOOLS:
             if kind != LORD and kind not in HERD_TOOLS:  # each keep brings its own lord
                 held[f"unit type {kind}"] += 1
             continue
         progress(f"unit type {kind} at {x},{y}")
+        x, y = positions.position(kind, owner, x, y)
         there = standing_place(grid, rock, layers[HEIGHT], x, y)
         if there != (x, y):
             held["units moved off a cliff edge"] += 1
             x, y = there
-        editor.set_player(max(owner, 1))
-        editor.start_action(UNIT_TOOLS[kind])
-        # One tick per unit is required: without it the engine overruns its unit tables.
-        editor.click(UNIT_TOOLS[kind], max(owner, 1), x, y, (3,), brush=0)
+        place_unit(editor, kind, max(owner, 1), x, y)
+    return positions.moves, herd_moves, blocked
+
+
+def place_unit(editor, kind, player, x, y):
+    # The engine needs a tick between placements to finish updating the unit table.
+    editor.set_player(player)
+    editor.start_action(UNIT_TOOLS[kind])
+    editor.click(UNIT_TOOLS[kind], player, x, y, (3,), brush=0)
+
+
+def military_report(source, table):
+    """Read back the actual controller and strength of each side, including the separate assault force."""
+    expected = Counter((owner, kind) for kind, owner, _, _ in source.units if kind in UNIT_TOOLS or kind == LORD)
+    if source.assault:
+        expected.update({(1, kind): n for kind, n in source.assault.roster.items()})
+    for crew in source.crews:
+        expected[crew.player, crews.ENGINEER] += len(crew.origins)
+    saved, injured, dead = Counter(), Counter(), Counter()
+    for start in range(TARGET_UNIT_STRIDE, len(table), TARGET_UNIT_STRIDE):
+        kind, = struct.unpack_from("<H", table, start + TARGET_UNIT_KIND)
+        if kind not in UNIT_TOOLS and kind != LORD:
+            continue
+        key = table[start + scenario.TARGET_UNIT_PLAYER], kind
+        saved[key] += 1
+        current, maximum = struct.unpack_from("<ii", table, start + 968)
+        if maximum > 0:
+            if current <= 0:
+                dead[key] += 1
+            elif current < maximum:
+                injured[key] += 1
+    return [{"player": player, "kind": kind, "expected": expected[player, kind], "saved": saved[player, kind],
+             "injured": injured[player, kind], "zero_health": dead[player, kind]}
+            for player, kind in sorted(expected.keys() | saved.keys())]
 
 
 def compare(source, converted, held, substituted):
@@ -740,7 +1927,12 @@ def compare(source, converted, held, substituted):
     walls = active & ((layers[LOGIC] & saved[LOGIC + 2000] & WALL) != 0)
     terrain["wall owners"] = {"source": int(walls.sum()), "matched": int((walls & (layers[OWNER] == saved[OWNER + 2000])).sum())}
     walkable = layers[PATH] != 0
-    sections = read_target(converted, TARGET_BUILDINGS, TARGET_UNITS, TARGET_GROUPS, *source.scenario)
+    sections = read_target(converted, TARGET_BUILDINGS, TARGET_UNITS, TARGET_GROUPS, TREES, *source.scenario)
+    plants = compare_plants(source, saved, sections[TREES])
+    held = held.copy()
+    for kind, counts in plants.items():
+        if kind not in TREE_TOOLS and counts["source"] > counts["matched"]:
+            held[f"plant type {kind}"] = counts["source"] - counts["matched"]
     table = sections[TARGET_UNITS]
     orders = Counter(str(orders_at(sections[TARGET_GROUPS], start, TARGET_GROUP_ORDERS))
                       for start, members in group_rows(sections[TARGET_GROUPS], TARGET_GROUP_STRIDE, TARGET_GROUP_MEMBER_BYTES)
@@ -749,18 +1941,15 @@ def compare(source, converted, held, substituted):
     made = Counter(kind for start in range(TARGET_UNIT_STRIDE, len(table), TARGET_UNIT_STRIDE)
                    if (kind := struct.unpack_from("<H", table, start + TARGET_UNIT_KIND)[0]))
     units = Counter(kind for kind, _, _, _ in source.units)
-    wanted = Counter((SAME_KEEP.get(kind, kind), x + SHIFTED.get(kind, (0, 0))[0], y + SHIFTED.get(kind, (0, 0))[1])
-                     for _, kind, _, x, y, _ in source.buildings)
-    found = Counter((kind, x - OFFSET, y - OFFSET) for _, kind, _, x, y, _ in building_rows(b"\0" * 812 + sections[TARGET_BUILDINGS], 812))
+    buildings, fidelity = compare_buildings(source.buildings, sections[TARGET_BUILDINGS])
     header = scenario.read_header(converted)
     return {
         "map": source.path.name, "size": source.size, "kind": source.header["kind"], "converted_kind": header["kind"],
         "multiplayer": source.header["multiplayer"], "scenario": source.scenario_report,
         "scenario_sections_changed_by_save": [i for i, data in source.scenario.items() if sections[i] != data],
-        "buildings": {"source": sum(wanted.values()), "matched": (wanted & found).total(),
-                      "missing_types": dict(Counter(kind for kind, _, _ in (wanted - found).elements())),
-                      "extra_types": dict(Counter(kind for kind, _, _ in (found - wanted).elements()))},
+        "buildings": buildings, "building_fidelity": fidelity,
         "units": {kind: [units[kind], made[kind]] for kind in sorted(units | made)}, "cells": {**terrain, **same},
+        "plants": plants, "military": military_report(source, table),
         "orders": {"source": dict(Counter(str(row[4]) for row in source.orders if row[0] in UNIT_TOOLS)), "converted": dict(orders)},
         "walkable_cells": match(walkable, saved[PATH + 2000] != 0),
         "held": dict(held), "substituted": dict(substituted)}
@@ -770,6 +1959,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--game-root", required=True, type=Path, help="installed Crusader folder, only read")
     parser.add_argument("--source", required=True, type=Path, help="Stronghold 1 map, only read")
+    parser.add_argument("--siege-side", choices=("attack", "defend"),
+                        help="player's side for a single-player siege (default: defend)")
     parser.add_argument("--work-dir", required=True, type=Path, help="new folder for converted.map and report.json")
     args = parser.parse_args(argv)
     work_dir = checked_output(args.work_dir, (args.game_root, args.source))
@@ -779,7 +1970,8 @@ def main(argv=None):
     step = ["reading the source map"]
     try:
         with native._isolated_working_directory(work_dir):
-            report = convert(args.game_root, source, work_dir, lambda text: step.__setitem__(0, text))
+            report = convert(args.game_root, source, work_dir, lambda text: step.__setitem__(0, text),
+                             siege_side=args.siege_side)
     except (OSError, ValueError) as error:
         print(f"Conversion stopped while {step[0]}: {error}", file=sys.stderr, flush=True)
         os._exit(2)  # A failed native call may leave threads that block a normal exit.

@@ -28,8 +28,9 @@ internal sealed class HeadlessWorldProbe
         string[] args = Environment.GetCommandLineArgs();
         int index = Array.IndexOf(args, "--landscape-verify-world");
         if (index < 0) return;
-        if (!Application.isBatchMode || index + 1 >= args.Length || !Path.IsPathRooted(args[index + 1]))
-            throw new InvalidOperationException("World verification requires -batchmode and a fresh absolute JSON output path.");
+        if (!BatchTestAudio.TryPrepare(args, log, "LF_PROBE")) return;
+        if (index + 1 >= args.Length || !Path.IsPathRooted(args[index + 1]))
+            throw new InvalidOperationException("World verification requires a fresh absolute JSON output path.");
         string output = Path.GetFullPath(args[index + 1]);
         if (File.Exists(output) || !Directory.Exists(Path.GetDirectoryName(output))) throw new IOException("World verification output must be a fresh file in an existing directory.");
         var probe = new HeadlessWorldProbe(world, log, output);

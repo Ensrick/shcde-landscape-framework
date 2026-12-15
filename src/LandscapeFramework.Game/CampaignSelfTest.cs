@@ -101,7 +101,7 @@ internal sealed class CampaignSelfTest
         try
         {
             if (scheduled) throw new InvalidOperationException("The campaign diagnostic was already scheduled.");
-            if (!Application.isBatchMode) throw new ArgumentException("Campaign verification requires -batchmode.");
+            if (!BatchTestAudio.TryPrepare(args, log, "LF_CAMPAIGN_TEST")) return;
             string run = PlainDirectory(Value(args, "-byz-selftest"));
             string manifest = CanonicalPath(Value(args, Flag));
             string profile = Identifier(Value(args, "--landscape-campaign-profile"));

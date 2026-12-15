@@ -7,10 +7,13 @@
   <ItemGroup>
     <ProjectReference Include="../../src/LandscapeFramework.Core/LandscapeFramework.Core.csproj" />
     <Compile Include="../../src/LandscapeFramework.Game/BackgroundLoad.cs" Link="BackgroundLoad.cs" />
+    <Compile Include="../../src/LandscapeFramework.Game/BatchTestAudio.cs" Link="BatchTestAudio.cs" />
     <Compile Include="../../src/LandscapeFramework.Game/WorldArtData.cs" Link="WorldArtData.cs" />
+    <Compile Include="../../src/LandscapeFramework.Game/NamedFamilies.cs" Link="NamedFamilies.cs" />
     <Compile Include="../../src/LandscapeFramework.Game/WorldArtLoad.cs" Link="WorldArtLoad.cs" />
     <Compile Include="../../src/LandscapeFramework.Game/EuropeanWorldArt.cs" Link="EuropeanWorldArt.cs" />
     <Compile Include="../../src/LandscapeFramework.Game/ContentLibrary.cs" Link="ContentLibrary.cs" />
+    <Compile Include="../../src/LandscapeFramework.Game/ContentOpenDiagnostics.cs" Link="ContentOpenDiagnostics.cs" />
     <Compile Include="../../src/LandscapeFramework.Game/PackReader.cs" Link="PackReader.cs" />
   </ItemGroup>
 </Project>

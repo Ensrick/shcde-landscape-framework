@@ -7,6 +7,8 @@ saved sections back, and by comparing the managed record definitions:
 * starting date, goods, popularity, traded goods, the special start and the
   troop and weapon flags share one layout;
 * event and message records keep their 188 bytes and gain 40 zero bytes;
+* the ten map markers keep their slots and states, but need new coordinates
+  and cell indices in Crusader's larger diamond;
 * invasion records do NOT: 17 troop slots became 33, so every later field moved;
 * the building list gained the water pot at slot 29, which shifts the rest, and
   slot 12 (the wooden barracks) became the mercenary post.
@@ -17,6 +19,12 @@ import struct
 
 EVENT_CAPACITY, SOURCE_STRIDE, TARGET_STRIDE = 200, 188, 228
 EVENT_COUNT, EVENT_RECORDS = 1062, 1063
+# Offsets include Crusader's table prefix. A troop's color at +16 can be
+# zero or a different faction even when a player controls it.
+TARGET_UNIT_PLAYER = 150
+MAP_MARKERS, MARKER_SLOTS = 1096, 10
+MARKER_ROW = struct.Struct("<4i")  # x, y, cell in file order, visibility
+MARKER_BYTES = MARKER_SLOTS * MARKER_ROW.size
 START_TROOPS, SIEGE_EQUIPMENT, BUILDINGS, MERCENARIES = 1059, 1067, 1073, 1102
 # special start, year, month, goods, popularity, traded goods, troops, crossbow, sword, pike
 SAME_LAYOUT = {1074: 4, 1056: 4, 1057: 4, 1058: 100, 1061: 4, 1065: 100, 1085: 14, 1086: 2, 1087: 2, 1088: 2}
@@ -31,12 +39,43 @@ INVASION, MESSAGE, EVENT = 1, 2, 3
 LIBRARY_ACTIONS = {2: "message", 26: "win message", 27: "lose message"}
 WOODEN_BARRACKS, STONE_BARRACKS, WATER_POT, SOURCE_BUILDINGS = 12, 13, 29, 64
 LORD_KILLED, NO_ENEMY_ON_MAP = 2, 8
+ENEMY_LORD_KILLED, NO_PEOPLE_LEFT = 3, 12
+# Stronghold 1 attacking-force slots in sections 1059 and 1067 respectively.
+# These are map unit kinds, distinct from invasion slots and editor tools.
+ASSAULT_KINDS = (22, 23, 24, 25, 26, 27, 28, 29, 30, 37, 39, 40, 58, 59, 60, 5)
 KINDS = ("siege", "invasion", "economic", "free build")
 
 
 def _need(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def transport_markers(payload, grid, offset):
+    """Translate the marker prefix of section 1096. Its unrelated tail varies by game and version.
+
+    Events reference slot numbers, so retain gaps. A player can set visibility
+    before placing a marker, leaving a state with three zero position fields.
+    """
+    _need(len(payload) >= MARKER_BYTES, "Source section 1096 has a truncated map marker table.")
+    translated, placed = bytearray(payload[:MARKER_BYTES]), 0
+    for slot in range(MARKER_SLOTS):
+        start = slot * MARKER_ROW.size
+        x, y, cell, state = MARKER_ROW.unpack_from(translated, start)
+        _need(0 <= state <= 3, f"Map marker {slot + 1} has unknown visibility {state}.")
+        if (x, y, cell) == (0, 0, 0):
+            continue
+        _need(cell > 0 and grid.cell(x, y) == cell and grid.active[cell],
+              f"Map marker {slot + 1} has an invalid or inactive cell at ({x}, {y}).")
+        MARKER_ROW.pack_into(translated, start, x + offset, y + offset, int(grid.target[cell]), state)
+        placed += 1
+    return bytes(translated), placed
+
+
+def with_markers(target, markers):
+    """Replace only the ten marker slots, retaining Crusader's native section tail."""
+    _need(len(markers) == MARKER_BYTES and len(target) >= MARKER_BYTES, "Truncated map marker table.")
+    return markers + target[MARKER_BYTES:]
 
 
 def upgrade_conditions(records):
@@ -137,7 +176,35 @@ def defend_siege(sections):
             EVENT_RECORDS: b"".join(rows).ljust(EVENT_CAPACITY * SOURCE_STRIDE, b"\0")}, True
 
 
-def transport(sections, *, siege=False):
+def attack_siege(sections):
+    """Use the same opening rules as Crusader's single-castle assault invasions.
+
+    The converter places the roster on the ground. Leaving it in the starting
+    tables or also creating a wave would give the wrong player an extra army.
+    Refuse other scripting rather than dropping or inverting custom events.
+    """
+    count, = struct.unpack("<i", sections[EVENT_COUNT])
+    _need(count in (0, 2), "Expected an unscripted siege or a defence win/loss pair.")
+    if count:
+        rules = set()
+        for index in range(count):
+            row = struct.unpack_from("<47I", sections[EVENT_RECORDS], index * SOURCE_STRIDE)
+            active = [(slot, value) for slot, value in enumerate(row[7:]) if value >> 24]
+            _need(row[2] == EVENT and len(active) == 1 and active[0][1] == 1 << 24,
+                  "Unsupported scripted siege. Cannot infer attack objectives.")
+            rules.add((row[5], active[0][0]))
+        _need(rules == {(1, LORD_KILLED), (0, NO_ENEMY_ON_MAP)}, "Unsupported defence objectives.")
+    counts = struct.unpack("<10i", sections[START_TROOPS]) + struct.unpack("<6i", sections[SIEGE_EQUIPMENT])
+    _need(min(counts) >= 0 and 0 < sum(counts) < 10_000, "Invalid or empty siege assault force.")
+    roster = {kind: n for kind, n in zip(ASSAULT_KINDS, counts) if n}
+    year, = struct.unpack("<i", sections[1056])
+    month, = struct.unpack("<i", sections[1057])
+    rows = _event(month, year, 1, NO_PEOPLE_LEFT) + _event(month, year, 0, ENEMY_LORD_KILLED)
+    return {**sections, START_TROOPS: bytes(40), SIEGE_EQUIPMENT: bytes(24), EVENT_COUNT: struct.pack("<i", 2),
+            EVENT_RECORDS: rows.ljust(EXTENTS[EVENT_RECORDS], b"\0")}, roster
+
+
+def transport(sections, *, siege=False, attack=False):
     """Map source sections {id: bytes} to Crusader replacements plus a report."""
     absent = [identity for identity in LATER_SECTIONS if identity not in sections]
     for identity, size in EXTENTS.items():
@@ -145,7 +212,10 @@ def transport(sections, *, siege=False):
     defended = False
     if absent:
         sections = {**sections, EVENT_RECORDS: upgrade_conditions(sections[EVENT_RECORDS])}
-    if siege:
+    if attack:
+        _need(siege, "Only a single-player siege can be converted for the attacking side.")
+        sections, roster = attack_siege(sections)
+    elif siege:
         sections, defended = defend_siege(sections)
     replacements = {identity: bytes(sections[identity]) for identity in SAME_LAYOUT if identity not in absent}
     replacements[EVENT_COUNT] = bytes(sections[EVENT_COUNT])
@@ -154,9 +224,12 @@ def transport(sections, *, siege=False):
     replacements[SIEGE_EQUIPMENT] = sections[SIEGE_EQUIPMENT] + bytes(4)
     replacements[BUILDINGS], wooden_only = transport_buildings(sections[BUILDINGS])
     replacements[MERCENARIES] = bytes(14)  # Stronghold 1 has no mercenaries.
-    return replacements, {"timeline": dict(kinds), "silent_messages": messages,
-                          "stone_barracks_for_wooden": wooden_only, "defaulted_sections": absent,
-                          "siege_as_defence": defended}
+    report = {"timeline": dict(kinds), "silent_messages": messages,
+              "stone_barracks_for_wooden": wooden_only, "defaulted_sections": absent,
+              "siege_as_defence": defended}
+    if attack:
+        report["attack_roster"] = roster
+    return replacements, report
 
 
 def read_header(path):

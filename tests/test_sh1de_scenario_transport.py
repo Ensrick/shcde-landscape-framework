@@ -3,6 +3,7 @@
 from pathlib import Path
 import struct
 import sys
+from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -26,6 +27,67 @@ def rows_of(target):
 
 
 class ScenarioTransportTests(unittest.TestCase):
+    def test_assault_translates_both_stock_defence_conditions_and_places_no_wave(self):
+        sections = blank()
+        sections[1056], sections[1057] = struct.pack("<i", 1599), struct.pack("<i", 2)
+        sections[1059] = struct.pack("<10i", *range(1, 11))
+        sections[1067] = struct.pack("<6i", *range(11, 17))
+        before = sections.copy()
+        for rows in ((), (scenario._event(2, 1599, 1, 2), scenario._event(3, 1599, 0, 8))):
+            target, report = scenario.transport(with_rows(sections.copy(), *rows), siege=True, attack=True)
+            self.assertFalse(report["siege_as_defence"])
+            kinds = (22, 23, 24, 25, 26, 27, 28, 29, 30, 37, 39, 40, 58, 59, 60, 5)
+            self.assertEqual(report["attack_roster"], dict(zip(kinds, range(1, 17))))
+            self.assertEqual((target[1059], target[1067]), (bytes(80), bytes(28)))
+            loss, win = rows_of(target)
+            for row, action, condition in ((loss, 1, 12), (win, 0, 3)):
+                self.assertEqual(struct.unpack_from("<7i", row), (2, 1599, 3, 0, 0, action, 1))
+                self.assertEqual([i for i, b in enumerate(row[28:]) if b], [4 * condition + 3])
+                self.assertEqual(row[28 + 4 * condition + 3], 1)
+        self.assertEqual(sections, before)
+
+    def test_assault_refuses_invalid_rosters_and_unrelated_events(self):
+        sections = blank()
+        for first in (-1, 0, 10_000):
+            sections[1059] = struct.pack("<i36x", first)
+            with self.assertRaisesRegex(ValueError, "force"):
+                scenario.transport(sections, siege=True, attack=True)
+        sections[1059] = struct.pack("<i36x", 20)
+        with self.assertRaisesRegex(ValueError, "single-player"):
+            scenario.transport(sections, attack=True)
+        for rows in ((scenario._event(0, 1200, 1, 2),),
+                     (scenario._event(0, 1200, 1, 2), scenario._event(0, 1200, 0, 5))):
+            with self.assertRaises(ValueError):
+                scenario.transport(with_rows(sections.copy(), *rows), siege=True, attack=True)
+
+    def test_map_markers_keep_slot_and_visibility_in_the_larger_diamond(self):
+        # Native editor control: a marker at 397,403 occupies cell 163188 in Crusader.
+        grid = SimpleNamespace(cell=lambda x, y: {(197, 203): 41588, (191, 210): 44291}.get((x, y), -1),
+                               active={41588: True, 44291: True}, target={41588: 163188, 44291: 168691})
+        source = bytearray(160)
+        struct.pack_into("<4i", source, 0, 191, 210, 44291, 3)
+        struct.pack_into("<4i", source, 5 * 16, 0, 0, 0, 2)  # visibility chosen before placement
+        struct.pack_into("<4i", source, 9 * 16, 197, 203, 41588, 1)
+        markers, count = scenario.transport_markers(bytes(source) + b"source data", grid, 200)
+        self.assertEqual(count, 2)
+        expected = bytearray(160)
+        struct.pack_into("<4i", expected, 0, 391, 410, 168691, 3)
+        struct.pack_into("<4i", expected, 5 * 16, 0, 0, 0, 2)
+        struct.pack_into("<4i", expected, 9 * 16, 397, 403, 163188, 1)
+        self.assertEqual(scenario.with_markers(bytes(160) + b"native data", markers), bytes(expected) + b"native data")
+
+    def test_map_markers_reject_truncation_or_invalid_cells_before_native_load(self):
+        grid = SimpleNamespace(cell=lambda x, y: 1, active={1: False})
+        with self.assertRaisesRegex(ValueError, "1096"):
+            scenario.transport_markers(bytes(159), grid, 200)
+        with self.assertRaisesRegex(ValueError, "marker table"):
+            scenario.with_markers(bytes(159), bytes(160))
+        for cell, state in ((1, 3), (-1, 1), (987654, 2), (1, 4)):
+            with self.subTest(cell=cell, state=state), self.assertRaisesRegex(ValueError, "Map marker 2"):
+                payload = bytearray(160)
+                struct.pack_into("<4i", payload, 16, 197, 203, cell, state)
+                scenario.transport_markers(payload, grid, 200)
+
     def test_invasion_tail_moves_past_the_new_troop_slots(self):
         row = bytearray(scenario.SOURCE_STRIDE)
         struct.pack_into("<3i", row, 0, 4, 1100, scenario.INVASION)
