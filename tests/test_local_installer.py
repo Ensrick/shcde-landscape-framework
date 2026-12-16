@@ -157,8 +157,64 @@ class InstallerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "changed"):
                     installer.remove_framework(shc)
                 changed.write_text(original)
-                installer.remove_framework(shc)
+                extra = target / "user-note.txt"
+                extra.write_text("keep this unowned file")
+                with self.assertRaisesRegex(ValueError, "additional"):
+                    installer.remove_framework(shc)
+                self.assertEqual(extra.read_text(), "keep this unowned file")
+                extra.unlink()
+                installed = {p.name: p.read_bytes() for p in target.iterdir()}
+                with patch.object(installer, "game_running", return_value=True), self.assertRaisesRegex(ValueError, "Close"):
+                    installer.remove_framework(shc)
+                self.assertEqual({p.name: p.read_bytes() for p in target.iterdir()}, installed)
+
+                # Exercise the production remover, not a model of its deletion loop.
+                # A per-file remover can delete one file then fail on the next; its
+                # subsequent retry must not become blocked by its own partial work.
+                unlink = Path.unlink
+                removed = []
+                def fail_after_one_file(path, *args, **kwargs):
+                    if path.parent == target:
+                        if removed:
+                            raise OSError("injected removal unlink failure")
+                        removed.append(path.name)
+                    return unlink(path, *args, **kwargs)
+                first_error = None
+                with patch.object(Path, "unlink", fail_after_one_file):
+                    try:
+                        installer.remove_framework(shc)
+                    except OSError as error:
+                        first_error = error
+                if first_error is not None:
+                    try:
+                        installer.remove_framework(shc)
+                    except (OSError, ValueError) as retry_error:
+                        self.fail(f"Removal deleted {len(removed)} file(s) then failed ({first_error}); retry refused: {retry_error}")
                 self.assertFalse(target.exists())
+                backups = shc / "LandscapeFrameworkBackups"
+                retired = list(backups.iterdir())
+                self.assertEqual(len(retired), 1)
+                self.assertEqual({p.name: p.read_bytes() for p in retired[0].iterdir()}, installed)
+
+                # A failed whole-directory move must keep every file and receipt
+                # byte available; clearing the transient fault makes retry succeed.
+                target = installer.install_framework(shc, content, root / "package")
+                installed = {p.name: p.read_bytes() for p in target.iterdir()}
+                rename = Path.rename
+                def fail_retirement(path, destination):
+                    if path == target:
+                        raise OSError("injected removal rename failure")
+                    return rename(path, destination)
+                with patch.object(Path, "rename", fail_retirement), self.assertRaisesRegex(OSError, "rename failure"):
+                    installer.remove_framework(shc)
+                self.assertEqual({p.name: p.read_bytes() for p in target.iterdir()}, installed)
+                installer.verify_installed(target)
+                before = set(backups.iterdir())
+                self.assertIsNone(installer.remove_framework(shc))
+                self.assertFalse(target.exists())
+                retired_again = set(backups.iterdir()) - before
+                self.assertEqual(len(retired_again), 1)
+                self.assertEqual({p.name: p.read_bytes() for p in retired_again.pop().iterdir()}, installed)
                 self.assertTrue((content / "pack/fixture.png").exists())
                 self.assertEqual(other.read_text(), "untouched mod")
 
