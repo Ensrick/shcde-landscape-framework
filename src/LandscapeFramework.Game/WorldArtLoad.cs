@@ -5,15 +5,16 @@ using System.Threading;
 
 namespace LandscapeFramework.Game;
 
-// One process-wide load. Keep the candidate private until every frame/coverage
+// One bounded load job. Keep the candidate private until every frame/coverage
 // check succeeds; a failed partial load cannot alter existing map presentation.
 internal sealed class WorldArtLoad : IDisposable
 {
     private readonly WorldArtData data = new();
-    private readonly EuropeanWorldArt candidate = new();
+    private readonly WorldArt candidate;
     private readonly BackgroundLoad<WorldFrameData> files;
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly Action<string> report;
+    private readonly string label;
     private readonly Timer watchdog;
     private long busySince;
     private string currentFrame = "";
@@ -21,21 +22,29 @@ internal sealed class WorldArtLoad : IDisposable
     private long nextReport;
     private bool disposed;
     /// <summary>Published after the world rows (ground, trees); named families keep loading into it.</summary>
-    internal EuropeanWorldArt? Result { get; private set; }
+    internal WorldArt? Result { get; private set; }
     internal bool NamedComplete { get; private set; }
     internal Exception? Failure { get; private set; }
     internal int Count => files.Consumed;
     internal int Total => data.Total;
     internal int Slices { get; private set; }
     internal double MaximumSliceMilliseconds { get; private set; }
-    internal string Status => "Loading European resources: " + Count + "/" + (Total == 0 ? "?" : Total.ToString()) + ". You can switch back to Crusader.";
+    internal string Status => "Loading " + label + " resources: " + Count + "/" + (Total == 0 ? "?" : Total.ToString()) + ". You can switch back to Crusader.";
     internal WorldArtLoad(string editor, string hash, string gameHash,
         Func<string, (ImportedResource Resource, byte[] Bytes)> reader, Action<string> report,
         IReadOnlyList<(string Id, string Name)>? named = null)
+        : this("European", false, data => data.Read(editor, hash, gameHash, reader, named), report, named?.Count ?? 0) { }
+
+    internal WorldArtLoad(TerrainPack pack, Action<string> report)
+        : this(pack.Palette.Label, true, data => data.Read(pack), report, 0) { }
+
+    private WorldArtLoad(string label, bool registeredTerrain, Func<WorldArtData, IEnumerable<WorldFrameData>> frames,
+        Action<string> report, int namedCount)
     {
-        this.report = report;
-        report("LF_LOAD stage=world-start queue_capacity=16 max_images_per_frame=8 target_slice_ms=3 named=" + (named?.Count ?? 0));
-        files = new BackgroundLoad<WorldFrameData>(() => data.Read(editor, hash, gameHash, reader, named), 16);
+        this.label = label; this.report = report;
+        candidate = new WorldArt(registeredTerrain);
+        report("LF_LOAD stage=world-start queue_capacity=16 max_images_per_frame=8 target_slice_ms=3 named=" + namedCount);
+        files = new BackgroundLoad<WorldFrameData>(() => frames(data), 16);
         watchdog = new Timer(_ => {
             long since = Interlocked.Read(ref busySince);
             if (since == 0 || Interlocked.CompareExchange(ref stallReports, 0, 0) >= 30) return;
@@ -55,7 +64,7 @@ internal sealed class WorldArtLoad : IDisposable
         var slice = Stopwatch.StartNew();
         try
         {
-            if (clock.ElapsedMilliseconds > 300000) throw new TimeoutException("European resource preparation exceeded five minutes.");
+            if (clock.ElapsedMilliseconds > 300000) throw new TimeoutException(label + " resource preparation exceeded five minutes.");
             files.Pump(row => {
                 if (row.Group == WorldFrameData.PhaseEnd)
                 {

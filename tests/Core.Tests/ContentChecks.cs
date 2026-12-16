@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using LandscapeFramework.Game;
 
@@ -89,11 +90,15 @@ static class ContentChecks
             string map = Path.Combine(root, "sources", "fixture.map");
             string bank = Path.Combine(root, "sources", "fixture.fsb");
             string font = Path.Combine(root, "sources", "fixture.ttf");
+            string voice = Path.Combine(root, "sources", "voice.wav");
             File.WriteAllText(map, "original synthetic map stand-in");
             File.WriteAllText(bank, "original synthetic audio source stand-in");
             File.WriteAllText(font, "original synthetic font source stand-in");
+            File.WriteAllText(voice, "original synthetic loose voice stand-in");
             string mapId = "sh1de:file-v1/map-fixture";
             string audioId = "sh1de:resource-v1/audioclip/fixture";
+            string voiceId = "sh1de:file-v1/voice-fixture";
+            string fontId = "sh1de:resource-v1/font/fixture";
             bool requiresConversion = true;
             void Sources()
             {
@@ -101,7 +106,8 @@ static class ContentChecks
                     assets = new[] {
                         new { id = mapId, path = "fixture.map", sha256 = PackReader.Hash(map), source_type = "SourceFile", source_name = "OriginalFixture.map", format = "sh1-map", category = "map", requires_conversion = requiresConversion },
                         new { id = audioId, path = "fixture.fsb", sha256 = PackReader.Hash(bank), source_type = "AudioClip", source_name = "OriginalAudioFixture", format = "fmod-bank", category = "audio", requires_conversion = true },
-                        new { id = "sh1de:resource-v1/font/fixture", path = "fixture.ttf", sha256 = PackReader.Hash(font), source_type = "Font", source_name = "OriginalFontFixture", format = "truetype", category = "data", requires_conversion = false }
+                        new { id = fontId, path = "fixture.ttf", sha256 = PackReader.Hash(font), source_type = "Font", source_name = "OriginalFontFixture", format = "truetype", category = "data", requires_conversion = false },
+                        new { id = voiceId, path = "voice.wav", sha256 = PackReader.Hash(voice), source_type = "SourceFile", source_name = "OriginalVoiceFixture", format = "wav", category = "data", requires_conversion = false }
                     } });
                 Write(Path.Combine(root, "library.json"), new { schema = 1, provider = "sh1de:graphics-v1", source_game = "sh1de", source_fingerprint = "fixture", pack = "pack",
                     pack_manifest_sha256 = PackReader.Hash(Path.Combine(root, "pack", "pack.json")), editor_pack = "Editor/European",
@@ -109,10 +115,12 @@ static class ContentChecks
                 Write(Path.Combine(root, "pointer.json"), new { schema = 1, library_root = root, library_manifest_sha256 = PackReader.Hash(Path.Combine(root, "library.json")) });
             }
             Sources(); library.Open(Path.Combine(root, "pointer.json"));
-            Check(library.Count == 4 && library.Resolve(mapId).RequiresConversion && library.Resolve(mapId).FilePath == map);
+            Check(library.Count == 5 && library.Resolve(mapId).RequiresConversion && library.Resolve(mapId).FilePath == map);
             Check(library.Resolve(audioId).Format == "fmod-bank" && library.Resolve(audioId).RequiresConversion);
-            Check(library.ListIds("map").Count == 1 && library.ListIds("map")[0] == mapId && library.ListIds(null).Count == 4);
-            Check(library.Resolve("sh1de:resource-v1/font/fixture").Format == "truetype" && !library.Resolve("sh1de:resource-v1/font/fixture").RequiresConversion);
+            Check(library.ListIds("map").Count == 1 && library.ListIds("map")[0] == mapId && library.ListIds(null).Count == 5);
+            Check(library.Resolve(fontId).Format == "truetype" && !library.Resolve(fontId).RequiresConversion);
+            Check(library.ListIds("audio").SequenceEqual(new[] { voiceId, audioId }));
+            Check(library.ListIds("data").SequenceEqual(new[] { voiceId, fontId }) && library.Resolve(voiceId).Category == "data");
             entitled = false;
             Throws<InvalidOperationException>(() => library.ListIds(null));
             entitled = true;

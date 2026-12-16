@@ -1,5 +1,7 @@
 """Source media contracts; no game media or binary fixtures are checked in."""
 from pathlib import Path
+import hashlib
+import json
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -38,7 +40,10 @@ class SourceMediaChecks(unittest.TestCase):
             root = Path(tmp)
             sh1 = game(root, "sh1de")
             relative = installer.bridge.DATA_DIRS["sh1de"] + "/StreamingAssets/"
-            files = {relative + "Maps/Fixture.map": "original fixture map", relative + "Music/Fixture.wav": "original fixture music",
+            files = {relative + "Maps/Fixture.map": "original fixture map", relative + "music/Fixture.wav": "original fixture music",
+                     "Assets/GUI/Speech/First.WAV": "original fixture voice one",
+                     "Assets/GUI/Speech/Second.ogg": "original fixture voice two",
+                     "Assets/GUI/Speech/Third.mp3": "original fixture voice three",
                      "Assets/Text/Fixture.txt": "original fixture text", "Assets/Text/Untrusted.dll": "excluded fixture code"}
             for name, text in files.items():
                 path = sh1 / name
@@ -46,18 +51,31 @@ class SourceMediaChecks(unittest.TestCase):
                 path.write_text(text)
             catalog = {"source_fingerprint": "fixture", "objects": []}
             plan = content.plan(sh1, catalog)
-            self.assertEqual(len(plan["files"]), 3)
+            self.assertEqual(len(plan["files"]), 6)
             self.assertEqual(plan["excluded_files"], ["Assets/Text/Untrusted.dll"])
+            previous = {key: plan[key] for key in ("schema", "source_fingerprint", "files", "objects", "excluded_files")}
+            previous_hash = hashlib.sha256(json.dumps(previous, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            self.assertNotEqual(plan["fingerprint"], previous_hash, "Old classification must not reuse the new revision.")
             with patch.object(content.bridge, "verify_source"):
                 summary = content.import_sources(sh1, catalog, plan, root / "sources")
             manifest = installer.bridge.read_json(root / "sources/pack.json")
             self.assertFalse(summary["maps_playable"])
             self.assertFalse(summary["campaign_playable"])
             self.assertEqual(summary["requires_conversion"], 1)
+            self.assertEqual(summary["categories"], {"map": 1, "music": 1, "audio": 3, "data": 1})
             for row in manifest["assets"]:
                 self.assertEqual((root / "sources" / row["path"]).read_text(), files[row["source_relative"]])
                 self.assertEqual(row["id"], content.file_id(row["source_relative"]))
-            self.assertEqual(installer.bridge.verify_pack(root / "sources")["verified_assets"], 3)
+            self.assertEqual(installer.bridge.verify_pack(root / "sources")["verified_assets"], 6)
+
+    def test_legacy_loose_speech_is_discoverable_without_rewriting_manifest_rows(self):
+        for encoding in ("wav", "ogg", "mp3"):
+            with self.subTest(encoding=encoding):
+                row = {"category": "data", "format": encoding, "source_type": "SourceFile", "requires_conversion": False}
+                self.assertEqual(content.discoverable_category(row), "audio")
+                self.assertEqual(row["category"], "data")
+                self.assertEqual(content.discoverable_category({**row, "category": "music"}), "music")
+                self.assertEqual(content.discoverable_category({**row, "requires_conversion": True}), "data")
 
     def test_changed_sources_fail_before_copying_and_no_parent_traversal(self):
         with tempfile.TemporaryDirectory() as tmp:
