@@ -8,6 +8,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/LandscapeFramework.Core/LandscapeFramework.Core.csproj" />
+    <Compile Include="../../src/LandscapeFramework.Game/LaunchFlags.cs" Link="LaunchFlags.cs" />
+    <Compile Include="../../src/LandscapeFramework.Game/CampaignAleDelivery.cs" Link="CampaignAleDelivery.cs" />
     <Compile Include="../../src/LandscapeFramework.Game/CampaignProfileFiles.cs" Link="CampaignProfileFiles.cs" />
     <Compile Include="../../src/LandscapeFramework.Game/CampaignSaveMarker.cs" Link="CampaignSaveMarker.cs" />
     <Compile Include="../../src/LandscapeFramework.Game/CampaignStartupArguments.cs" Link="CampaignStartupArguments.cs" />

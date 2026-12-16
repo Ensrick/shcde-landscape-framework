@@ -27,11 +27,20 @@ public sealed class FrameworkPlugin : BaseUnityPlugin
     private void Awake()
     {
         if (runtime != null) return;
+        BatchTestAudio.Startup(Environment.GetCommandLineArgs(), Logger, Initialize);
+    }
+
+    private bool Initialize(BatchTestAudio.Diagnostic target)
+    {
         Content ??= new LocalContentService(Path.GetDirectoryName(Info.Location)!, Logger);
-        InitializeCampaigns();
+        if (!InitializeCampaigns() && target == BatchTestAudio.Diagnostic.Campaign) return false;
+        bool needsWorld = target == BatchTestAudio.Diagnostic.Editor || target == BatchTestAudio.Diagnostic.World;
         if (!Config.Bind("Prototype", "EnableEditorPresentation", false,
             "Enable the experimental editor dropdown and imported GUI. Mixed painting additionally requires EnableMixedPlacement.").Value)
-        { Logger.LogInfo("Landscape Framework editor prototype is disabled. No UI or placement hooks registered."); return; }
+        {
+            Logger.LogInfo("Landscape Framework editor prototype is disabled. No UI or placement hooks registered.");
+            return !needsWorld;
+        }
         try
         {
             bool placements = Config.Bind("Prototype", "EnableMixedPlacement", false,
@@ -45,27 +54,42 @@ public sealed class FrameworkPlugin : BaseUnityPlugin
                 SynchronizationContext.Current ?? throw new InvalidOperationException("Unity synchronization context unavailable."), world);
             runtime.Register();
             if (world != null) { HeadlessWorldProbe.StartIfRequested(world, Logger); EditorSelfTest.StartIfRequested(world, runtime.Ui, Logger); }
+            return !needsWorld || world != null;
         }
-        catch (Exception error) { Logger.LogError("Landscape Framework editor prototype could not initialize: " + error); }
+        catch (Exception error)
+        {
+            Logger.LogError("Landscape Framework editor prototype could not initialize: " + error);
+            return !needsWorld;
+        }
     }
 
-    private void InitializeCampaigns()
+    private bool InitializeCampaigns()
     {
-        if (Campaigns != null || !Config.Bind("Campaigns", "EnableImportedCampaigns", false,
-                "Enable progression for explicitly selected local invasion manifests.").Value) return;
+        // A repeated plugin initialization must never schedule a second diagnostic.
+        if (Campaigns != null) return true;
+        if (!Config.Bind("Campaigns", "EnableImportedCampaigns", false,
+                "Enable progression for explicitly selected local invasion manifests.").Value) return false;
         try
         {
             string fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Ensrick", "LandscapeFramework", "CampaignProfiles");
             string profiles = Config.Bind("Campaigns", "ProfilesDirectory", fallback,
                 "Directory for campaign progress, outside the game and campaign input folders.").Value;
-            Campaigns = new CampaignRuntime(Logger,
-                SynchronizationContext.Current ?? throw new InvalidOperationException("Unity synchronization context unavailable."),
-                profiles);
+            var context = SynchronizationContext.Current ?? throw new InvalidOperationException("Unity synchronization context unavailable.");
+            Campaigns = new CampaignRuntime(Logger, context, profiles);
+#if ALE_DELIVERY_PILOT
+            Campaigns.EnableDeliveryTrial(context, Config.Bind("Campaigns", "PreparedAleDeliverySha256", "",
+                "Private mission8 test only. Exact lowercase SHA-256 of the locally prepared map. Empty disables it.").Value);
+#endif
             if (!CampaignStartupCommand.StartIfRequested(Campaigns, Logger))
                 CampaignSelfTest.StartIfRequested(Logger, profiles);
+            return true;
         }
-        catch (Exception error) { Logger.LogError("Imported campaigns could not initialize: " + error); }
+        catch (Exception error)
+        {
+            Logger.LogError("Imported campaigns could not initialize: " + error);
+            return false;
+        }
     }
 }
 

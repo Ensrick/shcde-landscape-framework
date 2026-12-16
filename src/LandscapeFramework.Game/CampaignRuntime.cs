@@ -32,8 +32,13 @@ public static class ImportedCampaigns
     }
 }
 
-internal sealed class CampaignRuntime
+internal sealed partial class CampaignRuntime
 {
+    // Compiled out of ordinary builds. Trial observers may only follow an
+    // admitted attempt, and never have authority to write campaign progress.
+    partial void ObserveDelivery(CampaignMissionRequest request);
+    partial void RetireDelivery(CampaignMissionRequest request);
+
     private sealed class CampaignMissionRequest
     {
         internal CampaignMissionRequest(CampaignProfileFiles files, string profileId,
@@ -65,6 +70,8 @@ internal sealed class CampaignRuntime
         // this map can still advance campaign progress (completed replay cannot).
         internal FileStream? VerifiedInput;
         internal byte[]? SaveMarker;
+        // One native load only. Never transfer a payment witness to Restart.
+        internal byte[]? PendingDelivery;
         internal long ExpectedRestartSession, RestartSourceSession;
     }
 
@@ -96,6 +103,9 @@ internal sealed class CampaignRuntime
         try
         {
             var resume = new CampaignSaveResume(lifecycle, ReadActiveSaveMarker);
+#if ALE_DELIVERY_PILOT
+            resume.ReadPending = ReadPendingDelivery;
+#endif
             if (resume.TryRegister(FrameworkPlugin.Guid, out reason)) saveResume = resume;
             else ReportSaveResume("Campaign save resume unavailable: " + reason);
         }
@@ -229,6 +239,7 @@ internal sealed class CampaignRuntime
             catch { }
         }
         finally { request.DeferredScenario = null; request.DeferredResult = 0; }
+        if (request.Progress.HasActiveAttempt) ObserveDelivery(request);
     }
 
     private void OnMissionInitializing(MissionLifecycleNotification notification) => saveResume?.OnInitializing(notification);
@@ -236,7 +247,8 @@ internal sealed class CampaignRuntime
     private void OnMissionStart(MissionLifecycleNotification notification)
     {
         if (!OnUnity()) return;
-        var saved = saveResume?.TakeReady(notification);
+        byte[]? pending = null;
+        var saved = saveResume?.TakeReady(notification, out pending);
         if (launching == null && restarting != null)
         {
             AdoptRestart(notification);
@@ -246,7 +258,7 @@ internal sealed class CampaignRuntime
         var mission = notification.Context;
         if (candidate == null)
         {
-            if (saved != null) AdoptSave(mission, saved);
+            if (saved != null) AdoptSave(mission, saved, pending);
             return;
         }
         if (candidate.StartRetired || notification.IsReplay
@@ -327,7 +339,7 @@ internal sealed class CampaignRuntime
         ReferenceEquals(lifecycle.Current, mission) && launching == null && restarting == null
         && retainedMap == null && current == null && GameData.scenario?.getGameOverState() == 0;
 
-    private void AdoptSave(MissionContext mission, CampaignSaveMarker marker)
+    private void AdoptSave(MissionContext mission, CampaignSaveMarker marker, byte[]? pending)
     {
         if (!MayAdoptSave(mission)) return;
         // ManagedReady follows the exact native load. Resolve the local binding
@@ -353,7 +365,8 @@ internal sealed class CampaignRuntime
             try
             {
                 var request = new CampaignMissionRequest(files, binding.ProfileId, prior, progress, map, input.Name) {
-                    VerifiedInput = input, SaveMarker = marker.Encode(), StartReceipt = mission, SessionId = mission.SessionId
+                    VerifiedInput = input, SaveMarker = marker.Encode(), StartReceipt = mission, SessionId = mission.SessionId,
+                    PendingDelivery = pending
                 };
                 if (!MayAdoptSave(mission) || !progress.TryAdmitAttempt(map, mission.SessionId, request.Attempt))
                     return;
@@ -417,6 +430,7 @@ internal sealed class CampaignRuntime
 
     private void ReleaseMap(CampaignMissionRequest request)
     {
+        RetireDelivery(request);
         var input = request.VerifiedInput;
         request.VerifiedInput = null;
         request.StartRetired = true;
@@ -473,6 +487,7 @@ internal sealed class CampaignRuntime
             || result <= 0 || scenario.getGameOverState() != result) return;
         var outcome = result == 1 ? CampaignOutcome.Victory : CampaignOutcome.Defeat;
         if (!mission.Progress.TryConsumeOutcome(mission.SessionId, mission.Attempt, outcome)) return;
+        RetireDelivery(mission);
         try { log.LogInfo("LF_CAMPAIGN outcome mission=" + mission.Map.Id + " state=" + result); }
         catch { } // a listener cannot prevent the already-delivered victory's save
         if (outcome == CampaignOutcome.Victory && !TrySavePendingVictory(out string reason))

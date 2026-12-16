@@ -18,7 +18,7 @@ namespace LandscapeFramework.Game;
 
 /// <summary>
 /// Explicit in-game self-test, inert unless the game starts with
-/// "-batchmode --landscape-verify-editor &lt;absolute empty folder&gt;" (tools/verify_editor_ingame.ps1).
+/// "-batchmode -nosound --landscape-verify-editor &lt;absolute empty folder&gt;" through the self-test runner.
 /// It opens a disposable editor map (never saved), selects landscapes through the
 /// real dropdown handler and tools through the real tool buttons, and issues clicks
 /// on the engine thread at the point the game issues them
@@ -26,7 +26,7 @@ namespace LandscapeFramework.Game;
 /// </summary>
 internal sealed class EditorSelfTest
 {
-    private const string Flag = "--landscape-verify-editor";
+    private const string Flag = LaunchFlags.VerifyEditor;
     // Under the Byzantine self-test runner (tools/selftest/run_headless.ps1) the runner's driver
     // writes END and quits the game; a self-quit before END is a runner failure.
     private static readonly bool RunnerOwnsExit = Array.IndexOf(Environment.GetCommandLineArgs(), "-byz-selftest") >= 0;
@@ -58,16 +58,23 @@ internal sealed class EditorSelfTest
         string[] args = Environment.GetCommandLineArgs();
         int index = Array.IndexOf(args, Flag);
         if (index < 0) return;
-        if (!Application.isBatchMode || index + 1 >= args.Length || !Path.IsPathRooted(args[index + 1]))
-        { Refuse(log, Flag + " requires -batchmode and an absolute output folder"); return; }
+        if (!BatchTestAudio.TryPrepare(args, log, "LF_TEST")) return;
+        try { Schedule(world, ui, log, args, index); }
+        catch (Exception error) { BatchTestAudio.Refuse(args, log, "LF_TEST", error.Message); }
+    }
+
+    private static void Schedule(WorldPlacement world, EditorUi ui, ManualLogSource log, string[] args, int index)
+    {
+        if (index + 1 >= args.Length || !Path.IsPathRooted(args[index + 1]))
+            throw new ArgumentException(Flag + " requires an absolute output folder");
         string output = Path.GetFullPath(args[index + 1]);
         Directory.CreateDirectory(output);
-        if (Directory.EnumerateFileSystemEntries(output).Any()) { Refuse(log, "output folder must be empty"); return; }
+        if (Directory.EnumerateFileSystemEntries(output).Any()) throw new IOException("output folder must be empty");
         var test = new EditorSelfTest(world, ui, log, output);
-        log.LogInfo("LF_TEST stage=scheduled output=" + output + " exit=" + (RunnerOwnsExit ? "runner" : "self"));
         var context = System.Threading.SynchronizationContext.Current ?? throw new InvalidOperationException("Unity synchronization context unavailable.");
         // The game's startup sweep destroys new scene objects; start after it.
         context.Post(_ => context.Post(__ => test.Begin(), null), null);
+        log.LogInfo("LF_TEST stage=scheduled output=" + output + " exit=" + (RunnerOwnsExit ? "runner" : "self"));
     }
 
     private void Begin()
@@ -512,11 +519,6 @@ internal sealed class EditorSelfTest
     private void Note(string line) { report.AppendLine(line); log.LogInfo("LF_TEST " + line); }
     private void Check(string name, bool ok, string detail)
     { if (ok) passes++; else failures++; Note((ok ? "PASS " : "FAIL ") + name + (detail.Length > 0 ? " (" + detail + ")" : "")); }
-    private static void Refuse(ManualLogSource log, string reason)
-    {
-        log.LogError("LF_TEST stage=refused reason=" + reason);
-        if (!RunnerOwnsExit) Application.Quit(2);
-    }
     private void Fail(string detail) { failures++; Note("FAIL " + detail); }
     private void Shot(string name)
     {

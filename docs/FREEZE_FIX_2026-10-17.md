@@ -43,7 +43,8 @@ slice 3.41 ms, maximum 8.88 ms. Metadata indexing fell to 1,630 ms. These are
 software measurements, not Unity/GPU or visual acceptance.
 
 The optional `--landscape-verify-world ABSOLUTE_FRESH_JSON` diagnostic requires
-`-batchmode`. It waits for real native sprite readiness and Steam ownership, runs
+`-batchmode -nosound` in current builds. See the [quiet test checks](../CONTRIBUTING.md#quiet-game-tests).
+It waits for real native sprite readiness and Steam ownership, runs
 the actual Unity preparation, checks repeat cache access and identity retention,
 writes a result and quits. It never opens a map or operates the GUI. Unity
 documents batch mode as headless with no display or input in its

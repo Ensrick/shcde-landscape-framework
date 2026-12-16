@@ -85,6 +85,7 @@ static class Program
         map.Paint(new[] { (3, 2) });
         Check(!map.Redo(), "new paint invalidates redo");
         CampaignChecks.Run(Check);
+        CampaignAleDeliveryFixture.Run(Check, Throws<InvalidOperationException>);
         CampaignProfileFilesFixture.Run(Check);
         CampaignStartupArgumentsFixture.Run(Check);
         Console.WriteLine($"Core contracts passed: {count} assertions.");

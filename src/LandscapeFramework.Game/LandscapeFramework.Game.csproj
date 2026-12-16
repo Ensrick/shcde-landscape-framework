@@ -13,6 +13,14 @@
     <ManagedDir>$(GameDir)/Stronghold Crusader Definitive Edition_Data/Managed</ManagedDir>
     <ExtenderDir>$(GameDir)/BepInEx/plugins/000shcdese</ExtenderDir>
   </PropertyGroup>
+  <!-- The private delivery trial requires APIShared's native-world read service.
+       Keep that reference out of ordinary editor and campaign builds. -->
+  <PropertyGroup Condition="'$(EnableAleDeliveryPilot)' == 'true'">
+    <DefineConstants>$(DefineConstants);ALE_DELIVERY_PILOT</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(EnableAleDeliveryPilot)' != 'true'">
+    <Compile Remove="CampaignAle*.cs" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../LandscapeFramework.Core/LandscapeFramework.Core.csproj" />
     <Reference Include="BepInEx"><HintPath>$(GameDir)/BepInEx/core/BepInEx.dll</HintPath><Private>false</Private></Reference>
@@ -23,6 +31,7 @@
     <Reference Include="Noesis.NoesisGUI"><HintPath>$(ManagedDir)/Noesis.NoesisGUI.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine"><HintPath>$(ManagedDir)/UnityEngine.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(ManagedDir)/UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.AudioModule"><HintPath>$(ManagedDir)/UnityEngine.AudioModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(ManagedDir)/UnityEngine.ImageConversionModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.ScreenCaptureModule"><HintPath>$(ManagedDir)/UnityEngine.ScreenCaptureModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.TilemapModule"><HintPath>$(ManagedDir)/UnityEngine.TilemapModule.dll</HintPath><Private>false</Private></Reference>

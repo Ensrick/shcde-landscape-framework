@@ -9,7 +9,7 @@ namespace LandscapeFramework.Game;
 
 // Optional stock save transport. Pending archive state is owned by one Unity
 // load operation, and the save frame is confined to its synchronous caller.
-internal sealed class CampaignSaveResume
+internal sealed partial class CampaignSaveResume
 {
     private const string Observer = "imported-campaign-save-resume";
     private const string SaveEntry = "resume";
@@ -21,13 +21,25 @@ internal sealed class CampaignSaveResume
     private MissionContext? loadedMarkerMission;
     [ThreadStatic] private static SaveFrame? activeSave;
 
+    // The private mission8 build extends this transport. All four calls
+    // compile away in the standard build, which retains its version 1 reader.
+    partial void FreezePending(SaveFrame frame);
+    partial void WritePending(VersionedSaveWriter writer, SaveFrame frame);
+    partial void LoadPending(VersionedSaveLoad load, LoadWindow? window);
+    partial void VerifyPending(MissionContext mission, LoadWindow window);
+
     internal CampaignSaveResume(IMissionLifecycleCapability lifecycle, Func<MissionContext, byte[]?> readActiveMarker)
     { this.lifecycle = lifecycle; this.readActiveMarker = readActiveMarker; }
 
     internal bool TryRegister(string owner, out string reason)
     {
+#if ALE_DELIVERY_PILOT
+        var registration = new VersionedSaveDataRegistration(owner, "LF_ImportedCampaignResume", 2, 1,
+            new[] { SaveEntry, PendingEntry }, Capture, OnArchiveLoaded) { Scope = VersionedSaveScope.SaveGames };
+#else
         var registration = new VersionedSaveDataRegistration(owner, "LF_ImportedCampaignResume", 1, 1,
             new[] { SaveEntry }, Capture, OnArchiveLoaded) { Scope = VersionedSaveScope.SaveGames };
+#endif
         if (!VersionedSaveData.TryRegister(registration, out _, out reason) ||
             !ManagedSaveEvents.TryRegister(owner, Observer, BeginSave, EndSave, out reason))
             return false;
@@ -48,7 +60,9 @@ internal sealed class CampaignSaveResume
         string? path = marker != null || removeMarker ? SavePath(call.Path) : null;
         if (path == null && parent == null) return null;
         // A nested call has its own frame even if it cannot capture a marker.
-        return activeSave = new SaveFrame(this, parent, mission, path, marker, removeMarker);
+        var frame = activeSave = new SaveFrame(this, parent, mission, path, marker, removeMarker);
+        FreezePending(frame);
+        return frame;
     }
 
     private void EndSave(ManagedSaveCompletion completion, object? state)
@@ -62,6 +76,7 @@ internal sealed class CampaignSaveResume
         if (!enabled || frame == null || !ReferenceEquals(frame.Owner, this)
             || !writer.IsSaveFile || writer.IsMapEditorSave || !ReferenceEquals(lifecycle.Current, frame.Mission)
             || !SamePath(frame.Path, SavePath(writer.FilePath))) return false;
+        WritePending(writer, frame);
         if (frame.Marker != null)
         {
             writer.Write(SaveEntry, frame.Marker);
@@ -91,6 +106,7 @@ internal sealed class CampaignSaveResume
         {
             if (window.NativeReady || !window.ArchiveSeen || !IsInvasionSave(mission)
                 || !SamePath(window.Path, SavePath(mission.FilePath))) window.Invalid = true;
+            VerifyPending(mission, window);
             window.NativeReady = true;
         }
     }
@@ -99,18 +115,28 @@ internal sealed class CampaignSaveResume
     {
         if (!enabled || !OnUnity()) return;
         var window = loading;
-        if (window == null || load.MissionSessionId != window.Session) return;
+        if (window == null || load.MissionSessionId != window.Session)
+        {
+            LoadPending(load, null);
+            return;
+        }
         if (window.ArchiveSeen || window.NativeReady || !SamePath(window.Path, SavePath(load.FilePath)))
             window.Invalid = true;
         window.ArchiveSeen = true;
-        if (!window.Invalid && load.Source == VersionedSaveLoadSource.SaveGame
-            && load.Status == VersionedSaveLoadStatus.Restored && load.RecordVersion == 1
-            && load.Entries.TryGetValue(SaveEntry, out var bytes))
-            window.Marker = CampaignSaveMarker.Read(bytes);
+        LoadPending(load, window);
+        if (window.Invalid || load.Source != VersionedSaveLoadSource.SaveGame ||
+            load.Status != VersionedSaveLoadStatus.Restored || !load.Entries.TryGetValue(SaveEntry, out var bytes)) return;
+#if ALE_DELIVERY_PILOT
+        if (load.RecordVersion != 1 && load.RecordVersion != 2) return;
+#else
+        if (load.RecordVersion != 1) return;
+#endif
+        window.Marker = CampaignSaveMarker.Read(bytes);
     }
 
-    internal CampaignSaveMarker? TakeReady(MissionLifecycleNotification note)
+    internal CampaignSaveMarker? TakeReady(MissionLifecycleNotification note, out byte[]? pending)
     {
+        pending = null;
         var window = loading;
         var mission = note.Context;
         if (!enabled || !OnUnity() || window == null || window.Session != mission.SessionId || note.IsReplay)
@@ -121,6 +147,7 @@ internal sealed class CampaignSaveResume
             return null;
         // Archive ownership is independent of whether profile adoption succeeds.
         loadedMarkerMission = mission;
+        pending = window.Pending;
         return window.Marker;
     }
 
@@ -156,7 +183,7 @@ internal sealed class CampaignSaveResume
         catch (PathTooLongException) { return null; }
     }
 
-    private sealed class SaveFrame
+    private sealed partial class SaveFrame
     {
         internal readonly CampaignSaveResume Owner;
         internal readonly SaveFrame? Parent;
@@ -176,6 +203,7 @@ internal sealed class CampaignSaveResume
         internal readonly string Path;
         internal bool ArchiveSeen, NativeReady, Invalid;
         internal CampaignSaveMarker? Marker;
+        internal byte[]? Pending { get; set; }
 
         internal LoadWindow(long session, string path) { Session = session; Path = path; }
     }

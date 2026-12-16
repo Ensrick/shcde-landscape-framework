@@ -61,6 +61,36 @@ case for defects. Test observable contracts rather than duplicating implementati
 Use synthetic template IDs and stub asset providers to test logic without artwork.
 Fixtures using the actual game must stay local and must not be presented as CI.
 
+### Quiet game tests
+
+Run unattended tests on a private desktop with low priority, resource
+limits and a deadline. The campaign, editor and world diagnostics require
+Unity batch mode and the exact `-nosound` switch. Older launchers that
+only supplied `-batchmode` must add it. Request one diagnostic per process
+and omit campaign play flags. The plugin silences the test process's Unity
+listener before reading feature settings and checks it again before
+scheduling work. This leaves the dialogue clock running. A disabled
+feature, conflicting options, a listener failure or a setup error before
+scheduling causes a standalone batch to request exit code 2. A runner-owned
+test reports refusal and leaves shutdown to the runner. Interactive launches never change audio
+or quit on account of a diagnostic flag.
+
+Start the game suspended on the private desktop. Before resuming it,
+require the external monitor to sample that process ID on all active
+playback devices. Keep the start receipt and match its process ID to the
+final meter report. A monitor attached after launch misses startup audio.
+Check the listener acknowledgement, audio measurements and window watch
+before accepting the run. Abort on a positive meter reading or lost
+monitoring. The meter covers only the sampled process. Disable sound at
+the source for any child as well. If isolation is unavailable, use
+offline checks. Never change Windows volume, the player's audio
+preferences or other apps' sessions.
+
+On Windows, `dotnet run --project tests/World.Load.Tests -c Release` checks
+the listener guard with stand-ins. It cannot verify actual sound output.
+
+### Repository checks
+
 Before review, stage intended changes and run:
 
 ```powershell

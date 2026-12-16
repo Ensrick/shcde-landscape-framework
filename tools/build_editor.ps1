@@ -28,6 +28,7 @@ try {
         (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Managed/Noesis.NoesisGUI.dll'),
         (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Managed/UnityEngine.dll'),
         (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Managed/UnityEngine.CoreModule.dll'),
+        (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Managed/UnityEngine.AudioModule.dll'),
         (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Managed/UnityEngine.ImageConversionModule.dll'),
         (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Managed/UnityEngine.TilemapModule.dll'),
         (Join-Path $taskGameRoot 'Stronghold Crusader Definitive Edition_Data/Plugins/x86_64/CrusaderDE.dll'),

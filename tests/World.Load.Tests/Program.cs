@@ -50,9 +50,97 @@ internal static class Program
             Check(broken.Consumed == 1 && broken.Failure is IOException, "Producer failure was hidden");
         }
     }
+    // Exercise launch gating and the listener readback. Only the external
+    // playback meter can check the actual game process on a Windows host.
+    private static void BatchAudio()
+    {
+        var log = new BepInEx.Logging.ManualLogSource();
+        string[] quiet = { "game", "-batchmode", "-nosound" };
+        float original = UnityEngine.AudioListener.volume;
+        bool Allowed(string[] args) => BatchTestAudio.TryPrepare(args, log, "probe");
+        Check(!Allowed(quiet) && UnityEngine.Application.ExitCode == null, "Interactive game accepted a batch request or quit");
+        UnityEngine.Application.isBatchMode = true;
+        Check(!Allowed(new[] { "game", "-batchmode", "-nosound-extra" }) && UnityEngine.Application.ExitCode == 2,
+            "Standalone batch without the exact switch failed to stop");
+        UnityEngine.Application.ExitCode = null;
+        Check(UnityEngine.AudioListener.volume == original && log.Last == null, "Refused launch changed audio or reported success");
+        UnityEngine.AudioListener.IgnoreWrites = true;
+        Check(!Allowed(new[] { "game", "-batchmode", "-nosound", "-byz-selftest", "run" }) &&
+            UnityEngine.Application.ExitCode == null && log.Last == null && log.Errors == 3,
+            "Listener readback failure was accepted or interrupted the runner");
+        UnityEngine.AudioListener.IgnoreWrites = false;
+        UnityEngine.AudioListener.Unavailable = true;
+        Check(!Allowed(quiet) && UnityEngine.Application.ExitCode == 2 && log.Last == null &&
+            UnityEngine.AudioListener.volume == original, "Unavailable listener left an unattended batch running");
+        UnityEngine.AudioListener.Unavailable = false;
+        UnityEngine.Application.ExitCode = null;
+        Check(Allowed(quiet) && UnityEngine.AudioListener.volume == 0 && log.Last != null &&
+            UnityEngine.Application.ExitCode == null, "Batch listener was not silenced and logged");
+        BatchTestAudio.Refuse(quiet, log, "probe", "Invalid output");
+        Check(UnityEngine.Application.ExitCode == 2, "Setup failure after mute left a standalone batch running");
+        UnityEngine.Application.ExitCode = null;
+        UnityEngine.AudioListener.volume = original;
+        UnityEngine.Application.isBatchMode = false;
+    }
+
+    private static void DiagnosticStartup()
+    {
+        var log = new BepInEx.Logging.ManualLogSource();
+        float original = UnityEngine.AudioListener.volume;
+        bool entered = false;
+        bool Initialize(BatchTestAudio.Diagnostic target) { entered = true; return true; }
+        string[] Args(params string[] options) => new[] { "game", "-batchmode", "-nosound" }.Concat(options).ToArray();
+        BatchTestAudio.Startup(Args(LaunchFlags.VerifyCampaign), log, Initialize);
+        Check(!entered && UnityEngine.Application.ExitCode == null && UnityEngine.AudioListener.volume == original,
+            "Interactive diagnostic changed audio, scheduled work or quit");
+        UnityEngine.Application.isBatchMode = true;
+        BatchTestAudio.Startup(Args(LaunchFlags.Campaign, "manifest.json", LaunchFlags.Profile, "local"), log, Initialize);
+        Check(entered && UnityEngine.AudioListener.volume == original && UnityEngine.Application.ExitCode == null,
+            "Ordinary campaign startup was treated as a diagnostic");
+        foreach (var conflict in new[] { LaunchFlags.VerifyWorld, LaunchFlags.VerifyEditor, LaunchFlags.VerifyCampaign,
+                                         LaunchFlags.Profile, LaunchFlags.Campaign + "=manifest.json" })
+        {
+            entered = false;
+            UnityEngine.AudioListener.volume = original;
+            UnityEngine.Application.ExitCode = null;
+            BatchTestAudio.Startup(Args(LaunchFlags.VerifyEditor, conflict), log, Initialize);
+            Check(!entered && UnityEngine.Application.ExitCode == 2 && UnityEngine.AudioListener.volume == 0,
+                "Conflicting or repeated options allowed startup");
+        }
+        foreach (string flag in new[] { LaunchFlags.VerifyEditor, LaunchFlags.VerifyWorld, LaunchFlags.VerifyCampaign })
+        {
+            UnityEngine.AudioListener.volume = original;
+            UnityEngine.Application.ExitCode = null;
+            bool quietWhenInitializing = false;
+            BatchTestAudio.Startup(Args(flag), log, target =>
+            {
+                quietWhenInitializing = UnityEngine.AudioListener.volume == 0;
+                return false; // Feature disabled
+            });
+            Check(quietWhenInitializing && UnityEngine.Application.ExitCode == 2 && log.Last == null,
+                "Disabled diagnostic made it past startup or reported that scheduling was ready");
+        }
+        UnityEngine.Application.ExitCode = null;
+        int errors = log.Errors;
+        BatchTestAudio.Startup(Args(LaunchFlags.VerifyCampaign, "-byz-selftest", "run"), log,
+            _ => throw new IOException("Configuration unavailable"));
+        Check(UnityEngine.Application.ExitCode == null && log.Errors == errors + 1,
+            "Early exception bypassed refusal or interrupted the runner");
+        BatchTestAudio.Startup(Args(LaunchFlags.VerifyWorld), log, target =>
+        {
+            UnityEngine.AudioListener.volume = original; // Simulate a mixer reset during initialization.
+            return target == BatchTestAudio.Diagnostic.World && BatchTestAudio.TryPrepare(Args(), log, "probe");
+        });
+        Check(UnityEngine.Application.ExitCode == null && log.Last != null && UnityEngine.AudioListener.volume == 0,
+            "Listener was not rechecked at scheduling");
+        UnityEngine.AudioListener.volume = original;
+        UnityEngine.Application.isBatchMode = false;
+    }
     public static int Main(string[] args)
     {
         UnityEngine.Object.ThreadId = Thread.CurrentThread.ManagedThreadId;
+        BatchAudio();
+        DiagnosticStartup();
         Queues();
         if (args.Length == 4 && args[0] == "--library" && args[2] == "--report") ActualLibrary(args[1], args[3]);
         else if (args.Length != 0) throw new ArgumentException("Use --library POINTER --report FRESH.json");

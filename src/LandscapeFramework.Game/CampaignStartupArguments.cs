@@ -6,9 +6,9 @@ namespace LandscapeFramework.Game;
 
 internal sealed class CampaignStartupArguments
 {
-    internal const string ManifestFlag = "--landscape-play-campaign";
-    internal const string ProfileFlag = "--landscape-play-profile";
-    internal const string VerificationFlag = "--landscape-verify-campaign";
+    internal const string ManifestFlag = LaunchFlags.Campaign;
+    internal const string ProfileFlag = LaunchFlags.Profile;
+    internal const string VerificationFlag = LaunchFlags.VerifyCampaign;
 
     private CampaignStartupArguments(string manifestPath, string profileId)
     { ManifestPath = manifestPath; ProfileId = profileId; }

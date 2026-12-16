@@ -18,8 +18,40 @@ public sealed class spriteLoader
         return sprite;
     }
 }
+namespace BepInEx.Logging
+{
+    public sealed class ManualLogSource
+    {
+        public object? Last;
+        public int Errors;
+        public void LogInfo(object message) => Last = message;
+        public void LogError(object message) => ++Errors;
+    }
+}
 namespace UnityEngine
 {
+    public static class Application
+    {
+        public static bool isBatchMode;
+        public static int? ExitCode;
+        public static void Quit(int code) => ExitCode = code;
+    }
+    public static class AudioListener
+    {
+        public static bool IgnoreWrites;
+        public static bool Unavailable;
+        private static float level = 0.6f;
+        public static float volume
+        {
+            get { Object.CheckThread(); return level; }
+            set
+            {
+                Object.CheckThread();
+                if (Unavailable) throw new InvalidOperationException("No mixer");
+                if (!IgnoreWrites) level = value;
+            }
+        }
+    }
     public class Object
     {
         public static int ThreadId = Thread.CurrentThread.ManagedThreadId;
@@ -46,15 +78,20 @@ namespace UnityEngine
     {
         public Texture2D texture = new(1, 1, TextureFormat.RGBA32, false);
         public float pixelsPerUnit = 100;
+        public Rect rect { get; private set; } = new(0, 0, 1, 1);
         public Vector2 Pivot;
         public static Sprite Create(Texture2D texture, Rect rect, Vector2 pivot, float scale, uint extrude, SpriteMeshType mesh)
         {
             // Do not leak the stand-in default texture.
             var result = new Sprite(); Object.Destroy(result.texture);
-            result.texture = texture; result.Pivot = pivot; result.pixelsPerUnit = scale; return result;
+            result.texture = texture; result.rect = rect; result.Pivot = pivot; result.pixelsPerUnit = scale; return result;
         }
     }
-    public struct Rect { public Rect(int x, int y, int width, int height) { } }
+    public readonly struct Rect
+    {
+        public readonly float width, height;
+        public Rect(int x, int y, int width, int height) { this.width = width; this.height = height; }
+    }
     public struct Vector2 { public float x, y; public Vector2(float x, float y) { this.x = x; this.y = y; } }
     public static class ImageConversion
     {

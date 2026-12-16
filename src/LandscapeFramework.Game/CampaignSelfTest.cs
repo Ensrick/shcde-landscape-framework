@@ -33,6 +33,7 @@ internal sealed class CampaignSelfTest
     private string phase = "front-end", manifestHash = "", selectedMapHash = "";
     private string[] beforeCompleted = Array.Empty<string>(), afterCompleted = Array.Empty<string>();
     private bool beforePresent, afterPresent, briefingObserved, continueUsed, finished, introSkipUsed;
+    private long? profileReadbackSession;
     private bool startupCommandObserved;
     private readonly bool verifyStockRestart;
     private bool restartConfirmationUsed, restartBriefingObserved, restartContinueUsed, restartAdopted, restartVerified;
@@ -92,7 +93,8 @@ internal sealed class CampaignSelfTest
     /// Invoke once from the campaign service's Unity startup path, passing that
     /// service's exact profile directory. The explicit profile may be advanced by
     /// the production service after a real victory; use a runner-owned test profile.
-    /// The diagnostic never quits: the Byzantine runner owns process termination.
+    /// The Byzantine runner owns termination. A standalone batch with no
+    /// runner requests exit code 2 if the diagnostic cannot start.
     /// </summary>
     internal static void StartIfRequested(ManualLogSource log, string profileDirectory)
     {
@@ -101,7 +103,7 @@ internal sealed class CampaignSelfTest
         try
         {
             if (scheduled) throw new InvalidOperationException("The campaign diagnostic was already scheduled.");
-            if (!Application.isBatchMode) throw new ArgumentException("Campaign verification requires -batchmode.");
+            if (!BatchTestAudio.TryPrepare(args, log, "LF_CAMPAIGN_TEST")) return;
             string run = PlainDirectory(Value(args, "-byz-selftest"));
             string manifest = CanonicalPath(Value(args, Flag));
             string profile = Identifier(Value(args, "--landscape-campaign-profile"));
@@ -123,8 +125,6 @@ internal sealed class CampaignSelfTest
                 throw new ArgumentException("Result must name result.json in a separate direct child of the runner's directory.");
             foreach (string arg in args)
             {
-                if (arg == "--landscape-verify-editor")
-                    throw new ArgumentException("Do not run editor and campaign diagnostics together.");
                 if (arg.StartsWith("--landscape-campaign-", StringComparison.Ordinal)
                     && arg != "--landscape-campaign-profile" && arg != "--landscape-campaign-mission"
                     && arg != "--landscape-campaign-outcome" && arg != "--landscape-campaign-result" && arg != StockRestartFlag)
@@ -148,7 +148,7 @@ internal sealed class CampaignSelfTest
             context.Post(_ => context.Post(__ => test.Begin(), null), null);
         }
         catch (Exception error)
-        { log.LogError("LF_CAMPAIGN_TEST stage=refused reason=" + Bounded(error.Message)); }
+        { BatchTestAudio.Refuse(args, log, "LF_CAMPAIGN_TEST", Bounded(error.Message)); }
     }
 
     private void Begin()
@@ -268,9 +268,6 @@ internal sealed class CampaignSelfTest
         outcome = scenario.getGameOverState();
         SampleCalendar(lifecycle, scenario, force: true, boundary: "terminal");
         Note("actual scenario outcome " + outcome);
-        Require(expectedOutcome == "victory" ? outcome == 1 : outcome > 1,
-            "actual scenario outcome is " + outcome + " (expected " + expectedOutcome + ")");
-
         phase = "profile-readback";
         // Result notification and synchronous profile commit finish on Unity;
         // observe persistence on a later frame, never write or retry it here.
@@ -282,6 +279,11 @@ internal sealed class CampaignSelfTest
         var after = reread.LoadProgress(profile);
         afterPresent = after != null;
         afterCompleted = Copy(after?.CompletedMapIds);
+        // Preserve the observed credit even on an unexpected result. An
+        // unread profile and a missing profile must be distinguishable.
+        profileReadbackSession = session;
+        Require(expectedOutcome == "victory" ? outcome == 1 : outcome > 1,
+            "actual scenario outcome is " + outcome + " (expected " + expectedOutcome + ")");
         if (expectedOutcome == "victory")
         {
             Require(afterPresent && afterCompleted.Length == beforeCompleted.Length + 1,
@@ -372,18 +374,19 @@ internal sealed class CampaignSelfTest
             SameScenario(lifecycle, scenario);
             restartOutcome = outcome = scenario.getGameOverState();
             SampleCalendar(lifecycle, scenario, force: true, boundary: "restart-terminal");
-            Require(restartOutcome > 1, "second legitimate native defeat observed");
             yield return null;
             Deadline(); SameScenario(lifecycle, scenario);
-            Require(runtime.TryReadAdmittedAttempt(session, out Guid secondDefeated, out bool secondActive)
-                && !secondActive && secondDefeated == restartAttempt,
-                "second defeat retired the adopted restart attempt");
             phase = "restart-profile-readback";
             var finalFiles = CampaignProfileFiles.Open(manifest, profiles, Paths.GameRootPath);
             Require(finalFiles.Definition.ManifestFingerprint == manifestHash, "restart manifest remained byte-identical");
             var finalProgress = finalFiles.LoadProgress(profile);
             afterPresent = finalProgress != null;
             afterCompleted = Copy(finalProgress?.CompletedMapIds);
+            profileReadbackSession = session;
+            Require(restartOutcome > 1, "second legitimate native defeat observed");
+            Require(runtime.TryReadAdmittedAttempt(session, out Guid secondDefeated, out bool secondActive)
+                && !secondActive && secondDefeated == restartAttempt,
+                "second defeat retired the adopted restart attempt");
             Require(beforePresent == afterPresent && Equal(beforeCompleted, afterCompleted),
                 "both defeats left exact durable progress and profile presence unchanged");
             using (var input = finalFiles.OpenVerifiedMap(map))
@@ -550,6 +553,7 @@ internal sealed class CampaignSelfTest
                 profile_id = profile, expected_mission = expectedMission, expected_outcome = expectedOutcome,
                 actual_outcome = outcome, session_id = session, manifest_sha256 = manifestHash, map_sha256 = selectedMapHash,
                 profile_before_present = beforePresent, profile_after_present = afterPresent,
+                profile_readback_session_id = profileReadbackSession,
                 completed_before = beforeCompleted, completed_after = afterCompleted, notes,
                 shared_startup_command_observed = startupCommandObserved,
                 stock_restart_requested = verifyStockRestart, stock_restart_verified = restartVerified,
